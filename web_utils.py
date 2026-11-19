@@ -1,5 +1,6 @@
 import os
 import json
+import secrets
 from pathlib import Path
 from html import escape
 from datetime import date, datetime, timedelta
@@ -367,6 +368,7 @@ def make_cookie(
 def send_html(handler: BaseHTTPRequestHandler, html: str, cookie_headers: list[str] | None = None) -> None:
     """Sendet eine HTML-Antwort an den Browser."""
 
+    script_nonce = secrets.token_urlsafe(16)
     if "</body>" in html:
         styles = (Path(__file__).parent / "public/legal-ui.css").read_text()
         html = html.replace("</head>", '<style>' + styles + '</style></head>', 1)
@@ -374,13 +376,14 @@ def send_html(handler: BaseHTTPRequestHandler, html: str, cookie_headers: list[s
         html = html.replace("</body>", footer + render_info_popup() + "</body>", 1)
     if "</body>" in html and SESSION_WATCH_SCRIPT not in html and handler.path.split("?")[0] not in {"/datenschutz", "/info", "/impressum"}:
         html = html.replace("</body>", f"{SESSION_WATCH_SCRIPT}</body>", 1)
+    html = html.replace("<script", f'<script nonce="{script_nonce}"')
 
     handler.send_response(200)
     handler.send_header("Content-Type", "text/html; charset=utf-8")
     handler.send_header("X-Content-Type-Options", "nosniff")
     handler.send_header("X-Frame-Options", "DENY")
     handler.send_header("Referrer-Policy", "same-origin")
-    handler.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
+    handler.send_header("Content-Security-Policy", f"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-{script_nonce}'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
     handler.send_header("Cache-Control", "no-store")
 
     for cookie_header in cookie_headers or []:

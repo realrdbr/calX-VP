@@ -149,13 +149,15 @@ async function startServer() {
   await configureProxyTrust(app);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
+    const scriptNonce = crypto.randomBytes(16).toString('base64');
+    res.locals.scriptNonce = scriptNonce;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-      res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'");
+      res.setHeader('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-${scriptNonce}'`);
     }
     next();
   });
@@ -1041,6 +1043,15 @@ async function startServer() {
     const indexHtmlPath = path.join(distPath, 'index.html');
     const indexHtmlTemplate = fs.readFileSync(indexHtmlPath, 'utf-8');
     app.get('*', (req, res) => {
+      const probePath = req.path.toLowerCase();
+      const sensitiveProbe = /(^|\/)(\.env|\.git|\.svn|\.htpasswd|\.ds_store)(\/|$)|\.(bak|zip|config|php|phpinfo)$|^\/(actuator|debug|server-status|server-info|phpinfo\.php|web\.config|id_rsa)(\/|$)/i.test(probePath);
+      if (sensitiveProbe || probePath.includes('..')) {
+        return res.status(404).type('text/plain').send('Nicht gefunden');
+      }
+      if (!['/', '/datenschutz', '/impressum', '/info'].includes(req.path)
+        && req.path.split('/').filter(Boolean).length > 1) {
+        return res.status(404).type('text/plain').send('Nicht gefunden');
+      }
       const publicHostRaw = (process.env.HOST || '127.0.0.1').trim();
       const publicHost = (publicHostRaw === '0.0.0.0' || publicHostRaw === '::') ? '127.0.0.1' : publicHostRaw;
       const calendarPort = (process.env.CAL11_PORT || process.env.PORT || '3000').trim();
@@ -1056,7 +1067,8 @@ async function startServer() {
         kalenderUrl: resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback),
         vertretungsplanUrl: resolveUrl(process.env.VERTRETUNGSPLAN_PUBLIC_URL, vpFallback),
       };
-      const runtimeConfigScript = `<script>window.__CAL11_RUNTIME_CONFIG__=${JSON.stringify(runtimeConfig)};</script>`;
+      const runtimeConfigJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+      const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CAL11_RUNTIME_CONFIG__=${runtimeConfigJson};</script>`;
       const html = indexHtmlTemplate.includes('</head>')
         ? indexHtmlTemplate.replace('</head>', `${runtimeConfigScript}</head>`)
         : `${runtimeConfigScript}${indexHtmlTemplate}`;

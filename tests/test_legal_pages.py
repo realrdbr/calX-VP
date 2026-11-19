@@ -51,3 +51,16 @@ class LegalPageTests(unittest.TestCase):
         self.assertIn('data-info-open', page)
         self.assertEqual(page.count('<dialog '), 1)
         self.assertNotIn('href="/info"', page)
+
+    def test_html_responses_use_nonce_csp_without_unsafe_inline_scripts(self):
+        handler = Mock()
+        handler.path = '/impressum'
+        handler.wfile = BytesIO()
+        send_html(handler, render_legal_page(imprint=True))
+
+        sent_headers = [call.args for call in handler.send_header.call_args_list]
+        csp = next(value for name, value in sent_headers if name == 'Content-Security-Policy')
+        self.assertNotIn("'unsafe-inline'", csp.replace("style-src 'self' 'unsafe-inline'", ''))
+        self.assertIn("script-src 'self' 'nonce-", csp)
+        page = handler.wfile.getvalue().decode()
+        self.assertIn('<script nonce="', page)
