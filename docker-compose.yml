@@ -1,4 +1,4 @@
-# journald retains docker logs support; configure the host with ops/configure_journal.py.
+# journald retains docker logs support; configure the host with ops-ts/configure_journal.ts.
 x-retained-logging: &retained-logging
   driver: journald
   options:
@@ -124,7 +124,7 @@ services:
       ntfy:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 3s
       retries: 3

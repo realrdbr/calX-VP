@@ -33,7 +33,7 @@ if (( STOP )); then
   if (( DETACHED || BACKUPS || ${#RESTORE} )) || [[ "$MODE" != docker ]]; then
     echo "--stop bitte ohne weitere Optionen verwenden."; exit 1
   fi
-  exec python3 "$ROOT_DIR/ops/detached_start.py" --stop
+  exec node --import tsx "$ROOT_DIR/ops-ts/detached_start.ts" --stop
 fi
 if [[ "$MODE" == local ]] && (( DETACHED )); then
   echo "-d benötigt docker oder docker-proxy; local bleibt ein Entwicklungsmodus."; exit 1
@@ -83,7 +83,7 @@ shutdown() {
   fi
   if (( BACKUPS && STARTUP_COMPLETE )); then
     echo "[start-all] Erstelle Abschlussbackup vor dem Herunterfahren..."
-    if ! python3 "$ROOT_DIR/ops/backup.py"; then
+    if ! node --import tsx "$ROOT_DIR/ops-ts/backup.ts"; then
       echo "[start-all] WARNUNG: Abschlussbackup fehlgeschlagen. Vorhandene Sicherungen bleiben erhalten." >&2
       exit_code=1
     fi
@@ -110,11 +110,11 @@ shutdown() {
 
 # Configure retention before touching containers or installing shutdown traps.
 if [[ "$MODE" == docker || "$MODE" == docker-proxy ]]; then
-  python3 "$ROOT_DIR/ops/configure_journal.py" --ensure --env-file "$ROOT_DIR/.env"
+  node --import tsx "$ROOT_DIR/ops-ts/configure_journal.ts" --ensure --env-file "$ROOT_DIR/.env"
 fi
 
 if [[ -n "$RESTORE" ]]; then
-  python3 "$ROOT_DIR/ops/restore.py" "$RESTORE"
+  node --import tsx "$ROOT_DIR/ops-ts/restore.ts" "$RESTORE"
 fi
 
 trap shutdown INT TERM EXIT
@@ -141,7 +141,7 @@ finish_docker_start() {
   if (( DETACHED )); then
     local options=()
     if (( BACKUPS )); then options+=(--backups); fi
-    python3 "$ROOT_DIR/ops/detached_start.py" --launch --mode "$MODE" "${options[@]}"
+    node --import tsx "$ROOT_DIR/ops-ts/detached_start.ts" --launch --mode "$MODE" "${options[@]}"
     # The supervisor owns shutdown and backups from here on.
     trap - INT TERM EXIT
     local compose_options=()
@@ -153,7 +153,7 @@ finish_docker_start() {
     exit 0
   fi
   if (( BACKUPS )); then
-    setsid python3 "$ROOT_DIR/ops/backup.py" --loop &
+    setsid node --import tsx "$ROOT_DIR/ops-ts/backup.ts" --loop &
     BACKUP_PID=$!
   fi
   STARTUP_COMPLETE=1
@@ -178,7 +178,7 @@ case "$MODE" in
     docker compose --profile proxy logs -f
     ;;
   local)
-    echo "[start-all] Starte lokal (Python VP + Node Kalender)..."
+    echo "[start-all] Starte VP und Kalender lokal..."
     setsid npm run dev:all &
     CHILD_PID=$!
     wait "$CHILD_PID"

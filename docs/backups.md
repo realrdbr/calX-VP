@@ -72,10 +72,10 @@ und Uploads ersetzt. Gesicherte Sitzungen werden widerrufen. Anschließend start
 start-all die Dienste neu. Bei einem Fehler während der Wiederherstellung bleiben
 die gestoppten Dienste zur Diagnose gestoppt; kein automatischer Rollback.
 
-Zum manuellen Entschlüsseln in einer Umgebung mit Python und `cryptography`:
+Zum manuellen Entschlüsseln mit der installierten Node.js-Laufzeit:
 
 ```sh
-python ops/backup_crypto.py decrypt .local-state/backup.key BACKUP.enc OUTPUT.tar.gz
+node --import tsx ops-ts/crypto.ts decrypt .local-state/backup.key BACKUP.enc OUTPUT.tar.gz
 ```
 
 Die Ausgabedatei darf noch nicht existieren. Sie enthält vertrauliche Daten und

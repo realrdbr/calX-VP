@@ -1,0 +1,1557 @@
+import { createServer, type Server } from 'node:http';
+import { isIP } from 'node:net';
+import { lookup } from 'node:dns/promises';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
+
+export const SESSION_COOKIE = 'cal11_session';
+export const SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
+const FORM_BODY_LIMIT = 16_384;
+const VP_ASSETS = new Set([
+  '/icons/favicon.png',
+  '/icons/logo_cal11.webp',
+  '/icons/logo_white.webp',
+  '/icons/logo_dark.webp',
+]);
+
+export interface VPUser {
+  id: number;
+  username: string;
+  class_name: string;
+  active: boolean;
+  ntfy_topic: string;
+  ntfy_username: string;
+  ntfy_password: string;
+  vp_only: boolean;
+  must_change_pin: boolean;
+  info_acknowledged?: boolean;
+}
+
+export interface VPSession {
+  user: VPUser;
+  csrf_token: string;
+}
+
+export interface CalendarEventTypeOption {
+  id: string;
+  label: string;
+}
+
+export interface SubjectOption {
+  key: string;
+  label: string;
+}
+
+type MaybePromise<T> = T | Promise<T>;
+
+export interface NotifySettings {
+  lesson_notifications_enabled: boolean;
+  lesson_notification_times: readonly string[];
+  daily_summary_day_before: boolean;
+  calendar_notifications_enabled: boolean;
+  calendar_notification_time: string;
+  calendar_notification_times?: Readonly<Record<string, string>> | null;
+  calendar_notification_days_before: number;
+  calendar_notification_days_before_by_type?: Readonly<Record<string, number>> | null;
+  calendar_notification_types: readonly string[];
+}
+
+export interface LoginLockError extends Error {
+  remaining_seconds: number;
+}
+
+export interface VPStore {
+  getSession(token: string): VPSession | null | Promise<VPSession | null>;
+  ipLockRemainingSeconds(ip: string): number | Promise<number>;
+  getLoginIdentity(username: string): Promise<[resolvedUsername: string, requiresPin: boolean]>;
+  recordFailedLoginAttempt(username: string, ip: string): void | Promise<void>;
+  authenticate(username: string, pin: string, ip: string): Promise<VPUser | null>;
+  createSession(userId: number): Promise<[token: string, csrfToken: string]>;
+  deleteSession(token: string): void | Promise<void>;
+  deleteUserSessions(username: string): void | Promise<void>;
+  acknowledgeInfo(username: string): void | Promise<void>;
+  changeVpOnlyPin(username: string, pin: string): void | Promise<void>;
+  setRequiredCalendarPin(username: string, pin: string): void | Promise<void>;
+  getCalendarEventTypes(username: string): CalendarEventTypeOption[] | Promise<CalendarEventTypeOption[]>;
+  getSelectedClasses(userId: number, defaultClass: string): Promise<[readonly string[], boolean]>;
+  getSelectedTeachers(userId: number): Promise<readonly string[]>;
+  getSubjectSelections(userId: number, defaultClass: string): Promise<[Record<string, Set<string>>, boolean]>;
+  getCalendarCourseIds(username: string): Promise<Set<string>>;
+  loadNotifySettings(userId: number): Promise<[NotifySettings, boolean]>;
+  infoAcknowledged(username: string): boolean | Promise<boolean>;
+  replaceSubjects(userId: number, subjectsByClass: Record<string, Set<string>>): void | Promise<void>;
+  replaceCalendarCourseIds(username: string, courseIds: Set<string>): void | Promise<void>;
+  saveSubscriptionPreferences(
+    userId: number,
+    classes: Set<string>,
+    subjectsByClass: Record<string, Set<string>>,
+    settings: NotifySettings,
+    teachers: Set<string>,
+  ): void | Promise<void>;
+}
+
+export interface VPPlan {
+  [key: string]: unknown;
+}
+
+export interface VPData {
+  refreshSchoolWeeks?(): void | Promise<void>;
+  schoolWeek?(week: Date): Date | Promise<Date>;
+  getWeekPlansForPage(week: Date): MaybePromise<unknown>;
+  getWeekVersion(plans: unknown): string;
+  getSubjectCatalogPlans(): MaybePromise<unknown>;
+  getSubjectCatalogPlansForPage?(): MaybePromise<unknown>;
+  getOfficialWeeklyPlansForPage?(week: Date): MaybePromise<readonly unknown[]>;
+  getNormalWeekFor?(date: Date): unknown;
+  loadPlanPageData?(week: Date): MaybePromise<VPPlanPageData>;
+  loadTeacherPageData?(week: Date): MaybePromise<VPTeacherPageData>;
+  loadRoomSchedulePageData?(week: Date): MaybePromise<VPRoomSchedulePageData>;
+  availableClasses(plans: unknown): readonly string[];
+  availableTeachers(plans: unknown): readonly string[];
+  subjectOptions(plans: unknown, className: string): readonly SubjectOption[];
+  subjectKey(courseId: string): string;
+  getRoomPlanForPage(date: Date, options?: { refresh?: boolean }): MaybePromise<unknown>;
+  getRoomPlanVersion(plan: unknown, date: Date): string;
+  getFreeRooms(plan: unknown, date: Date, hour: number): MaybePromise<unknown>;
+  describeRoomPlan?(plan: unknown): string;
+  getCachedPlanForWorker?(date: Date): unknown | null;
+  getKnownFreeSchoolDates?(): unknown;
+  isInstructionalWeek?(date: Date): boolean | null;
+}
+
+export interface VPPlanPageData {
+  weekPlans: unknown;
+  cataloguePlans?: readonly unknown[];
+}
+
+export interface VPTeacherPageData {
+  weekPlans: unknown;
+  nextWeekPlans: unknown;
+  cataloguePlans?: readonly unknown[];
+  normalWeekFor?: (date: Date) => unknown;
+}
+
+export interface VPRoomSchedulePageData {
+  weekPlans: unknown;
+  nextWeekPlans: unknown;
+  officialWeeklyPlans?: readonly unknown[];
+  subjectCatalogPlans?: readonly unknown[];
+  missingWeekData?: boolean;
+}
+
+type RenderedHtml = MaybePromise<string>;
+
+export interface PlanPageOptions {
+  filters_active: boolean;
+  block_mode: boolean;
+  logout_csrf_token?: string | null;
+  can_change_pin?: boolean;
+  force_pin_change?: boolean;
+  session_username?: string;
+  error_message?: string;
+  pin_modal_error?: string;
+  pin_modal_changed?: boolean;
+  data: VPPlanPageData;
+}
+
+export interface VPPageRenderers {
+  renderLogin(options: {
+    error?: string;
+    username?: string;
+    pin_step?: boolean;
+    locked_seconds?: number;
+  }): RenderedHtml;
+  renderSubscriptions(options: {
+    user: VPUser;
+    class_options: readonly string[];
+    selected_classes: readonly string[];
+    subject_options_by_class: Readonly<Record<string, readonly SubjectOption[]>>;
+    selected_subjects_by_class: Readonly<Record<string, ReadonlySet<string>>>;
+    settings: NotifySettings;
+    event_type_options: readonly CalendarEventTypeOption[];
+    csrf_token: string;
+    ntfy_public_url: string;
+    saved?: boolean;
+    error?: string;
+    test_sent?: boolean;
+    teacher_options: readonly string[];
+    selected_teachers: readonly string[];
+    can_change_pin?: boolean;
+    force_pin_change?: boolean;
+    session_username?: string;
+  }): RenderedHtml;
+  renderRequiredPin(session: VPSession, error?: string): RenderedHtml;
+  renderPlanPage(
+    week: Date,
+    selectedClass: string | null,
+    selectedSubjects: readonly string[],
+    options: PlanPageOptions,
+  ): RenderedHtml;
+  renderTeacherPage(
+    week: Date,
+    teacher: string | null,
+    options: {
+      block_mode: boolean;
+      logout_csrf_token?: string | null;
+      can_change_pin?: boolean;
+      force_pin_change?: boolean;
+      session_username?: string;
+      error_message?: string;
+      data: VPTeacherPageData;
+    },
+  ): RenderedHtml;
+  renderRoomsPage(
+    date: Date,
+    hour: number,
+    freeRooms: unknown,
+    options: {
+      loading?: boolean;
+      plan_version: string;
+      plan_description?: string;
+      logout_csrf_token?: string | null;
+      can_change_pin?: boolean;
+      force_pin_change?: boolean;
+      session_username?: string;
+      error_message?: string;
+    },
+  ): RenderedHtml;
+  renderRoomSchedulePage(
+    week: Date,
+    room: string | null,
+    options: {
+      block_mode: boolean;
+      logout_csrf_token?: string | null;
+      can_change_pin?: boolean;
+      force_pin_change?: boolean;
+      session_username?: string;
+      error_message?: string;
+      data: VPRoomSchedulePageData;
+    },
+  ): RenderedHtml;
+  renderLegalPage(options: { imprint?: boolean; info_ack_required?: boolean; info_csrf_token?: string }): RenderedHtml;
+  // Adds the shared CSS, legal/info chrome, and session-watch script; app.ts applies CSP nonces.
+  renderHtmlResponse(html: string, options: { path: string; nonce: string }): RenderedHtml;
+}
+
+export interface VPNotifier {
+  ensureReaderCredentials(user: VPUser): void | Promise<void>;
+  sendUserTest(user: VPUser): void | Promise<void>;
+}
+
+export interface VPNotificationWorker {
+  run(signal: AbortSignal): void | Promise<void>;
+}
+
+export interface VPLifecycle {
+  initialize?(): void | Promise<void>;
+  warmPageCachesFromDisk?(): void | Promise<void>;
+  warmFreeRoomResultsFromCache?(): void | Promise<void>;
+  notificationWorker?: VPNotificationWorker;
+  onWorkerError?(error: unknown): void;
+  close?(): void | Promise<void>;
+}
+
+export interface VPDependencies {
+  store: VPStore;
+  pages: VPPageRenderers;
+  data: VPData;
+  notifier: VPNotifier;
+  lifecycle?: VPLifecycle;
+  rootDir?: string;
+  env?: NodeJS.ProcessEnv;
+  clientIp?: (request: Request) => string;
+  trustedProxyAddresses?: ReadonlySet<string>;
+  logError?: (error: unknown) => void;
+}
+
+export interface VpServerHandle {
+  app: Express;
+  server: Server;
+  close(): Promise<void>;
+}
+
+export class ResourceNotFoundError extends Error {}
+export class UnauthorizedError extends Error {}
+export class VPValueError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ValueError';
+  }
+}
+
+type FormData = Record<string, string[]>;
+type QueryData = Record<string, string[]>;
+
+function first(values: QueryData | FormData, key: string, fallback = ''): string {
+  return values[key]?.[0] ?? fallback;
+}
+
+function queryValues(query: QueryData, key: string): string[] {
+  return query[key] ?? [];
+}
+
+function parseQuery(search: string): QueryData {
+  const result: QueryData = {};
+  for (const [key, value] of new URLSearchParams(search)) (result[key] ??= []).push(value);
+  return result;
+}
+
+function parseForm(body: string): FormData {
+  const result: FormData = {};
+  for (const [key, value] of new URLSearchParams(body)) (result[key] ??= []).push(value);
+  return result;
+}
+
+function parseDate(value: string | undefined, now = new Date()): Date {
+  if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const [year, month, day] = value.split('-').map(Number);
+    const parsed = new Date(0);
+    parsed.setFullYear(year!, month! - 1, day!);
+    parsed.setHours(0, 0, 0, 0);
+    if (year! >= 1 && parsed.getFullYear() === year && parsed.getMonth() === month! - 1 && parsed.getDate() === day) return parsed;
+  }
+  return defaultSchoolDate(now);
+}
+
+function defaultSchoolDate(now = new Date()): Date {
+  const result = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (result.getDay() === 6) result.setDate(result.getDate() + 2);
+  else if (result.getDay() === 0) result.setDate(result.getDate() + 1);
+  return result;
+}
+
+function parseWeek(value: string | undefined, now = new Date()): Date {
+  if (value && /^(\d{4})-W(\d{2})$/.test(value)) {
+    const [, yearText, weekText] = value.match(/^(\d{4})-W(\d{2})$/)!;
+    const year = Number(yearText);
+    const week = Number(weekText);
+    if (year < 1) return defaultSchoolWeekStart(now);
+    const jan4 = new Date(0);
+    jan4.setFullYear(year, 0, 4);
+    jan4.setHours(0, 0, 0, 0);
+    const monday = new Date(year, 0, 4 - ((jan4.getDay() + 6) % 7) + (week - 1) * 7);
+    if (week >= 1 && monday.getFullYear() <= year + 1) {
+      const iso = isoWeek(monday);
+      if (iso.year === year && iso.week === week) return monday;
+    }
+  }
+  return defaultSchoolWeekStart(now);
+}
+
+function defaultSchoolWeekStart(now = new Date()): Date {
+  const current = defaultSchoolDate(now);
+  current.setDate(current.getDate() - ((current.getDay() + 6) % 7));
+  return current;
+}
+
+function addDays(date: Date, days: number): Date {
+  const result = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  result.setDate(result.getDate() + days);
+  return result;
+}
+
+function isoWeek(date: Date): { year: number; week: number } {
+  const target = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  target.setUTCDate(target.getUTCDate() + 4 - (target.getUTCDay() || 7));
+  const year = target.getUTCFullYear();
+  const firstDay = new Date(Date.UTC(year, 0, 1));
+  return { year, week: Math.ceil((((target.getTime() - firstDay.getTime()) / 86400000) + 1) / 7) };
+}
+
+function formatWeek(date: Date): string {
+  const { year, week } = isoWeek(date);
+  return `${year}-W${String(week).padStart(2, '0')}`;
+}
+
+function parseHour(value: string | undefined): number {
+  const cleaned = value?.trim() || '1';
+  if (!/^[+-]?\d+$/.test(cleaned)) return 1;
+  const hour = Number(cleaned);
+  return Number.isInteger(hour) && hour >= 1 && hour <= 8 ? hour : 1;
+}
+
+function queryString(params: Record<string, string | readonly string[]>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (Array.isArray(value)) for (const part of value) query.append(key, part);
+    else query.set(key, value as string);
+  }
+  return query.toString();
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;',
+  })[character]!);
+}
+
+function errorResponse(response: Response, status: number, message: string): void {
+  response.status(status).set({
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+  }).type('html').send(
+    `<!DOCTYPE html><html><head><title>Error response</title></head><body>` +
+    `<h1>Error response</h1><p>Error code: ${status}</p><p>Message: ${escapeHtml(message)}</p></body></html>`,
+  );
+}
+
+function resolveCookieDomain(env: NodeJS.ProcessEnv): string | undefined {
+  const configured = (env.COOKIE_DOMAIN ?? '').trim().replace(/^\.+/, '').toLowerCase();
+  const hosts = ['CALENDAR_PUBLIC_URL', 'VERTRETUNGSPLAN_PUBLIC_URL'].map((name) => {
+    try { return new URL(env[name] ?? '').hostname.toLowerCase(); } catch { return ''; }
+  });
+  if (configured) {
+    if (hosts.some((host) => host && host !== configured && !host.endsWith(`.${configured}`))) {
+      throw new Error('COOKIE_DOMAIN passt nicht zu den öffentlichen Kalender-/VP-URLs.');
+    }
+    return configured;
+  }
+  const [firstHost, secondHost] = hosts;
+  if (firstHost && secondHost && firstHost !== secondHost) {
+    if (secondHost.endsWith(`.${firstHost}`)) return firstHost;
+    if (firstHost.endsWith(`.${secondHost}`)) return secondHost;
+  }
+  return undefined;
+}
+
+function cookieSecure(env: NodeJS.ProcessEnv): boolean {
+  return ['1', 'true', 'yes'].includes((env.COOKIE_SECURE ?? 'true').toLowerCase())
+    || ['CALENDAR_PUBLIC_URL', 'VERTRETUNGSPLAN_PUBLIC_URL'].some((key) => (env[key] ?? '').startsWith('https://'));
+}
+
+function makeCookie(
+  name: string,
+  value: string,
+  options: { maxAge?: number; httpOnly?: boolean; secure?: boolean; domain?: string } = {},
+): string {
+  const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', `Max-Age=${options.maxAge ?? 15552000}`, 'SameSite=Lax'];
+  if (options.httpOnly) parts.push('HttpOnly');
+  if (options.secure) parts.push('Secure');
+  if (options.domain) parts.push(`Domain=${options.domain}`);
+  return parts.join('; ');
+}
+
+function sessionCookieHeaders(token: string, maxAge: number, env: NodeJS.ProcessEnv): string[] {
+  const domain = resolveCookieDomain(env);
+  const secure = cookieSecure(env);
+  const shared = makeCookie(SESSION_COOKIE, token, { maxAge, httpOnly: true, secure, domain });
+  if (!domain) return [shared];
+  return [
+    makeCookie(SESSION_COOKIE, '', { maxAge: 0, httpOnly: true, secure }),
+    shared,
+  ];
+}
+
+function rawCookieValues(header: string | undefined, name: string): string[] {
+  const values: string[] = [];
+  for (const part of (header ?? '').split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0 || part.slice(0, index).trim() !== name) continue;
+    let value: string;
+    try { value = decodeURIComponent(part.slice(index + 1).trim()); } catch { value = part.slice(index + 1).trim(); }
+    if (value && !values.includes(value)) values.push(value);
+  }
+  return values;
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const part of (header ?? '').split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    const name = part.slice(0, index).trim();
+    if (!name) continue;
+    try { result[name] = decodeURIComponent(part.slice(index + 1).trim()); } catch { /* malformed cookie ignored */ }
+  }
+  return result;
+}
+
+function splitCookieList(value: string | undefined): string[] {
+  return (value ?? '').split('|').filter(Boolean);
+}
+
+function joinCookieList(values: readonly string[]): string {
+  return values.join('|');
+}
+
+function csrfMatches(expected: string, actual: string): boolean {
+  const expectedBuffer = Buffer.from(expected);
+  const actualBuffer = Buffer.from(actual);
+  return expectedBuffer.length === actualBuffer.length && timingSafeEqual(expectedBuffer, actualBuffer);
+}
+
+function lockError(error: unknown): error is LoginLockError {
+  return error instanceof Error && typeof (error as Partial<LoginLockError>).remaining_seconds === 'number';
+}
+
+function makeLockError(remainingSeconds: number): LoginLockError {
+  const error = new Error(`Anmeldung gesperrt. Bitte warte ${remainingSeconds} Sekunden.`) as LoginLockError;
+  error.remaining_seconds = remainingSeconds;
+  return error;
+}
+
+function isValueError(error: unknown): error is Error {
+  return error instanceof Error && (error.name === 'ValueError' || error.constructor.name === 'ValueError');
+}
+
+function exceptionText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function normalizeIp(value: string): string | undefined {
+  const trimmed = value.trim().replace(/^\[|\]$/g, '');
+  if (!isIP(trimmed)) return undefined;
+  if (trimmed.toLowerCase().startsWith('::ffff:') && isIP(trimmed.slice(7)) === 4) return trimmed.slice(7);
+  return trimmed.toLowerCase();
+}
+
+function ipInCidr(address: string, cidr: string): boolean {
+  const [networkRaw, prefixRaw] = cidr.split('/');
+  const network = normalizeIp(networkRaw ?? '');
+  if (!network || (address.includes(':') !== network.includes(':'))) return false;
+  if (!prefixRaw) return address === network;
+  const prefix = Number(prefixRaw);
+  const bits = address.includes(':') ? 128 : 32;
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > bits) return false;
+  const toInteger = (ip: string): bigint => {
+    if (!ip.includes(':')) return ip.split('.').reduce((result, part) => (result << 8n) | BigInt(Number(part)), 0n);
+    const halves = ip.split('::');
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves[1] ? halves[1].split(':') : [];
+    const words = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+    return words.reduce((result, part) => (result << 16n) | BigInt(Number.parseInt(part || '0', 16)), 0n);
+  };
+  const shift = BigInt(bits - prefix);
+  return (toInteger(address) >> shift) === (toInteger(network) >> shift);
+}
+
+function clientIpFromRequest(request: Request, env: NodeJS.ProcessEnv, extraTrusted: ReadonlySet<string>): string {
+  const peer = normalizeIp(request.socket.remoteAddress ?? '') ?? request.socket.remoteAddress ?? '';
+  const proxies = (env.TRUSTED_PROXIES ?? '127.0.0.1,::1').split(',').map((part) => part.trim()).filter(Boolean);
+  const trusted = (ip: string) => extraTrusted.has(ip) || proxies.some((proxy) => ipInCidr(ip, proxy));
+  const forwarded = request.headers['x-forwarded-for'];
+  if (!trusted(peer) || typeof forwarded !== 'string') return peer;
+  const chain = forwarded.split(',').map((part) => normalizeIp(part));
+  if (chain.some((part) => !part)) return peer;
+  let current = peer;
+  for (const candidate of chain.reverse() as string[]) {
+    if (!trusted(current)) break;
+    current = candidate;
+  }
+  return current;
+}
+
+function userNavFlags(session: VPSession): Pick<PlanPageOptions, 'can_change_pin' | 'force_pin_change' | 'session_username'> {
+  return {
+    can_change_pin: session.user.vp_only || session.user.must_change_pin,
+    force_pin_change: session.user.must_change_pin,
+    session_username: session.user.username,
+  };
+}
+
+function splitTimeList(value: string): string[] {
+  return value.replace(/\n/g, ',').split(',').map((part) => part.trim()).filter(Boolean);
+}
+
+function subjectFieldName(className: string): string {
+  return `subject__${quoteComponent(className)}`;
+}
+
+function quoteComponent(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function removePrefix(value: string, prefix: string): string {
+  return value.startsWith(prefix) ? value.slice(prefix.length) : value;
+}
+
+function hasCatalogPlans(plans: unknown): boolean {
+  return Array.isArray(plans) ? plans.length > 0 : Boolean(plans);
+}
+
+function catalogPlanList(plans: unknown): readonly unknown[] {
+  return Array.isArray(plans) ? plans : [];
+}
+
+function parseRequestForm(request: Request): Promise<FormData> {
+  return new Promise((resolve, reject) => {
+    const declaredLength = Number.parseInt(request.headers['content-length'] ?? '0', 10);
+    if (declaredLength > FORM_BODY_LIMIT || declaredLength < 0) {
+      reject(new Error('Ungültige Formulargröße.'));
+      request.resume();
+      return;
+    }
+    if (!(request.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) {
+      reject(new Error('Ungültiger Formulartyp.'));
+      request.resume();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let length = 0;
+    let tooLarge = false;
+    request.on('data', (chunk: Buffer | string) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      length += buffer.length;
+      if (length > FORM_BODY_LIMIT) {
+        if (!tooLarge) reject(new Error('Ungültige Formulargröße.'));
+        tooLarge = true;
+        return;
+      }
+      if (tooLarge) return;
+      chunks.push(buffer);
+    });
+    request.on('end', () => {
+      if (tooLarge) return;
+      try {
+        const body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+        resolve(parseForm(body));
+      } catch {
+        reject(new Error('Ungültige Anfrage'));
+      }
+    });
+    request.on('error', reject);
+  });
+}
+
+async function htmlResponse(
+  response: Response,
+  pages: VPPageRenderers,
+  requestPath: string,
+  html: string,
+  cookies: readonly string[] = [],
+): Promise<void> {
+  const nonce = randomBytes(16).toString('base64url');
+  let content = await pages.renderHtmlResponse(html, { path: requestPath, nonce });
+  content = content.replace(/<(script|style)\b([^>]*)>/gi, (_tag, name: string, attributes: string) => {
+    const withoutNonce = attributes.replace(/\s+nonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    return `<${name}${withoutNonce} nonce="${nonce}">`;
+  });
+  response.status(200);
+  response.set({
+    'Content-Type': 'text/html; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'same-origin',
+    'Content-Security-Policy': `default-src 'self'; style-src 'self' 'nonce-${nonce}'; script-src 'self' 'nonce-${nonce}'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`,
+    'Cache-Control': 'no-store',
+  });
+  for (const cookie of cookies) response.append('Set-Cookie', cookie);
+  response.send(content);
+}
+
+function redirect(response: Response, location: string, cookies: readonly string[] = []): void {
+  response.status(303).set('Location', location);
+  for (const cookie of cookies) response.append('Set-Cookie', cookie);
+  response.end();
+}
+
+function jsonResponse(response: Response, payload: Record<string, string>): void {
+  response.status(200).set({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }).send(JSON.stringify(payload));
+}
+
+function sendUnauthorized(response: Response): void {
+  response.status(401).set({
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }).end();
+}
+
+function errorStatus(error: unknown): number | undefined {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === 'number' ? status : undefined;
+}
+
+function sensitivePath(pathname: string): boolean {
+  return /(^|\/)\.(?:env|git|svn|htpasswd|DS_Store)(?:\/|$)/i.test(pathname)
+    || /\/(?:actuator|debug|server-status|server-info|phpinfo\.php|web\.config|id_rsa)(?:\/|$)/i.test(pathname)
+    || /\.(?:bak|backup|zip|config)$/i.test(pathname)
+    || pathname === '/vp-nutzer'
+    || pathname.startsWith('/vp-nutzer/')
+    || pathname === '/admin'
+    || pathname.startsWith('/admin/');
+}
+
+export function createVpApp(dependencies: VPDependencies): Express {
+  const { store, pages, data, notifier } = dependencies;
+  const env = dependencies.env ?? process.env;
+  const rootDir = dependencies.rootDir ?? process.cwd();
+  const app = express();
+  app.disable('x-powered-by');
+  // Request-derived identity is handled by the explicit proxy allowlist.
+  const getClientIp = dependencies.clientIp ?? ((request: Request) =>
+    clientIpFromRequest(request, env, dependencies.trustedProxyAddresses ?? new Set<string>()));
+
+  const getSession = async (request: Request): Promise<VPSession | null> => {
+    for (const token of rawCookieValues(request.headers.cookie, SESSION_COOKIE)) {
+      const session = await store.getSession(token);
+      if (session) return session;
+    }
+    return null;
+  };
+
+  const sendHtml = async (response: Response, request: Request, html: RenderedHtml, cookies: readonly string[] = []) =>
+    htmlResponse(response, pages, request.path, await html, cookies);
+
+  const renderPlan = async (
+    response: Response,
+    request: Request,
+    session: VPSession | null,
+    query: QueryData,
+    extra: Partial<PlanPageOptions> = {},
+  ): Promise<void> => {
+    const selectedDate = parseWeek(first(query, 'woche') || undefined);
+    const cookies = parseCookies(request.headers.cookie);
+    let pageData: VPPlanPageData = { weekPlans: new Map<string, null>(), cataloguePlans: [] };
+    let pageDataError: unknown;
+    try {
+      pageData = data.loadPlanPageData
+        ? await data.loadPlanPageData(selectedDate)
+        : { weekPlans: await data.getWeekPlansForPage(selectedDate) };
+    } catch (error) {
+      pageDataError = error;
+    }
+    const classCookie = session
+      ? `selected_class_${session.user.username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user'}`
+      : 'selected_class';
+    const explicitClass = first(query, 'klasse') || undefined;
+    let selectedClass: string | null = explicitClass ?? cookies[classCookie] ?? null;
+    let initialClassResolved = false;
+    if (!selectedClass && session) {
+      try {
+        selectedClass = resolveInitialClass(session.user.class_name, data.availableClasses(pageData.weekPlans));
+        initialClassResolved = selectedClass !== null;
+      } catch { selectedClass = null; }
+    }
+    const blockMode = Object.hasOwn(query, 'block') ? first(query, 'block') === '1' : cookies.vp_block_mode === '1';
+    const headers: string[] = [];
+    if (Object.hasOwn(query, 'block')) headers.push(makeCookie('vp_block_mode', blockMode ? '1' : '0'));
+    if (first(query, 'klasse_clear') === '1') {
+      headers.push(
+        makeCookie(classCookie, '', { maxAge: 0 }),
+        makeCookie('selected_class', '', { maxAge: 0 }),
+      );
+      redirect(response, `/?woche=${encodeURIComponent(formatWeek(selectedDate))}`, headers);
+      return;
+    }
+
+    const selectedSubjects: string[] = [];
+    const subjectCookie = selectedClass
+      ? `selected_subjects_${selectedClass.replace(/[^\p{L}\p{N}_-]/gu, '')}`
+      : null;
+    let catalogPlans: unknown = pageData.cataloguePlans ?? [];
+    if (selectedClass && pageData.cataloguePlans === undefined) {
+      try {
+        const pageCatalogPlans = await data.getSubjectCatalogPlansForPage?.();
+        catalogPlans = pageCatalogPlans ?? await data.getSubjectCatalogPlans();
+      } catch (error) {
+        pageDataError ??= error;
+      }
+    }
+    if (selectedClass && session && catalogPlans !== undefined) {
+      const currentOptions = data.subjectOptions(catalogPlans, selectedClass);
+      const allowedKeys = new Set(currentOptions.map((option) => option.key));
+      const [stored, hasStored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
+      if (hasStored && currentOptions.length && selectedClass in stored) {
+        const previous = stored[selectedClass];
+        const pruned = new Set([...previous].filter((key) => allowedKeys.has(key)));
+        if (pruned.size !== previous.size) {
+          stored[selectedClass] = pruned;
+          await store.replaceSubjects(session.user.id, stored);
+        }
+      }
+      const fromQuery = queryValues(query, 'fach');
+      selectedSubjects.push(...(fromQuery.length ? fromQuery : splitCookieList(cookies[subjectCookie!])));
+      if (!selectedSubjects.length) {
+        const [stored, hasStored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
+        const options = data.subjectOptions(catalogPlans, selectedClass);
+        const labelsByKey = new Map(options.map((option) => [option.key, option.label]));
+        let selectedKeys: Set<string>;
+        if (hasStored) selectedKeys = new Set([...(stored[selectedClass] ?? [])].filter((key) => labelsByKey.has(key)));
+        else selectedKeys = new Set([...(await store.getCalendarCourseIds(session.user.username))].map(data.subjectKey));
+        if (hasStored && options.length) {
+          const previous = stored[selectedClass] ?? new Set<string>();
+          if (selectedKeys.size !== previous.size) {
+            stored[selectedClass] = selectedKeys;
+            await store.replaceSubjects(session.user.id, stored);
+          }
+        }
+        selectedSubjects.push(...[...selectedKeys].flatMap((key) => {
+          const label = labelsByKey.get(key);
+          return label === undefined ? [] : [label];
+        }));
+      }
+    } else if (selectedClass && catalogPlans !== undefined) {
+      const fromQuery = queryValues(query, 'fach');
+      selectedSubjects.push(...(fromQuery.length ? fromQuery : splitCookieList(cookies[subjectCookie!])));
+    }
+
+    if (first(query, 'fach_clear') === '1') {
+      selectedSubjects.length = 0;
+      if (subjectCookie) headers.push(makeCookie(subjectCookie, '', { maxAge: 0 }));
+    }
+    if (selectedClass && (explicitClass || cookies[classCookie] || initialClassResolved)) {
+      headers.push(makeCookie(classCookie, selectedClass));
+    }
+    if (selectedClass && subjectCookie && Object.hasOwn(query, 'fach')) {
+      headers.push(makeCookie(subjectCookie, joinCookieList(selectedSubjects)));
+      if (session && hasCatalogPlans(catalogPlans)) {
+        const keysByLabel = new Map(data.subjectOptions(catalogPlans, selectedClass).map((option) => [option.label, option.key]));
+        const selectedKeys = new Set(selectedSubjects.flatMap((label) => keysByLabel.has(label) ? [keysByLabel.get(label)!] : []));
+        const [stored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
+        stored[selectedClass] = selectedKeys;
+        await store.replaceSubjects(session.user.id, stored);
+        if (!session.user.vp_only) {
+          await store.replaceCalendarCourseIds(session.user.username, new Set([...selectedKeys].map((key) => removePrefix(key, 'subject:'))));
+        }
+      }
+    }
+
+    const renderOptions: PlanPageOptions = {
+      filters_active: first(query, 'show_all') !== '1',
+      block_mode: blockMode,
+      logout_csrf_token: session?.csrf_token,
+      ...(session ? userNavFlags(session) : {}),
+      ...extra,
+      data: {
+        weekPlans: pageData.weekPlans,
+        cataloguePlans: Array.isArray(catalogPlans) ? catalogPlans : [],
+      },
+    };
+    if (pageDataError && !renderOptions.error_message) {
+      const error = pageDataError as Error;
+      renderOptions.error_message = error.name === 'ResourceNotFound'
+        ? 'Für diese Woche wurden keine Vertretungsplandaten gefunden.'
+        : error.name === 'Unauthorized'
+          ? 'Die Zugangsdaten sind ungültig oder haben keinen Zugriff auf diese Daten.'
+          : `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(pageDataError)}`;
+    }
+    try {
+      const html = await pages.renderPlanPage(selectedDate, selectedClass, selectedSubjects, renderOptions);
+      const infoAcknowledged = session ? await store.infoAcknowledged(session.user.username) : true;
+      if (session && !infoAcknowledged) {
+        const legal = await pages.renderLegalPage({ info_ack_required: true, info_csrf_token: session.csrf_token });
+        await sendHtml(response, request, html.replace('</body>', `${legal}</body>`), headers);
+      } else {
+        await sendHtml(response, request, html, headers);
+      }
+    } catch (error) {
+      const message = error instanceof ResourceNotFoundError || (error as Error)?.name === 'ResourceNotFound'
+        ? 'Für diese Woche wurden keine Vertretungsplandaten gefunden.'
+        : error instanceof UnauthorizedError || (error as Error)?.name === 'Unauthorized'
+          ? 'Die Zugangsdaten sind ungültig oder haben keinen Zugriff auf diese Daten.'
+          : `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(error)}`;
+      const html = await pages.renderPlanPage(selectedDate, selectedClass, selectedSubjects, { ...renderOptions, error_message: message });
+      await sendHtml(response, request, html, headers);
+    }
+  };
+
+  const renderSubscriptions = async (
+    response: Response,
+    request: Request,
+    session: VPSession,
+    result: { saved?: boolean; test_sent?: boolean; error?: string } = {},
+  ): Promise<void> => {
+    const user = session.user;
+    let error = result.error;
+    try {
+      await notifier.ensureReaderCredentials(user);
+    } catch (cause) {
+      dependencies.logError?.(cause);
+      error ??= 'Der persönliche ntfy-Zugang konnte noch nicht bereitgestellt werden. Bitte versuche es erneut.';
+    }
+    let classOptions: readonly string[] = [];
+    let teacherOptions: readonly string[] = [];
+    let subjectOptionsByClass: Record<string, readonly SubjectOption[]> = {};
+    let selectedClasses: readonly string[] = [user.class_name];
+    let selectedTeachers: readonly string[] = [];
+    let selectedSubjectsByClass: Record<string, Set<string>> = {};
+    let settings = defaultNotifySettings();
+    let eventTypeOptions: readonly CalendarEventTypeOption[] = [];
+    try {
+      const catalog = await data.getSubjectCatalogPlans();
+      classOptions = data.availableClasses(catalog);
+      teacherOptions = data.availableTeachers(catalog);
+      subjectOptionsByClass = Object.fromEntries(classOptions.map((className) => [className, data.subjectOptions(catalog, className)]));
+      let hasSelectedClasses = false;
+      [selectedClasses, hasSelectedClasses] = await store.getSelectedClasses(user.id, user.class_name);
+      selectedTeachers = await store.getSelectedTeachers(user.id);
+      const usernameTeacher = teacherOptions.find((name) => name.trim().toLowerCase() === user.username.trim().toLowerCase());
+      if (usernameTeacher && !hasSelectedClasses && !selectedTeachers.length) {
+        selectedClasses = [];
+        selectedTeachers = [usernameTeacher];
+      }
+      let hasSubjects = false;
+      [selectedSubjectsByClass, hasSubjects] = await store.getSubjectSelections(user.id, user.class_name);
+      if (!hasSubjects) {
+        const calendarCourses = await store.getCalendarCourseIds(user.username);
+        selectedSubjectsByClass = {};
+        for (const className of selectedClasses) {
+          const allowed = new Set((subjectOptionsByClass[className] ?? []).map((option) => option.key));
+          selectedSubjectsByClass[className] = new Set([...calendarCourses].map(data.subjectKey).filter((key) => allowed.has(key)));
+        }
+      }
+      let hasSettings = false;
+      [settings, hasSettings] = await store.loadNotifySettings(user.id);
+      eventTypeOptions = user.vp_only ? [] : await store.getCalendarEventTypes(user.username);
+      if (user.vp_only) {
+        settings = { ...settings, calendar_notifications_enabled: false, calendar_notification_types: [] };
+      } else if (!hasSettings && !settings.calendar_notification_types.length) {
+        settings = {
+          ...settings,
+          calendar_notification_types: eventTypeOptions
+            .filter((option) => option.id.trim().toLowerCase() !== 'ferien' && option.label.trim().toLowerCase() !== 'ferien')
+            .map((option) => option.id),
+        };
+      }
+    } catch (cause) {
+      dependencies.logError?.(cause);
+      classOptions = [];
+      teacherOptions = [];
+      subjectOptionsByClass = {};
+      selectedClasses = [user.class_name];
+      selectedTeachers = [];
+      selectedSubjectsByClass = {};
+      settings = defaultNotifySettings();
+      eventTypeOptions = [];
+      error ??= `Kursliste konnte nicht geladen werden: ${exceptionText(cause)}`;
+    }
+    await sendHtml(response, request, pages.renderSubscriptions({
+      user,
+      class_options: classOptions,
+      selected_classes: selectedClasses,
+      subject_options_by_class: subjectOptionsByClass,
+      selected_subjects_by_class: selectedSubjectsByClass,
+      settings,
+      event_type_options: eventTypeOptions,
+      csrf_token: session.csrf_token,
+      ntfy_public_url: env.NTFY_PUBLIC_URL ?? 'http://127.0.0.1:8090',
+      ...result,
+      error,
+      teacher_options: teacherOptions,
+      selected_teachers: selectedTeachers,
+      ...userNavFlags(session),
+    }));
+  };
+
+  const handleGet = async (request: Request, response: Response): Promise<void> => {
+    const pathname = request.path;
+    const query = parseQuery(request.url.slice(request.url.indexOf('?') + 1));
+    if (sensitivePath(pathname)) {
+      errorResponse(response, 404, 'Not Found');
+      return;
+    }
+    if (pathname === '/info') {
+      redirect(response, '/');
+      return;
+    }
+    if (pathname === '/datenschutz' || pathname === '/impressum') {
+      await sendHtml(response, request, pages.renderLegalPage({ imprint: pathname === '/impressum' }));
+      return;
+    }
+    if (VP_ASSETS.has(pathname)) {
+      const file = join(rootDir, pathname.slice(1));
+      if (existsSync(file)) {
+        const payload = readFileSync(file);
+        response.status(200).set({
+          'Content-Type': pathname.endsWith('.png') ? 'image/png' : 'image/webp',
+          'Content-Length': String(payload.length),
+          'Cache-Control': 'public, max-age=86400',
+        }).send(payload);
+        return;
+      }
+    }
+    if (pathname === '/api/session-status') {
+      const session = await getSession(request);
+      if (session) jsonResponse(response, { username: session.user.username });
+      else sendUnauthorized(response);
+      return;
+    }
+    if (pathname === '/login') {
+      const session = await getSession(request);
+      if (session) redirect(response, '/');
+      else {
+        const remaining = await store.ipLockRemainingSeconds(getClientIp(request));
+        await sendHtml(response, request, pages.renderLogin({ locked_seconds: remaining }));
+      }
+      return;
+    }
+
+    const session = await getSession(request);
+    if (!session) {
+      redirect(response, '/login');
+      return;
+    }
+    if (session.user.must_change_pin) {
+      await sendHtml(response, request, pages.renderRequiredPin(session));
+      return;
+    }
+    if (['/', '/lehrer', '/raeume'].includes(pathname)) {
+      await data.refreshSchoolWeeks?.();
+      if (pathname === '/raeume' && (first(query, 'frei') === '1' || Object.hasOwn(query, 'datum'))) {
+        const selectedDay = Object.hasOwn(query, 'datum')
+          ? parseDate(first(query, 'datum'))
+          : parseDate(undefined);
+        const canonical = queryString({
+          frei: '1',
+          datum: selectedDay.toISOString().slice(0, 10),
+          stunde: String(parseHour(first(query, 'stunde'))),
+        });
+        if (request.url.slice(request.url.indexOf('?') + 1) !== canonical) {
+          redirect(response, `/raeume?${canonical}`);
+          return;
+        }
+      }
+      if (first(query, 'frei') !== '1' && !Object.hasOwn(query, 'datum') && data.schoolWeek) {
+        const requested = parseWeek(first(query, 'woche') || undefined);
+        const available = await data.schoolWeek(requested);
+        if (available.getTime() !== requested.getTime()) {
+          const target = { ...query, woche: [formatWeek(available)] };
+          redirect(response, `${pathname}?${queryString(target)}`);
+          return;
+        }
+      }
+    }
+    if (pathname === '/pin-aendern' || pathname === '/vp-nutzer' || pathname === '/admin' || pathname.startsWith('/admin/')) {
+      redirect(response, '/');
+      return;
+    }
+    if (pathname === '/abos') {
+      await renderSubscriptions(response, request, session);
+      return;
+    }
+    if (pathname === '/api/plan-version') {
+      const week = parseWeek(first(query, 'woche') || undefined);
+      const plans = await data.getWeekPlansForPage(week);
+      jsonResponse(response, { version: data.getWeekVersion(plans) });
+      return;
+    }
+    if (pathname === '/api/room-version') {
+      const date = parseDate(first(query, 'datum') || undefined);
+      let plan: unknown = null;
+      try { plan = await data.getRoomPlanForPage(date, { refresh: false }); } catch { plan = null; }
+      jsonResponse(response, { version: data.getRoomPlanVersion(plan, date) });
+      return;
+    }
+    if (pathname === '/raeume') {
+      await handleRooms(request, response, session, query);
+      return;
+    }
+    if (pathname === '/lehrer') {
+      await handleTeacher(request, response, session, query);
+      return;
+    }
+    if (pathname !== '/') {
+      errorResponse(response, 404, 'Not Found');
+      return;
+    }
+    await renderPlan(response, request, session, query);
+  };
+
+  const handleRooms = async (request: Request, response: Response, session: VPSession, query: QueryData) => {
+    if (first(query, 'frei') !== '1' && !Object.hasOwn(query, 'datum')) {
+      const week = parseWeek(first(query, 'woche') || undefined);
+      const cookies = parseCookies(request.headers.cookie);
+      const room = first(query, 'raum') || cookies.selected_room || null;
+      const requestedBlock = first(query, 'block');
+      const blockMode = Object.hasOwn(query, 'block') ? requestedBlock === '1' : cookies.room_block_mode === '1';
+      const headers = room ? [makeCookie('selected_room', room)] : [];
+      if (Object.hasOwn(query, 'block')) headers.push(makeCookie('room_block_mode', blockMode ? '1' : '0'));
+      const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, ...userNavFlags(session) };
+      let pageData: VPRoomSchedulePageData;
+      try {
+        pageData = data.loadRoomSchedulePageData
+          ? await data.loadRoomSchedulePageData(week)
+          : {
+            weekPlans: await data.getWeekPlansForPage(week),
+            nextWeekPlans: await data.getWeekPlansForPage(addDays(week, 7)),
+            officialWeeklyPlans: await data.getOfficialWeeklyPlansForPage?.(week) ?? [],
+            subjectCatalogPlans: catalogPlanList(await data.getSubjectCatalogPlans()),
+          };
+      } catch (cause) {
+        pageData = { weekPlans: new Map<string, null>(), nextWeekPlans: new Map<string, null>() };
+        const html = await pages.renderRoomSchedulePage(week, room, {
+          ...options,
+          data: pageData,
+          error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
+        });
+        await sendHtml(response, request, html, headers);
+        return;
+      }
+      let html: string;
+      try {
+        html = await pages.renderRoomSchedulePage(week, room, { ...options, data: pageData });
+      } catch (cause) {
+        html = await pages.renderRoomSchedulePage(week, room, {
+          ...options,
+          data: pageData,
+          error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
+        });
+      }
+      await sendHtml(response, request, html, headers);
+      return;
+    }
+    let date = parseDate(first(query, 'datum') || undefined);
+    const hour = parseHour(first(query, 'stunde'));
+    if (!Object.hasOwn(query, 'datum') && first(query, 'woche')) date = parseWeek(first(query, 'woche'));
+    try {
+      const plan = await data.getRoomPlanForPage(date);
+      const freeRooms = plan == null ? null : await data.getFreeRooms(plan, date, hour);
+      const html = await pages.renderRoomsPage(date, hour, freeRooms, {
+        loading: plan == null,
+        plan_version: data.getRoomPlanVersion(plan, date),
+        plan_description: plan == null ? undefined : data.describeRoomPlan?.(plan),
+        logout_csrf_token: session.csrf_token,
+        ...userNavFlags(session),
+      });
+      await sendHtml(response, request, html);
+    } catch (cause) {
+      const html = await pages.renderRoomsPage(date, hour, null, {
+        error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
+        plan_version: data.getRoomPlanVersion(null, date),
+        logout_csrf_token: session.csrf_token,
+        ...userNavFlags(session),
+      });
+      await sendHtml(response, request, html);
+    }
+  };
+
+  const handleTeacher = async (request: Request, response: Response, session: VPSession, query: QueryData): Promise<void> => {
+    const week = parseWeek(first(query, 'woche') || undefined);
+    const cookies = parseCookies(request.headers.cookie);
+    let teacher = first(query, 'lehrer') || cookies.selected_teacher || null;
+    const requestedBlock = first(query, 'block');
+    const blockMode = Object.hasOwn(query, 'block') ? requestedBlock === '1' : cookies.teacher_block_mode === '1';
+    const headers: string[] = [];
+    if (Object.hasOwn(query, 'block')) headers.push(makeCookie('teacher_block_mode', blockMode ? '1' : '0'));
+    if (first(query, 'lehrer_clear') === '1') {
+      headers.push(makeCookie('selected_teacher', '', { maxAge: 0 }));
+      redirect(response, `/lehrer?woche=${encodeURIComponent(formatWeek(week))}`, headers);
+      return;
+    }
+    if (teacher) headers.push(makeCookie('selected_teacher', teacher));
+    let pageData: VPTeacherPageData;
+    try {
+      pageData = data.loadTeacherPageData
+        ? await data.loadTeacherPageData(week)
+        : {
+          weekPlans: await data.getWeekPlansForPage(week),
+          nextWeekPlans: await data.getWeekPlansForPage(addDays(week, 7)),
+          cataloguePlans: catalogPlanList(await data.getSubjectCatalogPlans()),
+          normalWeekFor: data.getNormalWeekFor,
+        };
+    } catch (cause) {
+      pageData = {
+        weekPlans: new Map<string, null>(),
+        nextWeekPlans: new Map<string, null>(),
+      };
+      const html = await pages.renderTeacherPage(week, teacher, {
+        block_mode: blockMode,
+        logout_csrf_token: session.csrf_token,
+        ...userNavFlags(session),
+        data: pageData,
+        error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
+      });
+      await sendHtml(response, request, html, headers);
+      return;
+    }
+    const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, data: pageData, ...userNavFlags(session) };
+    try { await sendHtml(response, request, await pages.renderTeacherPage(week, teacher, options), headers); }
+    catch (cause) {
+      await sendHtml(response, request, pages.renderTeacherPage(week, teacher, {
+        ...options,
+        error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
+      }), headers);
+    }
+  };
+
+  const handleLoginPost = async (
+    request: Request,
+    response: Response,
+    dataForm: FormData,
+  ): Promise<void> => {
+    const stages = dataForm.stage ?? [];
+    const stage = stages.includes('restart') ? 'restart' : first(dataForm, 'stage');
+    const username = first(dataForm, 'username').trim();
+    if (stage === 'restart') {
+      const remaining = await store.ipLockRemainingSeconds(getClientIp(request));
+      await sendHtml(response, request, pages.renderLogin({ username, locked_seconds: remaining }));
+      return;
+    }
+    if (stage === 'username') {
+      const loginIp = getClientIp(request);
+      try {
+        const remaining = await store.ipLockRemainingSeconds(loginIp);
+        if (remaining) throw makeLockError(remaining);
+      } catch (error) {
+        if (!lockError(error)) throw error;
+        await sendHtml(response, request, pages.renderLogin({ error: error.message, username, locked_seconds: error.remaining_seconds }));
+        return;
+      }
+      let resolvedUsername: string;
+      let requiresPin: boolean;
+      try { [resolvedUsername, requiresPin] = await store.getLoginIdentity(username); }
+      catch (error) {
+        if (!isValueError(error)) throw error;
+        await store.recordFailedLoginAttempt(username, loginIp);
+        const remaining = await store.ipLockRemainingSeconds(loginIp);
+        if (remaining) await sendHtml(response, request, pages.renderLogin({ error: 'Zu viele Fehlversuche', username, locked_seconds: remaining }));
+        else await sendHtml(response, request, pages.renderLogin({ error: 'Dieser Benutzername existiert nicht.', username }));
+        return;
+      }
+      if (!requiresPin) {
+        const user = await store.authenticate(resolvedUsername, '', getClientIp(request));
+        if (!user) {
+          await sendHtml(response, request, pages.renderLogin({ error: 'Anmeldung momentan nicht möglich.', username: resolvedUsername }));
+          return;
+        }
+        const [token] = await store.createSession(user.id);
+        redirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+        return;
+      }
+      await sendHtml(response, request, pages.renderLogin({ username: resolvedUsername, pin_step: true }));
+      return;
+    }
+    const pin = first(dataForm, 'pin');
+    const loginIp = getClientIp(request);
+    try {
+      const remaining = await store.ipLockRemainingSeconds(loginIp);
+      if (remaining) throw makeLockError(remaining);
+    } catch (error) {
+      if (!lockError(error)) throw error;
+      await sendHtml(response, request, pages.renderLogin({ error: error.message, username, pin_step: true, locked_seconds: error.remaining_seconds }));
+      return;
+    }
+    if (!/^[0-9]{4}$/.test(pin)) {
+      await store.recordFailedLoginAttempt(username, loginIp);
+      const remaining = await store.ipLockRemainingSeconds(loginIp);
+      if (remaining) await sendHtml(response, request, pages.renderLogin({ error: 'Zu viele Fehlversuche', username, pin_step: true, locked_seconds: remaining }));
+      else await sendHtml(response, request, pages.renderLogin({ error: 'Die PIN muss aus genau vier Ziffern.', username, pin_step: true }));
+      return;
+    }
+    let user: VPUser | null;
+    try { user = await store.authenticate(username, pin, loginIp); }
+    catch (error) {
+      if (!lockError(error)) throw error;
+      await sendHtml(response, request, pages.renderLogin({ error: error.message, username, pin_step: true, locked_seconds: error.remaining_seconds }));
+      return;
+    }
+    if (!user) {
+      await sendHtml(response, request, pages.renderLogin({ error: 'PIN falsch.', username, pin_step: true }));
+      return;
+    }
+    const [token] = await store.createSession(user.id);
+    redirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+  };
+
+  const handlePost = async (request: Request, response: Response, dataForm: FormData): Promise<void> => {
+    const pathname = request.path;
+    if (sensitivePath(pathname)) {
+      errorResponse(response, 404, 'Not Found');
+      return;
+    }
+    if (pathname === '/login') {
+      await handleLoginPost(request, response, dataForm);
+      return;
+    }
+    let session: VPSession | null = null;
+    for (const token of rawCookieValues(request.headers.cookie, SESSION_COOKIE)) {
+      session = await store.getSession(token);
+      if (session) break;
+    }
+    if (!session) {
+      redirect(response, '/login');
+      return;
+    }
+    if (!csrfMatches(session.csrf_token, first(dataForm, 'csrf_token'))) {
+      errorResponse(response, 403, 'Ungültige Sicherheitsprüfung');
+      return;
+    }
+    if (pathname === '/logout') {
+      for (const token of rawCookieValues(request.headers.cookie, SESSION_COOKIE)) await store.deleteSession(token);
+      await store.deleteUserSessions(session.user.username);
+      redirect(response, '/login', sessionCookieHeaders('', 0, env));
+      return;
+    }
+    if (pathname === '/info/gelesen') {
+      await store.acknowledgeInfo(session.user.username);
+      redirect(response, '/');
+      return;
+    }
+    if (pathname === '/pin-aendern') {
+      if (!session.user.vp_only && !session.user.must_change_pin) {
+        errorResponse(response, 403, 'Nur VP-only-Nutzer können ihre PIN hier ändern.');
+        return;
+      }
+      try {
+        const pin = first(dataForm, 'pin');
+        if (pin !== first(dataForm, 'pin_confirm')) throw new VPValueError('Die PIN-Wiederholung stimmt nicht überein.');
+        if (session.user.vp_only) await store.changeVpOnlyPin(session.user.username, pin);
+        else await store.setRequiredCalendarPin(session.user.username, pin);
+        await store.deleteUserSessions(session.user.username);
+        const [token] = await store.createSession(session.user.id);
+        redirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+      } catch (error) {
+        const message = isValueError(error) ? error.message : 'PIN konnte nicht gespeichert werden. Bitte versuche es erneut.';
+        if (session.user.must_change_pin) await sendHtml(response, request, pages.renderRequiredPin(session, message));
+        else await renderPlan(response, request, session, {}, { pin_modal_error: message });
+      }
+      return;
+    }
+    if (session.user.must_change_pin) {
+      redirect(response, '/');
+      return;
+    }
+    if (pathname === '/abos/test') {
+      try {
+        await notifier.sendUserTest(session.user);
+        await renderSubscriptions(response, request, session, { test_sent: true });
+      } catch (error) {
+        const message = errorStatus(error) === 429
+          ? 'ntfy begrenzt gerade die Anfragen (HTTP 429). Bitte versuche es später erneut.'
+          : 'Die Testbenachrichtigung konnte nicht gesendet werden. Prüfe die ntfy-Verbindung.';
+        await renderSubscriptions(response, request, session, { error: message });
+      }
+      return;
+    }
+    if (pathname === '/abos') {
+      try {
+        const catalog = await data.getSubjectCatalogPlans();
+        const availableClasses = new Set(data.availableClasses(catalog));
+        const availableTeachers = new Set(data.availableTeachers(catalog));
+        const selectedClasses = new Set(dataForm.class_name ?? []);
+        if ([...selectedClasses].some((value) => !availableClasses.has(value))) {
+          throw new Error('Die Klassenauswahl passt nicht zum aktuellen Stundenplan.');
+        }
+        const subjectSelections: Record<string, Set<string>> = {};
+        for (const className of selectedClasses) {
+          const allowed = new Set(data.subjectOptions(catalog, className).map((option) => option.key));
+          const selected = new Set(dataForm[subjectFieldName(className)] ?? []);
+          if ([...selected].some((value) => !allowed.has(value))) {
+            throw new Error(`Die Fachauswahl für Klasse ${className} passt nicht zum aktuellen Stundenplan.`);
+          }
+          subjectSelections[className] = selected;
+        }
+        const selectedTeachers = new Set(dataForm.teacher_name ?? []);
+        if ([...selectedTeachers].some((value) => !availableTeachers.has(value))) {
+          throw new Error('Die Lehrerauswahl passt nicht zum aktuellen Stundenplan.');
+        }
+        if (!selectedClasses.size && !selectedTeachers.size) throw new Error('Bitte wähle mindestens eine Klasse oder Lehrkraft aus.');
+        let lessonTimes = (dataForm.lesson_notification_time ?? []).map((value) => value.trim()).filter(Boolean);
+        if (!lessonTimes.length) lessonTimes = splitTimeList(first(dataForm, 'lesson_notification_times'));
+        if (!lessonTimes.length) throw new Error('Bitte hinterlege mindestens eine Uhrzeit für Stundenbenachrichtigungen.');
+
+        const eventTypeOptions = session.user.vp_only ? [] : await store.getCalendarEventTypes(session.user.username);
+        let selectedEventTypes: string[] = [];
+        let categoryTimes: Record<string, string> = {};
+        let categoryDays: Record<string, number> = {};
+        let calendarNotificationsEnabled = false;
+        if (!session.user.vp_only) {
+          const allowed = new Set(eventTypeOptions.map((option) => option.id));
+          selectedEventTypes = [...new Set(dataForm.calendar_event_type ?? [])];
+          if (selectedEventTypes.some((type) => !allowed.has(type))) throw new Error('Die ausgewählten Kalender-Kategorien sind ungültig.');
+          categoryTimes = Object.fromEntries(eventTypeOptions.map((option) => [
+            option.id,
+            first(dataForm, `calendar_notification_time__${quoteComponent(option.id)}`).trim() || '16:00',
+          ]));
+          categoryDays = Object.fromEntries(eventTypeOptions.map((option) => [
+            option.id,
+            parseInteger(first(dataForm, `calendar_notification_days_before__${quoteComponent(option.id)}`, '1')),
+          ]));
+          calendarNotificationsEnabled = first(dataForm, 'calendar_notifications_enabled') === 'on';
+        }
+        const settings: NotifySettings = {
+          lesson_notifications_enabled: first(dataForm, 'lesson_notifications_enabled') === 'on',
+          lesson_notification_times: lessonTimes,
+          daily_summary_day_before: first(dataForm, 'daily_summary_day_before') === 'on',
+          calendar_notifications_enabled: calendarNotificationsEnabled,
+          calendar_notification_time: first(dataForm, 'calendar_notification_time').trim() || '16:00',
+          calendar_notification_times: categoryTimes,
+          calendar_notification_days_before: parseInteger(first(dataForm, 'calendar_notification_days_before', '1')),
+          calendar_notification_days_before_by_type: categoryDays,
+          calendar_notification_types: selectedEventTypes,
+        };
+        if (settings.calendar_notifications_enabled && !settings.calendar_notification_types.length) {
+          throw new Error('Bitte wähle mindestens eine Kalender-Kategorie aus.');
+        }
+        await store.saveSubscriptionPreferences(session.user.id, selectedClasses, subjectSelections, settings, selectedTeachers);
+        await renderSubscriptions(response, request, session, { saved: true });
+      } catch (error) {
+        await renderSubscriptions(response, request, session, { error: exceptionText(error) });
+      }
+      return;
+    }
+    errorResponse(response, 404, 'Not Found');
+  };
+
+  const unsupportedMethod: express.RequestHandler = (request, response) => {
+    errorResponse(response, 501, `Unsupported method ('${request.method}')`);
+  };
+  app.head('*', unsupportedMethod);
+  app.get('*', (request, response, next) => {
+    void handleGet(request, response).catch(next);
+  });
+  app.post('*', (request, response, next) => {
+    void parseRequestForm(request)
+      .then((form) => handlePost(request, response, form))
+      .catch((error: unknown) => {
+        if (response.headersSent || request.destroyed) return;
+        if (error instanceof Error && ['Ungültige Formulargröße.', 'Ungültiger Formulartyp.', 'Ungültige Anfrage'].includes(error.message)) {
+          errorResponse(response, 400, 'Ungültige Anfrage');
+          return;
+        }
+        next(error);
+      });
+  });
+  app.all('*', unsupportedMethod);
+
+  app.use((error: unknown, _request: Request, response: Response, _next: NextFunction) => {
+    dependencies.logError?.(error);
+    if (response.headersSent) return;
+    errorResponse(response, 500, 'Internal Server Error');
+  });
+  return app;
+}
+
+function resolveInitialClass(userClass: string, available: readonly string[]): string | null {
+  if (!available.length) return null;
+  const preferred = userClass.trim();
+  const byNormalizedName = new Map(available.map((className) => [className.toLocaleLowerCase(), className]));
+  const exact = byNormalizedName.get(preferred.toLocaleLowerCase());
+  if (exact) return exact;
+  const grade = preferred.match(/^\s*(\d+)/)?.[1];
+  if (grade) {
+    const gradeClasses = available.filter((className) => new RegExp(`^${grade}(?:\\D|$)`, 'i').test(className));
+    if (gradeClasses.length) return byNormalizedName.get(`${grade}a`) ?? gradeClasses[0]!;
+  }
+  return available[0]!;
+}
+
+function defaultNotifySettings(): NotifySettings {
+  return {
+    lesson_notifications_enabled: true,
+    lesson_notification_times: ['07:00', '09:10', '11:00', '13:15'],
+    daily_summary_day_before: false,
+    calendar_notifications_enabled: false,
+    calendar_notification_time: '16:00',
+    calendar_notification_days_before: 1,
+    calendar_notification_types: [],
+  };
+}
+
+function parseInteger(value: string): number {
+  const cleaned = value.trim();
+  if (!/^[+-]?\d+$/.test(cleaned)) {
+    const error = new Error(`invalid literal for int(): ${JSON.stringify(value)}`);
+    error.name = 'ValueError';
+    throw error;
+  }
+  return Number(cleaned);
+}
+
+export async function startVpServer(
+  dependencies: VPDependencies,
+  options: { host?: string; port?: number } = {},
+): Promise<VpServerHandle> {
+  const lifecycle = dependencies.lifecycle;
+  await lifecycle?.initialize?.();
+  await lifecycle?.warmPageCachesFromDisk?.();
+  const trustedProxyAddresses = new Set<string>();
+  const refreshTrustedProxies = async () => {
+    const refreshed = await resolveExtraTrustedProxyAddresses(dependencies.env ?? process.env);
+    trustedProxyAddresses.clear();
+    for (const address of refreshed) trustedProxyAddresses.add(address);
+  };
+  await refreshTrustedProxies();
+  const app = createVpApp({ ...dependencies, trustedProxyAddresses });
+  const proxyRefreshTimer = setInterval(() => {
+    void refreshTrustedProxies().catch((error) => dependencies.logError?.(error));
+  }, 10_000);
+  proxyRefreshTimer.unref();
+  const server = createServer(app);
+  const host = options.host ?? resolveBindHost(dependencies.env ?? process.env);
+  const port = options.port ?? Number((dependencies.env ?? process.env).VP_PORT ?? (dependencies.env ?? process.env).PORT ?? '8000');
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  void Promise.resolve(lifecycle?.warmFreeRoomResultsFromCache?.()).catch((error) => dependencies.logError?.(error));
+  const abortController = new AbortController();
+  let workerPromise: Promise<void> | undefined;
+  if (lifecycle?.notificationWorker) {
+    workerPromise = Promise.resolve()
+      .then(() => lifecycle.notificationWorker!.run(abortController.signal))
+      .catch((error) => lifecycle.onWorkerError?.(error));
+  }
+  let closing: Promise<void> | undefined;
+  const close = (): Promise<void> => {
+    if (closing) return closing;
+    closing = (async () => {
+      abortController.abort();
+      clearInterval(proxyRefreshTimer);
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+      await workerPromise;
+      await lifecycle?.close?.();
+    })();
+    return closing;
+  };
+  const onSignal = () => {
+    process.removeListener('SIGINT', onSignal);
+    process.removeListener('SIGTERM', onSignal);
+    void close().catch((error) => dependencies.logError?.(error));
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  void server.on('error', (error) => dependencies.logError?.(error));
+  const closeServer = close;
+  const closeWithSignalCleanup = (): Promise<void> => {
+    process.removeListener('SIGINT', onSignal);
+    process.removeListener('SIGTERM', onSignal);
+    return closeServer();
+  };
+  return { app, server, close: closeWithSignalCleanup };
+}
+
+async function resolveExtraTrustedProxyAddresses(env: NodeJS.ProcessEnv): Promise<Set<string>> {
+  const result = new Set<string>();
+  if (env.TRUST_DOCKER_GATEWAY === 'true' && existsSync('/.dockerenv')) {
+    try {
+      for (const line of readFileSync('/proc/net/route', 'utf8').split('\n')) {
+        const fields = line.trim().split(/\s+/);
+        if (fields[1] !== '00000000' || !/^[0-9a-f]{8}$/i.test(fields[2] ?? '') || !(Number.parseInt(fields[3] ?? '0', 16) & 2)) continue;
+        result.add(Buffer.from(fields[2]!, 'hex').reverse().join('.'));
+      }
+    } catch { /* an unavailable route table contributes no trusted address */ }
+  }
+  const hosts = (env.TRUSTED_PROXY_HOSTS ?? '').split(',').map((host) => host.trim()).filter(Boolean);
+  const resolved = await Promise.all(hosts.map((host) => lookup(host, { all: true }).catch(() => [])));
+  for (const entries of resolved) for (const entry of entries) {
+    const address = normalizeIp(entry.address);
+    if (address) result.add(address);
+  }
+  return result;
+}
+
+function resolveBindHost(env: NodeJS.ProcessEnv): string {
+  const requested = env.BIND_HOST ?? env.HOST ?? '127.0.0.1';
+  return existsSync('/.dockerenv') && ['127.0.0.1', 'localhost'].includes(requested) ? '0.0.0.0' : requested;
+}
+

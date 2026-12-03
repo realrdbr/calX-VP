@@ -1,0 +1,594 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { addDays, monday, todayLocal, weekday, weekDates } from './date';
+import { Vertretungsplan, Stunde, Kurs, Aufsicht, Klausur, Klasse, Lehrer, Raum, type LocalDate } from './models';
+import { is_cancelled } from './lessonStatus';
+import { ResourceNotFound, Standardpfade, Unauthorized, VertretungsplanZugang } from './api';
+import type { TimetablePlan, WeekPlans } from './pages/schedule-utils.ts';
+
+export type PageCompatiblePlan = TimetablePlan;
+
+function toPlainPageValue(value: unknown): unknown {
+  if (value instanceof Vertretungsplan) return toPageCompatiblePlan(value);
+  if (value instanceof Stunde) {
+    return {
+      ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, toPlainPageValue(item)])),
+      ausfall: value.ausfall,
+      änderung: value.änderung,
+    };
+  }
+  if (value instanceof Map) {
+    return Object.fromEntries([...value].map(([key, item]) => [String(key), toPlainPageValue(item)]));
+  }
+  if (value instanceof Set) return [...value].map(toPlainPageValue);
+  if (Array.isArray(value)) return value.map(toPlainPageValue);
+  if (value instanceof Date || !value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, toPlainPageValue(item)]));
+}
+
+export function toPageCompatiblePlan(value: unknown): PageCompatiblePlan {
+  if (!value || typeof value !== 'object') throw new TypeError('Expected a VpMobil or weekly plan object.');
+  if (value instanceof Vertretungsplan) {
+    return {
+      datum: value.datum,
+      dateiname: value.dateiname,
+      zeitstempel: value.zeitstempel,
+      freieTage: [...value.freieTage],
+      zusatzinfo: value.zusatzinfo,
+      zeitplan: toPlainPageValue(value.zeitplan) as PageCompatiblePlan['zeitplan'],
+      kurse: toPlainPageValue(value.kurse),
+      stunden: toPlainPageValue(value.stunden.reduce<Record<string, Stunde[]>>((periods, lesson) => {
+        (periods[String(lesson.periode)] ??= []).push(lesson);
+        return periods;
+      }, {})),
+      aufsichten: toPlainPageValue(value.aufsichten),
+      klausuren: toPlainPageValue(value.klausuren),
+      klassen: toPlainPageValue(value.klassen) as PageCompatiblePlan['klassen'],
+      lehrer: toPlainPageValue(value.lehrer) as PageCompatiblePlan['lehrer'],
+      räume: toPlainPageValue(value.räume),
+      abwesendeLehrer: [...value.abwesendeLehrer],
+    } as PageCompatiblePlan;
+  }
+
+  const record = value as Record<string, unknown>;
+  const plain = toPlainPageValue(value) as Record<string, unknown>;
+  if (record.week_type !== undefined && record.klassen instanceof Map) {
+    const timetable: Record<string, [string | null, string | null]> = {};
+    for (const weeklyClass of record.klassen.values() as Iterable<{ stunden?: Map<number, Array<{ beginn?: string | null; ende?: string | null }>> }>) {
+      for (const [period, lessons] of weeklyClass.stunden ?? []) {
+        for (const lesson of lessons) {
+          const current = timetable[String(period)] ?? [null, null];
+          timetable[String(period)] = [current[0] ?? lesson.beginn ?? null, current[1] ?? lesson.ende ?? null];
+        }
+      }
+    }
+    plain.zeitplan = timetable;
+  }
+  return plain as PageCompatiblePlan;
+}
+
+function toPageWeek(plans: Map<LocalDate, unknown>): Map<LocalDate, PageCompatiblePlan> {
+  return new Map([...plans].map(([day, plan]) => [day, toPageCompatiblePlan(plan)]));
+}
+
+function toPagePlanList(plans: readonly unknown[]): Array<PageCompatiblePlan | null> {
+  return plans.map(plan => plan == null ? null : toPageCompatiblePlan(plan));
+}
+
+export const CACHE_DAYS = 7;
+export const PAGE_REFRESH_INTERVAL_SECONDS = 30;
+export const WEEKLY_REFRESH_INTERVAL_SECONDS = 300;
+export const CACHE_DIR = process.env.VPMOBIL_CACHE_DIR ?? '.vp_cache';
+
+function envList(name: string): unknown[] {
+  let raw = (process.env[name] ?? '[]').trim();
+  if (raw.length >= 2 && raw[0] === raw.at(-1) && (raw[0] === '"' || raw[0] === "'")) raw = raw.slice(1, -1);
+  const parsed: unknown = JSON.parse(raw || '[]');
+  if (!Array.isArray(parsed)) throw new TypeError(`${name} muss eine JSON-Liste sein.`);
+  return parsed;
+}
+
+export let ALL_ROOMS: unknown[] = envList('ALL_ROOMS');
+export function set_all_rooms(rooms: unknown[]): void { ALL_ROOMS = [...rooms]; }
+
+export interface Credentials {
+  school?: string | number;
+  username?: string;
+  password?: string;
+}
+export interface PlanDataOptions {
+  cacheDir?: string;
+  credentials?: Credentials;
+  rooms?: unknown[];
+  accessFactory?: (credentials: Required<Credentials>) => VertretungsplanZugang;
+  weeklyFetcher?: (date?: LocalDate) => Promise<Map<LocalDate, unknown>>;
+  dailyFetcher?: (date: LocalDate) => Promise<unknown>;
+  logger?: (message: string) => void;
+}
+
+function encode(value: unknown): unknown {
+  if (value instanceof Map) return { $map: [...value].map(([key, item]) => [encode(key), encode(item)]) };
+  if (Array.isArray(value)) return value.map(encode);
+  if (value instanceof Vertretungsplan) return { $type: 'Vertretungsplan', ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)])) };
+  if (value instanceof Stunde) return { $type: 'Stunde', ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)])) };
+  if (value instanceof Kurs) return { $type: 'Kurs', ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)])) };
+  if (value instanceof Aufsicht) return { $type: 'Aufsicht', ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)])) };
+  if (value instanceof Klausur) return { $type: 'Klausur', ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)])) };
+  if (value instanceof Klasse) return { $type: 'Klasse', ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)])) };
+  if (value instanceof Lehrer) return { $type: 'Lehrer', ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)])) };
+  if (value instanceof Raum) return { $type: 'Raum', ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)])) };
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encode(item)]));
+  return value;
+}
+
+function decode(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(decode);
+  if (!value || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  if ('$map' in record) return new Map((record.$map as unknown[][]).map(([key, item]) => [decode(key), decode(item)]));
+  const entries = Object.fromEntries(Object.entries(record).filter(([key]) => key !== '$type').map(([key, item]) => [key, decode(item)]));
+  switch (record.$type) {
+    case 'Vertretungsplan': return Object.assign(new Vertretungsplan(), entries);
+    case 'Stunde': return Object.assign(new Stunde(Number(entries.periode)), entries);
+    case 'Kurs': return Object.assign(new Kurs(entries.kursnummer as number | null), entries);
+    case 'Aufsicht': return Object.assign(new Aufsicht(), entries);
+    case 'Klausur': return Object.assign(new Klausur(), entries);
+    case 'Klasse': return Object.assign(new Klasse(String(entries.kürzel)), entries);
+    case 'Lehrer': return Object.assign(new Lehrer(String(entries.kürzel)), entries);
+    case 'Raum': return Object.assign(new Raum(String(entries.kürzel)), entries);
+    default: return entries;
+  }
+}
+
+function timestamp(plan: unknown): string | null {
+  if (!plan || typeof plan !== 'object') return null;
+  const value = (plan as { zeitstempel?: unknown }).zeitstempel;
+  return value instanceof Date ? value.toISOString() : typeof value === 'string' ? value : null;
+}
+function compareTimestamp(a: string, b: string): number { return a.localeCompare(b); }
+function parseIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+export function is_remote_plan_newer(cached: unknown, remote: unknown): boolean {
+  if (cached === null || cached === undefined) return true;
+  const remoteTime = timestamp(remote);
+  if (!remoteTime) return false;
+  const cachedTime = timestamp(cached);
+  if (!cachedTime) return true;
+  return compareTimestamp(remoteTime, cachedTime) > 0;
+}
+
+export function extract_room_number(value: unknown): number | null {
+  const digits = String(value).replace(/\D/g, '');
+  if (!digits) return null;
+  const number = Number(digits);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+export interface RoomLessonLike {
+  periode?: number;
+  fach?: string | null;
+  lehrer?: readonly string[];
+  räume?: readonly string[];
+  info?: string | null;
+  ausfall?: boolean;
+}
+export interface RoomClassLike {
+  stunden?: Map<number, readonly RoomLessonLike[]> | Record<string, readonly RoomLessonLike[]>;
+}
+export interface RoomPlanLike {
+  stunden?: readonly RoomLessonLike[] | Record<string, readonly RoomLessonLike[]>;
+  klassen?: Map<string, RoomClassLike> | Record<string, RoomClassLike>;
+}
+
+export function collect_relevant_classes(plan: { klassen: Map<string, RoomClassLike> | Record<string, RoomClassLike> }): RoomClassLike[] {
+  const entries = plan.klassen instanceof Map ? [...plan.klassen] : Object.entries(plan.klassen);
+  return entries.sort(([a], [b]) => naturalSort(a, b)).map(([, item]) => item);
+}
+
+export function find_occupied_rooms(classes: Array<RoomClassLike>, selected_hour: number, allRooms: unknown[] = ALL_ROOMS): Set<number> {
+  const occupied = new Set<number>();
+  for (const classItem of classes) {
+    const periods = classItem.stunden instanceof Map ? [...classItem.stunden] : Object.entries(classItem.stunden ?? {}).map(([key, value]) => [Number(key), value] as const);
+    for (const [period, lessons] of periods) {
+      if (Number(period) !== selected_hour) continue;
+      for (const lesson of lessons) {
+        if (is_cancelled(lesson)) continue;
+        for (const room of lesson.räume ?? []) {
+          const roomText = String(room).replace(/(\d)\s*([–—-])\s*(?=\d)/g, '$1$2');
+          for (const value of roomText.split(/[,;/+&\s]+/).filter(Boolean)) {
+            const interval = /^(\d+)[–—-](\d+)$/.exec(value);
+            if (interval) {
+              const first = Math.min(Number(interval[1]), Number(interval[2]));
+              const last = Math.max(Number(interval[1]), Number(interval[2]));
+              for (const candidate of allRooms) if (typeof candidate === 'number' && candidate >= first && candidate <= last) occupied.add(candidate);
+            } else {
+              const roomNumber = extract_room_number(value);
+              if (roomNumber !== null) occupied.add(roomNumber);
+            }
+          }
+        }
+      }
+    }
+  }
+  return occupied;
+}
+
+export function find_occupied_rooms_in_plan(plan: RoomPlanLike, selected_hour: number, allRooms: unknown[] = ALL_ROOMS): Set<number> {
+  if (plan.stunden) {
+    const lessons = Array.isArray(plan.stunden) ? plan.stunden : Object.values(plan.stunden).flat();
+    return find_occupied_rooms([{ stunden: { [selected_hour]: lessons.filter(item => Number(item.periode) === selected_hour) } }], selected_hour, allRooms);
+  }
+  return find_occupied_rooms(collect_relevant_classes(plan as { klassen: Map<string, RoomClassLike> | Record<string, RoomClassLike> }), selected_hour, allRooms);
+}
+
+export function find_free_rooms_in_plan(plan: Parameters<typeof find_occupied_rooms_in_plan>[0], selected_hour: number, allRooms: unknown[] = ALL_ROOMS): number[] {
+  const occupied = find_occupied_rooms_in_plan(plan, selected_hour, allRooms);
+  return allRooms.filter((room): room is number => typeof room === 'number' && !occupied.has(room));
+}
+
+function naturalSort(a: string, b: string): number {
+  const left = a.match(/\d+|\D+/g) ?? [], right = b.match(/\d+|\D+/g) ?? [];
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const numeric = /^\d+$/.test(left[i]) && /^\d+$/.test(right[i]);
+    const comparison = numeric ? Number(left[i]) - Number(right[i]) : left[i].toLowerCase().localeCompare(right[i].toLowerCase());
+    if (comparison) return comparison;
+  }
+  return left.length - right.length;
+}
+
+export class PlanDataService {
+  readonly cacheDir: string;
+  private readonly credentials: Required<Credentials>;
+  private readonly rooms: unknown[];
+  private readonly accessFactory: (credentials: Required<Credentials>) => VertretungsplanZugang;
+  private readonly weeklyFetcher: (date?: LocalDate) => Promise<Map<LocalDate, unknown>>;
+  private readonly dailyFetcher?: (date: LocalDate) => Promise<unknown>;
+  private readonly logger: (message: string) => void;
+  private pagePlanCache = new Map<LocalDate, unknown>();
+  private pageRefreshing = new Set<LocalDate>();
+  private pageLastRefresh = new Map<LocalDate, number>();
+  private weeklyPlanCache = new Map<LocalDate, Map<LocalDate, unknown>>();
+  private weeklyRefreshing = new Set<LocalDate>();
+  private weeklyLastRefresh = new Map<LocalDate, number>();
+  private subjectCatalog: unknown[] | null = null;
+  private subjectLastRefresh = 0;
+  private subjectRefreshing = false;
+  private roomPlanCache = new Map<LocalDate, { at: number; plan: unknown }>();
+  private roomRefreshing = new Set<LocalDate>();
+
+  constructor(options: PlanDataOptions = {}) {
+    this.cacheDir = options.cacheDir ?? CACHE_DIR;
+    this.credentials = {
+      school: options.credentials?.school ?? process.env.SCHULNUMMER ?? '',
+      username: options.credentials?.username ?? process.env.BENUTZERNAME ?? '',
+      password: options.credentials?.password ?? process.env.PASSWORT ?? '',
+    };
+    this.rooms = options.rooms ?? ALL_ROOMS;
+    this.accessFactory = options.accessFactory ?? (credentials => new VertretungsplanZugang(credentials.school, credentials.username, credentials.password));
+    this.weeklyFetcher = options.weeklyFetcher ?? (async day => this.accessFactory(this.credentials).fetch_weekly_plans(day));
+    this.dailyFetcher = options.dailyFetcher;
+    this.logger = options.logger ?? (() => {});
+  }
+
+  get_cache_path(day: LocalDate): string { return path.join(this.cacheDir, `${day}.json`); }
+  get_weekly_cache_path(day: LocalDate): string { return path.join(this.cacheDir, 'weekly', `${monday(day)}.json`); }
+
+  cleanup_cache(today = todayLocal()): void {
+    if (!fs.existsSync(this.cacheDir)) return;
+    const earliest = addDays(today, -(CACHE_DAYS - 1));
+    for (const file of fs.readdirSync(this.cacheDir).filter(name => name.endsWith('.json'))) {
+      const day = file.slice(0, -5);
+      if (!parseIsoDate(day) || day < earliest) {
+        this.logger(`Alte oder ungültige Cache-Datei entfernt: ${file}`);
+        try { fs.unlinkSync(path.join(this.cacheDir, file)); } catch {}
+      }
+    }
+  }
+
+  load_plan_from_cache(day: LocalDate): unknown | null {
+    const file = this.get_cache_path(day);
+    if (!fs.existsSync(file)) return null;
+    try { return decode(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+    catch {
+      try { fs.unlinkSync(file); } catch {}
+      return null;
+    }
+  }
+  save_plan_to_cache(day: LocalDate, plan: unknown): void {
+    fs.mkdirSync(this.cacheDir, { recursive: true });
+    fs.writeFileSync(this.get_cache_path(day), JSON.stringify(encode(plan)));
+  }
+  get_plan_timestamp(plan: unknown): string | null { return timestamp(plan); }
+
+  async fetch_plan_from_vpmobil(day: LocalDate): Promise<unknown> {
+    if (this.dailyFetcher) return this.dailyFetcher(day);
+    return this.accessFactory(this.credentials).fetch(day);
+  }
+  async fetch_plan(day: LocalDate): Promise<unknown> {
+    this.cleanup_cache();
+    const cached = this.load_plan_from_cache(day);
+    let remote: unknown;
+    try { remote = await this.fetch_plan_from_vpmobil(day); }
+    catch (error) {
+      if (error instanceof Unauthorized) throw error;
+      if (cached !== null && (error instanceof ResourceNotFound || error instanceof Error)) return cached;
+      throw error;
+    }
+    if (is_remote_plan_newer(cached, remote)) { this.save_plan_to_cache(day, remote); return remote; }
+    return cached;
+  }
+
+  get_school_week_dates(day: LocalDate): LocalDate[] { return weekDates(day); }
+  get_future_week_dates(start = todayLocal()): LocalDate[] {
+    const firstMonday = addDays(start, 7 - ((weekday(start) + 6) % 7));
+    return Array.from({ length: 14 }, (_, offset) => addDays(firstMonday, offset)).filter(day => ![0, 6].includes(weekday(day)));
+  }
+  async get_future_week_plans(): Promise<Map<LocalDate, PageCompatiblePlan | null>> {
+    const plans = new Map<LocalDate, PageCompatiblePlan | null>();
+    for (const day of this.get_future_week_dates()) {
+      try { plans.set(day, toPageCompatiblePlan(await this.get_plan_for_page(day))); }
+      catch (error) { if (error instanceof ResourceNotFound) plans.set(day, null); else plans.set(day, null); }
+    }
+    return plans;
+  }
+
+  async fetch_official_weekly_plans(day?: LocalDate): Promise<Map<LocalDate, unknown>> { return this.weeklyFetcher(day); }
+  private load_weekly_cache(day: LocalDate): Map<LocalDate, unknown> | null {
+    const file = this.get_weekly_cache_path(day);
+    if (!fs.existsSync(file)) return null;
+    try {
+      const value = decode(JSON.parse(fs.readFileSync(file, 'utf8')));
+      if (!(value instanceof Map)) throw new TypeError('Invalid weekly cache');
+      return value as Map<LocalDate, unknown>;
+    } catch { try { fs.unlinkSync(file); } catch {} return null; }
+  }
+  private save_weekly_cache(day: LocalDate, plans: Map<LocalDate, unknown>): void {
+    const file = this.get_weekly_cache_path(day);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temporary = `${file}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(encode(plans)));
+    fs.renameSync(temporary, file);
+  }
+  refresh_official_weekly_plans_in_background(day: LocalDate): void {
+    const key = monday(day), now = Date.now();
+    if (this.weeklyRefreshing.has(key) || now - (this.weeklyLastRefresh.get(key) ?? 0) < WEEKLY_REFRESH_INTERVAL_SECONDS * 1000) return;
+    this.weeklyRefreshing.add(key);
+    void this.fetch_official_weekly_plans(key).then(plans => {
+      this.weeklyPlanCache.set(key, plans); this.save_weekly_cache(key, plans);
+    }).catch(error => this.logger(`Hintergrund-Refresh des Wochenplans für ${key} fehlgeschlagen: ${error}`))
+      .finally(() => { this.weeklyRefreshing.delete(key); this.weeklyLastRefresh.set(key, Date.now()); });
+  }
+  async get_cached_official_weekly_plans_for_page(day: LocalDate): Promise<Map<LocalDate, PageCompatiblePlan> | null> {
+    const key = monday(day);
+    let cached = this.weeklyPlanCache.get(key) ?? this.load_weekly_cache(key) ?? undefined;
+    if (cached) {
+      this.weeklyPlanCache.set(key, cached);
+      this.refresh_official_weekly_plans_in_background(key);
+      return toPageWeek(cached);
+    }
+    return null;
+  }
+  get_normal_week_for(day: LocalDate): Map<LocalDate, PageCompatiblePlan> | undefined {
+    const key = monday(day);
+    const cached = this.weeklyPlanCache.get(key) ?? this.load_weekly_cache(key) ?? undefined;
+    if (!cached) return undefined;
+    this.weeklyPlanCache.set(key, cached);
+    this.refresh_official_weekly_plans_in_background(key);
+    return toPageWeek(cached);
+  }
+  async get_official_weekly_plans_for_page(day: LocalDate): Promise<Map<LocalDate, PageCompatiblePlan>> {
+    const cached = await this.get_cached_official_weekly_plans_for_page(day);
+    if (cached) return cached;
+    const plans = await this.fetch_official_weekly_plans(monday(day));
+    this.weeklyPlanCache.set(monday(day), plans); this.weeklyLastRefresh.set(monday(day), Date.now()); this.save_weekly_cache(day, plans);
+    return toPageWeek(plans);
+  }
+
+  async get_subject_catalog_plans(): Promise<Array<PageCompatiblePlan | null>> {
+    if (this.subjectCatalog) {
+      if (Date.now() - this.subjectLastRefresh >= WEEKLY_REFRESH_INTERVAL_SECONDS * 1000 && !this.subjectRefreshing) this.start_subject_refresh();
+      return toPagePlanList(this.subjectCatalog);
+    }
+    return toPagePlanList(await this.refresh_subject_catalog());
+  }
+  get_subject_catalog_plans_for_page(): Array<PageCompatiblePlan | null> {
+    const cached = [...(this.subjectCatalog ?? [])];
+    if ((!cached.length || Date.now() - this.subjectLastRefresh >= WEEKLY_REFRESH_INTERVAL_SECONDS * 1000) && !this.subjectRefreshing) this.start_subject_refresh();
+    return toPagePlanList(cached);
+  }
+  private start_subject_refresh(): void {
+    this.subjectRefreshing = true;
+    void this.refresh_subject_catalog().finally(() => { this.subjectRefreshing = false; });
+  }
+  private async refresh_subject_catalog(): Promise<unknown[]> {
+    const plans: unknown[] = [];
+    try { plans.push(await this.accessFactory(this.credentials).get(todayLocal(), { datei: Standardpfade.Klassen })); } catch {}
+    for (const start of [todayLocal(), addDays(todayLocal(), 7)]) {
+      try { plans.push(...(await this.get_official_weekly_plans_for_page(start)).values()); } catch {}
+    }
+    this.subjectCatalog = plans;
+    this.subjectLastRefresh = Date.now();
+    this.subjectRefreshing = false;
+    return plans;
+  }
+
+  get_known_free_school_dates(): Set<LocalDate> | null {
+    const plans = [...(this.subjectCatalog ?? []), ...this.pagePlanCache.values()];
+    let authoritative = false;
+    const result = new Set<LocalDate>();
+    for (const plan of plans) {
+      if (!plan || typeof plan !== 'object') continue;
+      const dates = (plan as { freieTage?: unknown }).freieTage;
+      if (Array.isArray(dates)) { authoritative = true; dates.filter(value => typeof value === 'string').forEach(value => result.add(value)); }
+    }
+    return authoritative ? result : null;
+  }
+  free_day_plan(day: LocalDate, source?: any): Record<string, unknown> {
+    return { datum: day, zeitstempel: source?.zeitstempel ?? null, zeitplan: source?.zeitplan ?? new Map(), klassen: new Map(),
+      lehrer: new Map(), räume: new Map(), freieTage: source?.freieTage ?? [], zusatzinfo: source?.zusatzinfo ?? null, unterrichtsfrei: true };
+  }
+
+  refresh_plan_in_background(day: LocalDate): void {
+    if (this.pageRefreshing.has(day) || Date.now() - (this.pageLastRefresh.get(day) ?? 0) < PAGE_REFRESH_INTERVAL_SECONDS * 1000) return;
+    this.pageRefreshing.add(day);
+    void this.fetch_plan(day).then(plan => this.pagePlanCache.set(day, plan))
+      .catch(error => this.logger(`Hintergrund-Refresh für ${day} fehlgeschlagen: ${error}`))
+      .finally(() => { this.pageRefreshing.delete(day); this.pageLastRefresh.set(day, Date.now()); });
+  }
+  async get_plan_for_page(day: LocalDate): Promise<PageCompatiblePlan> {
+    let cached = this.pagePlanCache.get(day);
+    if (cached) { this.refresh_plan_in_background(day); return toPageCompatiblePlan(cached); }
+    cached = this.load_plan_from_cache(day) ?? undefined;
+    if (cached) { this.pagePlanCache.set(day, cached); this.refresh_plan_in_background(day); return toPageCompatiblePlan(cached); }
+    const official = await this.get_cached_official_weekly_plans_for_page(day);
+    if (official?.has(day)) { this.refresh_plan_in_background(day); return official.get(day)!; }
+    try {
+      const fresh = await this.fetch_plan(day);
+      this.pagePlanCache.set(day, fresh); this.pageLastRefresh.set(day, Date.now()); return toPageCompatiblePlan(fresh);
+    } catch (error) {
+      if (!(error instanceof ResourceNotFound)) throw error;
+      const weekly = await this.get_official_weekly_plans_for_page(day);
+      const plan = weekly.get(day);
+      if (plan !== undefined) return plan;
+      throw error;
+    }
+  }
+  async get_cached_plan_for_page(day: LocalDate): Promise<PageCompatiblePlan | null> {
+    let cached = this.pagePlanCache.get(day) ?? this.load_plan_from_cache(day) ?? undefined;
+    if (cached) { this.pagePlanCache.set(day, cached); this.refresh_plan_in_background(day); return toPageCompatiblePlan(cached); }
+    const official = await this.get_cached_official_weekly_plans_for_page(day);
+    if (official?.has(day)) { this.refresh_plan_in_background(day); return official.get(day)!; }
+    this.refresh_plan_in_background(day); this.refresh_official_weekly_plans_in_background(monday(day)); return null;
+  }
+  get_cached_plan_for_worker(day: LocalDate): PageCompatiblePlan | null {
+    const cached = this.pagePlanCache.get(day) ?? this.load_plan_from_cache(day);
+    if (cached == null) return null;
+    this.pagePlanCache.set(day, cached);
+    return toPageCompatiblePlan(cached);
+  }
+  async get_week_plans_for_page(day: LocalDate): Promise<Map<LocalDate, PageCompatiblePlan | null>> {
+    this.get_subject_catalog_plans_for_page();
+    const plans = new Map<LocalDate, unknown | null>();
+    for (const planDate of weekDates(day)) plans.set(planDate, this.pagePlanCache.get(planDate) ?? this.load_plan_from_cache(planDate));
+    const official = await this.get_cached_official_weekly_plans_for_page(day);
+    if (!official) this.refresh_official_weekly_plans_in_background(monday(day));
+    else for (const [planDate, plan] of official) if (plans.get(planDate) == null) plans.set(planDate, plan);
+    const freeDays = this.get_known_free_school_dates() ?? new Set();
+    for (const [planDate, plan] of plans) {
+      const ownFreeDays = (plan as { freieTage?: LocalDate[] } | null)?.freieTage ?? [];
+      if (freeDays.has(planDate) || ownFreeDays.includes(planDate)) plans.set(planDate, this.free_day_plan(planDate, plan));
+    }
+    for (const planDate of plans.keys()) this.refresh_plan_in_background(planDate);
+    return new Map([...plans].map(([planDate, plan]) => [planDate, plan == null ? null : toPageCompatiblePlan(plan)]));
+  }
+  async fetch_week_plans(day: LocalDate): Promise<Map<LocalDate, unknown | null>> {
+    const plans = new Map<LocalDate, unknown | null>();
+    for (const planDate of weekDates(day)) {
+      try { plans.set(planDate, await this.fetch_plan(planDate)); }
+      catch (error) { if (error instanceof ResourceNotFound) plans.set(planDate, null); else throw error; }
+    }
+    return plans;
+  }
+
+  warm_page_caches_from_disk(anchor = todayLocal()): number {
+    if ([0, 6].includes(weekday(anchor))) anchor = addDays(anchor, 7 - ((weekday(anchor) + 6) % 7));
+    let warmed = 0;
+    for (const weekAnchor of [anchor, addDays(anchor, 7)]) {
+      const cachedWeek = this.load_weekly_cache(weekAnchor);
+      if (cachedWeek) this.weeklyPlanCache.set(monday(weekAnchor), cachedWeek);
+      this.refresh_official_weekly_plans_in_background(weekAnchor);
+      for (const day of weekDates(weekAnchor)) {
+        if (this.pagePlanCache.has(day)) continue;
+        const cached = this.load_plan_from_cache(day);
+        if (cached !== null) { this.pagePlanCache.set(day, cached); warmed++; }
+      }
+    }
+    return warmed;
+  }
+
+  async fetch_room_plan(day: LocalDate): Promise<PageCompatiblePlan> {
+    let plan: unknown;
+    try { plan = await this.fetch_plan_from_vpmobil(day); }
+    catch (error) {
+      if (!(error instanceof ResourceNotFound)) throw error;
+      plan = (await this.fetch_official_weekly_plans(day)).get(day);
+    }
+    if (plan == null) throw new ResourceNotFound('Keine Plandaten für die Raumbelegung vorhanden.');
+    const planDate = (plan as { datum?: LocalDate | null }).datum;
+    if (planDate != null && planDate !== day) throw new RangeError('Das gelieferte Plandatum stimmt nicht mit dem angefragten Datum überein.');
+    return toPageCompatiblePlan(plan);
+  }
+  async find_free_rooms(day: LocalDate, hour: number): Promise<number[]> {
+    return this.find_free_rooms_in_plan(await this.fetch_room_plan(day) as Parameters<typeof find_occupied_rooms_in_plan>[0], hour);
+  }
+  refresh_room_plan_in_background(day: LocalDate): void {
+    if (this.roomRefreshing.has(day)) return;
+    this.roomRefreshing.add(day);
+    void this.fetch_room_plan(day).then(plan => {
+      if (this.roomPlanCache.size > 30) this.roomPlanCache.clear();
+      this.roomPlanCache.set(day, { at: Date.now(), plan });
+    }).catch(error => this.logger(`Raumplan-Refresh für ${day} fehlgeschlagen: ${error}`))
+      .finally(() => this.roomRefreshing.delete(day));
+  }
+  async get_room_plan_for_page(day: LocalDate, refresh = true): Promise<PageCompatiblePlan | null> {
+    const plan = this.get_cached_room_plan_for_page(day);
+    if (refresh) this.refresh_room_plan_in_background(day);
+    return plan;
+  }
+  get_cached_room_plan_for_page(day: LocalDate): PageCompatiblePlan | null {
+    let plan = this.roomPlanCache.get(day)?.plan ?? this.pagePlanCache.get(day) ?? this.load_plan_from_cache(day);
+    if (plan == null) plan = (this.weeklyPlanCache.get(monday(day)) ?? this.load_weekly_cache(day))?.get(day) ?? null;
+    if (plan !== null && !this.roomPlanCache.has(day)) {
+      const existing = this.roomPlanCache.get(day);
+      plan = existing?.plan ?? plan;
+      this.roomPlanCache.set(day, { at: 0, plan });
+    }
+    return plan == null ? null : toPageCompatiblePlan(plan);
+  }
+  find_free_rooms_in_plan(plan: Parameters<typeof find_occupied_rooms_in_plan>[0], hour: number): number[] {
+    return find_free_rooms_in_plan(plan, hour, this.rooms);
+  }
+
+  reset_memory_caches(): void {
+    this.pagePlanCache.clear(); this.pageRefreshing.clear(); this.pageLastRefresh.clear(); this.weeklyPlanCache.clear();
+    this.weeklyRefreshing.clear(); this.weeklyLastRefresh.clear(); this.subjectCatalog = null; this.subjectLastRefresh = 0;
+    this.subjectRefreshing = false; this.roomPlanCache.clear(); this.roomRefreshing.clear();
+  }
+}
+
+const defaultService = new PlanDataService();
+export const fetch_plan = (day: LocalDate) => defaultService.fetch_plan(day);
+export const fetch_week_plans = (day: LocalDate) => defaultService.fetch_week_plans(day);
+export const cleanup_cache = () => defaultService.cleanup_cache();
+export const get_cache_path = (day: LocalDate) => defaultService.get_cache_path(day);
+export const load_plan_from_cache = (day: LocalDate) => defaultService.load_plan_from_cache(day);
+export const save_plan_to_cache = (day: LocalDate, plan: unknown) => defaultService.save_plan_to_cache(day, plan);
+export const get_plan_timestamp = (plan: unknown) => defaultService.get_plan_timestamp(plan);
+export const fetch_plan_from_vpmobil = (day: LocalDate) => defaultService.fetch_plan_from_vpmobil(day);
+export const is_remote_plan_newer_default = is_remote_plan_newer;
+export const get_school_week_dates = (day: LocalDate) => defaultService.get_school_week_dates(day);
+export const get_future_week_dates = (day?: LocalDate) => defaultService.get_future_week_dates(day);
+export const get_future_week_plans = () => defaultService.get_future_week_plans();
+export const get_subject_catalog_plans = () => defaultService.get_subject_catalog_plans();
+export const get_subject_catalog_plans_for_page = () => defaultService.get_subject_catalog_plans_for_page();
+export const fetch_official_weekly_plans = (day?: LocalDate) => defaultService.fetch_official_weekly_plans(day);
+export const get_official_weekly_plans_for_page = (day: LocalDate) => defaultService.get_official_weekly_plans_for_page(day);
+export const get_cached_official_weekly_plans_for_page = (day: LocalDate) => defaultService.get_cached_official_weekly_plans_for_page(day);
+export const get_cached_plan_for_page = (day: LocalDate) => defaultService.get_cached_plan_for_page(day);
+export const get_cached_plan_for_worker = (day: LocalDate) => defaultService.get_cached_plan_for_worker(day);
+export const get_plan_for_page = (day: LocalDate) => defaultService.get_plan_for_page(day);
+export const warm_page_caches_from_disk = (day?: LocalDate) => defaultService.warm_page_caches_from_disk(day);
+export const get_week_plans_for_page = (day: LocalDate) => defaultService.get_week_plans_for_page(day);
+export const get_known_free_school_dates = () => defaultService.get_known_free_school_dates();
+export const find_free_rooms = (day: LocalDate, hour: number) => defaultService.find_free_rooms(day, hour);
+export const find_free_rooms_in_plan_default = (plan: Parameters<typeof find_occupied_rooms_in_plan>[0], hour: number) => defaultService.find_free_rooms_in_plan(plan, hour);
+export const fetch_room_plan = (day: LocalDate) => defaultService.fetch_room_plan(day);
+export const refresh_plan_in_background = (day: LocalDate) => defaultService.refresh_plan_in_background(day);
+export const refresh_official_weekly_plans_in_background = (day: LocalDate) => defaultService.refresh_official_weekly_plans_in_background(day);
+export const refresh_room_plan_in_background = (day: LocalDate) => defaultService.refresh_room_plan_in_background(day);
+export const get_room_plan_for_page = (day: LocalDate, refresh?: boolean) => defaultService.get_room_plan_for_page(day, refresh);
+export const get_default_service = () => defaultService;

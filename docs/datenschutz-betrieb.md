@@ -27,16 +27,16 @@ Vom Projektverzeichnis auf dem Server aus:
 
 ```sh
 # Konfiguration zuerst anzeigen; liest ausschließlich LOG_RETENTION_DAYS.
-python3 ops/configure_journal.py
+node --import tsx ops-ts/configure_journal.ts
 # Hostkonfiguration und stündliche Bereinigung einrichten.
-sudo python3 ops/configure_journal.py --install
+sudo node --import tsx ops-ts/configure_journal.ts --install
 # Bestehende Container mit dem neuen Logging-Treiber neu erstellen.
 docker compose up -d --build
 # Logs wie gewohnt lesen.
 docker compose logs --tail=200 app vp
 ```
 
-Das Skript benötigt nur Python 3. Es liest die `.env` als Text und führt keine Shellbefehle daraus aus. Es installiert eine journald-Drop-in-Datei und eine systemd-Service-/Timerdatei. `MaxRetentionSec` legt die Aufbewahrung fest, `MaxFileSec=1h` begrenzt Journaldateien zeitlich. Der stündliche Timer rotiert und bereinigt archivierte Dateien zusätzlich, auch bei geringem Logaufkommen. journald löscht ganze Dateien, nicht einzelne Zeilen; Rotation und Prüfintervall können die tatsächliche Verweildauer verlängern. Während der Server ausgeschaltet ist, läuft keine Bereinigung. Speicherlimits des Hosts können früher löschen.
+Das Skript benötigt Node.js und liest die `.env` als Text; Werte daraus werden nicht als Shellbefehle ausgeführt. Es installiert eine journald-Drop-in-Datei und eine systemd-Service-/Timerdatei. `MaxRetentionSec` legt die Aufbewahrung fest, `MaxFileSec=1h` begrenzt Journaldateien zeitlich. Der stündliche Timer rotiert und bereinigt archivierte Dateien zusätzlich, auch bei geringem Logaufkommen. journald löscht ganze Dateien, nicht einzelne Zeilen; Rotation und Prüfintervall können die tatsächliche Verweildauer verlängern. Während der Server ausgeschaltet ist, läuft keine Bereinigung. Speicherlimits des Hosts können früher löschen.
 
 Prüfen:
 

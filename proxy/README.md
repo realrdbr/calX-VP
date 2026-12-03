@@ -3,7 +3,7 @@
 These templates expose three separate HTTPS hostnames:
 
 - `cal11.de` -> Kalender (Node/React) on `app:3000`
-- `vp.cal11.de` -> Vertretungsplan (Python) on `vp:8000`
+- `vp.cal11.de` -> Vertretungsplan (TypeScript/Node) on `vp:8000`
 - `notify.cal11.de` -> ntfy on `ntfy:80`
 
 Replace the example hostnames and certificate settings first. Set these values in `.env`:
@@ -68,62 +68,15 @@ applying the proxy template. Validate the installed configuration with `nginx -t
 before reloading nginx. The internal publisher URL is independent of nginx and
 must remain `http://ntfy-delivery` in Compose.
 
-`tests/ntfy-compose.e2e.yml` exercises the notify proxy directives with a real
-nginx instance, including authenticated JSON/SSE subscriptions and attempted
-`X-Forwarded-For` spoofing after the public rate limit has been exhausted. The
-test uses HTTP inside isolated Docker networks; production TLS certificates and
-the configuration actually installed on the server must be checked separately.
-
-
-Reproduzierbarer IP-Integrationstest (alle vier Beispielproxies, HTTP ohne echte Zertifikate):
+Automatisierte TypeScript-Tests prüfen die Proxy-Vertrauenskette, Login-Sperren,
+ntfy-ACLs und die sichere Routingkonfiguration:
 
 ```sh
-.venv/bin/python tests/create_proxy_fixture.py
-docker compose -p cal11-proxy-check -f /tmp/cal11-proxy-check/compose.yml up --abort-on-container-exit --exit-code-from tester
-docker compose -p cal11-proxy-check -f /tmp/cal11-proxy-check/compose.yml down -v
+npm test
 ```
 
-Die produktiven Proxyregeln werden für den Test übernommen; nur TLS und Backendziele
-werden für das isolierte Netz angepasst. Geprüft werden Kalender, VP und der Notify-
-Routingpfad mit echten HTTP-Anfragen, gefälschten Headern und untrusted Direktzugriffen.
-Der eigentliche ntfy-Versand und seine ACLs werden separat durch `ntfy_end_to_end.py`
-geprüft. Die installierte nginx-Konfiguration auf einem anderen Server ist damit
-nicht automatisch aktualisiert oder geprüft.
-
-Vertiefter nginx-Test mit echten Anmeldeprotokollen und Brute-Force-Sperren:
-
-Voraussetzungen sind Linux mit Docker, freie Testports 39000–39003 und das freie
-Subnetz `172.30.247.0/24`, Python mit PyYAML sowie das gebaute VP-Image
-`jahrgangskalender-vp`. Der Test verwendet eine separate MariaDB mit Testkonten;
-die Projektdatei `.env` wird in den Testcontainern ausgeblendet.
-
-```sh
-npm run build
-.venv/bin/python tests/create_nginx_audit_fixture.py
-docker compose -p cal11-nginx-audit -f /tmp/cal11-nginx-audit/compose.yml up -d
-docker compose -p cal11-nginx-audit -f /tmp/cal11-nginx-audit/compose.yml exec -T client10 python /check/check.py
-docker compose -p cal11-nginx-audit -f /tmp/cal11-nginx-audit/compose.yml exec -T client11 python /check/check.py
-docker compose -p cal11-nginx-audit -f /tmp/cal11-nginx-audit/compose.yml exec -T client10 python /check/rate_limit.py blocked
-docker compose -p cal11-nginx-audit -f /tmp/cal11-nginx-audit/compose.yml exec -T client11 python /check/rate_limit.py allowed
-docker compose -p cal11-nginx-audit -f /tmp/cal11-nginx-audit/compose.yml exec -T nginx nginx -t
-docker compose -p cal11-nginx-audit -f /tmp/cal11-nginx-audit/compose.yml logs --no-color ntfy
-docker compose -p cal11-nginx-audit -f /tmp/cal11-nginx-audit/compose.yml down -v --timeout 1
-```
-
-Die Reihenfolge ist relevant; vor einer Wiederholung den Teststack mit `down -v`
-entfernen. nginx läuft im Hostnetz und erreicht die Anwendungen über an
-`127.0.0.1` gebundene Docker-Ports. Zwei Clients mit unterschiedlichen IPs prüfen
-erfolgreiche und fehlgeschlagene Anmeldungen, sechs Varianten gefälschter Header,
-die gespeicherten IPs in beiden Login-Tabellen sowie das nginx-Zugriffslog.
-Zusätzlich werden die Kalender-Sperre nach acht Fehlversuchen und die VP-Sperre
-nach fünf Fehlversuchen getestet: Auch eine korrekte PIN darf während der Sperre
-keine Sitzung erzeugen; ein anderer Client muss sich am selben Konto anmelden
-können. Die Sperren beziehen sich auf die Kombination Konto/IP, nicht auf eine
-pauschale IP-Sperre über alle Konten. Die ntfy-JSON-Logs müssen für die Testaufrufe
-`visitor_ip` mit `172.30.247.10` beziehungsweise `172.30.247.11` enthalten.
-
-Dieser Test reproduziert den Host-nginx/Loopback/Docker-Pfad ohne TLS. Für den
-Produktivbetrieb müssen die aktuelle Anwendung und Compose-Einstellungen sowie
-die nginx-Headerregeln tatsächlich übernommen, Container neu erstellt und nginx
-nach erfolgreichem `nginx -t` neu geladen werden. Ein zusätzlich vorgeschalteter
-Proxy oder ein CDN wird durch diesen Aufbau nicht abgedeckt.
+Diese Tests ersetzen keinen vollständigen Live-Test der installierten
+Proxykonfiguration. Vor dem Produktivbetrieb müssen die aktuelle Anwendung und
+Compose-Einstellungen übernommen, die tatsächlich installierte nginx-Konfiguration
+mit `nginx -t` geprüft und nginx anschließend neu geladen werden. Ein zusätzlich
+vorgeschalteter Proxy oder CDN muss separat konfiguriert und geprüft werden.

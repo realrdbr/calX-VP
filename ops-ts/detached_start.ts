@@ -1,0 +1,298 @@
+import { constants as fsConstants, closeSync, openSync, writeSync } from "node:fs";
+import {
+  chmod,
+  lstat,
+  unlink,
+} from "node:fs/promises";
+import { join } from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import net from "node:net";
+import { fileURLToPath } from "node:url";
+import { ensurePrivateDirectory, formatError, isMain, ROOT, runCommand } from "./common.ts";
+
+const STATE = join(ROOT, ".local-state");
+const SOCKET = join(STATE, "start-all.sock");
+const LOG = join(STATE, "start-all.log");
+const SCRIPT = fileURLToPath(import.meta.url);
+
+export interface StartOptions {
+  mode: "docker" | "docker-proxy";
+  backups: boolean;
+}
+
+export async function launch(options: StartOptions): Promise<void> {
+  await ensurePrivateDirectory(STATE);
+  const logFd = openSync(LOG, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o600);
+  await chmod(LOG, 0o600);
+  const args = ["--import", "tsx", SCRIPT, "--serve", "--mode", options.mode];
+  if (options.backups) args.push("--backups");
+  const stdio: Array<"ignore" | number | "ipc"> = [
+    "ignore", logFd, logFd, "ipc",
+    "ignore", "ignore", "ignore", "ignore", "ignore", 9,
+  ];
+  let child: ChildProcess;
+  try {
+    child = spawn(process.execPath, args, { cwd: ROOT, detached: true, stdio });
+  } finally {
+    closeSync(logFd);
+  }
+  const ready = await new Promise<boolean>((resolvePromise) => {
+    let done = false;
+    const timer = setTimeout(() => finish(false), 15_000);
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolvePromise(ok);
+    };
+    child.once("message", (message) => finish(message === "ready"));
+    child.once("error", () => finish(false));
+    child.once("exit", () => finish(false));
+  });
+  if (!ready) {
+    try {
+      process.kill(-child.pid!, "SIGTERM");
+    } catch {
+      // The child may already have exited.
+    }
+    throw new Error("Hintergrundstart fehlgeschlagen; siehe .local-state/start-all.log");
+  }
+  child.disconnect();
+  child.unref();
+}
+
+export async function stop(): Promise<number> {
+  return new Promise<number>((resolvePromise) => {
+    const client = net.createConnection(SOCKET);
+    let result = "";
+    let completed = false;
+    const finish = (status: number) => {
+      if (completed) return;
+      completed = true;
+      client.destroy();
+      resolvePromise(status);
+    };
+    client.setTimeout(2_000);
+    client.once("connect", () => {
+      client.setTimeout(0);
+      console.log("Beende Hintergrundbetrieb; ein Abschlussbackup kann einige Zeit dauern.");
+      client.write("stop\n");
+    });
+    client.on("data", (chunk) => {
+      result += chunk.toString("utf8");
+    });
+    client.once("end", () => {
+      if (result === "0\n") {
+        console.log("Alle Dienste wurden beendet.");
+        finish(0);
+      } else {
+        console.error("Beenden fehlgeschlagen; siehe .local-state/start-all.log");
+        finish(1);
+      }
+    });
+    client.once("timeout", () => {
+      console.error("Beenden fehlgeschlagen; siehe .local-state/start-all.log");
+      finish(1);
+    });
+    client.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ECONNREFUSED") {
+        console.error("Kein mit -d gestarteter Hintergrundbetrieb erreichbar.");
+      } else {
+        console.error(formatError(error));
+      }
+      finish(1);
+    });
+  });
+}
+
+function writeReady(fd?: number): void {
+  if (fd !== undefined) writeSync(fd, Buffer.from("1"));
+  if (process.send) process.send("ready");
+}
+
+async function removeStaleSocket(): Promise<void> {
+  try {
+    const info = await lstat(SOCKET);
+    if (!info.isSocket()) throw new Error("Socket-Pfad ist kein Unix-Socket.");
+    const active = await new Promise<boolean>((resolvePromise) => {
+      const probe = net.createConnection(SOCKET);
+      let settled = false;
+      const finish = (result: boolean) => {
+        if (settled) return;
+        settled = true;
+        probe.destroy();
+        resolvePromise(result);
+      };
+      probe.setTimeout(1_000);
+      probe.once("connect", () => finish(true));
+      probe.once("timeout", () => finish(true));
+      probe.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "ECONNREFUSED" || error.code === "ENOENT") finish(false);
+        else finish(true);
+      });
+    });
+    if (active) throw new Error("Ein Hintergrundbetrieb ist bereits aktiv.");
+    await unlink(SOCKET);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function compose(mode: StartOptions["mode"]): string[] {
+  return ["compose", ...(mode === "docker-proxy" ? ["--profile", "proxy"] : [])];
+}
+
+export async function serve(options: StartOptions, readyFd?: number): Promise<number> {
+  let stopping = false;
+  let requester: net.Socket | undefined;
+  let backupWorker: ChildProcess | undefined;
+  let status = 0;
+  const requestStop = () => {
+    stopping = true;
+  };
+  process.on("SIGHUP", () => undefined);
+  process.once("SIGTERM", requestStop);
+  process.once("SIGINT", requestStop);
+
+  await ensurePrivateDirectory(STATE);
+  await removeStaleSocket();
+  const server = net.createServer((client) => {
+    client.setTimeout(2_000);
+    let request = "";
+    client.on("data", (data) => {
+      request += data.toString("utf8");
+      if (request.length > 16) {
+        client.destroy();
+      } else if (request.includes("\n")) {
+        if (request === "stop\n") {
+          client.setTimeout(0);
+          requester = client;
+          stopping = true;
+        } else {
+          client.destroy();
+        }
+      }
+    });
+    client.once("timeout", () => client.destroy());
+    client.once("error", () => client.destroy());
+  });
+  await new Promise<void>((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(SOCKET, () => {
+      server.removeListener("error", reject);
+      resolvePromise();
+    });
+  });
+  await chmod(SOCKET, 0o600);
+
+  try {
+    if (options.backups) {
+      backupWorker = spawn(process.execPath, [
+        "--import", "tsx", join(ROOT, "ops-ts", "backup.ts"), "--loop",
+      ], { cwd: ROOT, detached: true, stdio: ["ignore", 1, 2] });
+      await new Promise<void>((resolvePromise, reject) => {
+        backupWorker!.once("spawn", () => resolvePromise());
+        backupWorker!.once("error", reject);
+      });
+      backupWorker.once("error", (error) => {
+        console.log(`WARNUNG: Backup-Worker unerwartet beendet: ${formatError(error)}`);
+        backupWorker = undefined;
+      });
+    }
+    writeReady(readyFd);
+    if (readyFd !== undefined) closeSync(readyFd);
+    console.log("Hintergrundbetrieb aktiv.");
+    while (!stopping) {
+      if (backupWorker && backupWorker.exitCode !== null) {
+        console.log("WARNUNG: Backup-Worker unerwartet beendet. Bitte Hintergrundbetrieb neu starten.");
+        backupWorker = undefined;
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_000));
+    }
+  } finally {
+    server.close();
+    if (backupWorker && backupWorker.exitCode === null) {
+      try {
+        process.kill(-backupWorker.pid!, "SIGTERM");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+      await new Promise<void>((resolvePromise) => backupWorker!.once("exit", () => resolvePromise()));
+    }
+    if (options.backups) {
+      console.log("Erstelle Abschlussbackup...");
+      try {
+        await runCommand(process.execPath, ["--import", "tsx", join(ROOT, "ops-ts", "backup.ts")], { cwd: ROOT });
+      } catch (error) {
+        console.log(`WARNUNG: Abschlussbackup fehlgeschlagen: ${formatError(error)}`);
+        status = 1;
+      }
+    }
+    try {
+      await runCommand("docker", [...compose(options.mode), "down"], { cwd: ROOT });
+    } catch (error) {
+      console.error(formatError(error));
+      status = 1;
+    }
+    await unlink(SOCKET).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    try {
+      closeSync(9);
+    } catch {
+      // This process may have been started without the shell's inherited lock.
+    }
+    if (requester) {
+      requester.end(`${status}\n`);
+    }
+  }
+  return status;
+}
+
+export interface CliOptions extends StartOptions {
+  action: "launch" | "serve" | "stop";
+  readyFd?: number;
+}
+
+export function parseArgs(args: string[]): CliOptions {
+  let action: CliOptions["action"] | undefined;
+  let mode: StartOptions["mode"] = "docker";
+  let backups = false;
+  let readyFd: number | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "--launch" || arg === "--serve" || arg === "--stop") {
+      if (action) throw new Error("Only one of --launch, --serve, or --stop may be specified.");
+      action = arg.slice(2) as CliOptions["action"];
+    } else if (arg === "--mode") {
+      const value = args[++index];
+      if (value !== "docker" && value !== "docker-proxy") throw new Error("Invalid --mode.");
+      mode = value;
+    } else if (arg === "--backups") backups = true;
+    else if (arg === "--ready-fd") {
+      const value = Number(args[++index]);
+      if (!Number.isInteger(value) || value < 0) throw new Error("Invalid --ready-fd.");
+      readyFd = value;
+    } else throw new Error("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy] [--backups]");
+  }
+  if (!action) throw new Error("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy] [--backups]");
+  return { action, mode, backups, readyFd };
+}
+
+export async function main(args = process.argv.slice(2)): Promise<void> {
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy] [--backups] [--ready-fd FD]");
+    return;
+  }
+  const options = parseArgs(args);
+  if (options.action === "stop") process.exitCode = await stop();
+  else if (options.action === "launch") await launch(options);
+  else process.exitCode = await serve(options, options.readyFd);
+}
+
+if (isMain(import.meta.url)) {
+  main().catch((error) => {
+    console.error(formatError(error));
+    process.exitCode = 1;
+  });
+}

@@ -1,5 +1,5 @@
 # Private ntfy-Instanz. Nutzer und ihre individuellen Leserechte werden durch
-# `admin.py create-user` mit der ntfy-CLI angelegt.
+# `npm run admin -- create-user` mit der ntfy-CLI angelegt.
 #
 # WICHTIG: auth-default-access und behind-proxy werden NICHT hier hart
 # gesetzt, sondern bewusst aus der .env über die Compose-Environment-Variablen

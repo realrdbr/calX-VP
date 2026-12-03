@@ -8,17 +8,11 @@ coverage/
 *.sqlite
 *.sqlite3
 
-.venv
 .env.*
 !.env.example
 .vp_cache
 .env
 .idea
-__pycache__/
-**/__pycache__/
-*.pyc
-*.pyo
-*.pyd
 data/*
 !data/.gitkeep
 uploads/

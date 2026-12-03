@@ -3,17 +3,17 @@
 Dieses Repository betreibt beide Anwendungen gemeinsam:
 
 - Kalender (TypeScript/React + Node)
-- Vertretungsplan inkl. Ankündigungen (Python)
+- Vertretungsplan inkl. Ankündigungen (TypeScript/Node)
 - gemeinsame MariaDB
 - ntfy für Push/Abos
 
-Die Python-App nutzt dieselbe Datenbank wie der Kalender. VP-spezifische Tabellen liegen als `vp_*` in derselben DB, und Kalender-Logins (Benutzername/PIN) werden für VP mitgenutzt.
+Beide Node-Anwendungen nutzen dieselbe Datenbank. VP-spezifische Tabellen liegen als `vp_*` in derselben DB, und Kalender-Logins (Benutzername/PIN) werden für VP mitgenutzt.
 
 ## 1) Voraussetzungen
 
 - Docker + Docker Compose Plugin
 - Git
-- Für lokale Admin-Aufrufe optional: Python 3.11+
+- Für lokale Entwicklung und Admin-Aufrufe: Node.js 22.16+ und npm
 
 ## 2) Projekt holen
 
@@ -40,16 +40,13 @@ Dann in `.env` mindestens setzen:
 Den Encryption-Key erzeugst du so:
 
 ```bash
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
 ## 4) Lokal testen (ohne Reverse Proxy)
 
-ggf.  python Abhängigkeiten installieren:
 ```bash
-pip install -r requirements.txt
-```
-```bash
+npm ci
 ./start-all.sh docker
 ```
 
@@ -70,13 +67,13 @@ Hinweise:
 Beispiele:
 
 ```bash
-python admin.py create-user lisa --class 11
-python admin.py send-test lisa --type morning
-python admin.py send-test lisa --type change
-python admin.py send-test lisa --type next --block 1
+npm run admin -- create-user lisa --class 11
+npm run admin -- send-test lisa --type morning
+npm run admin -- send-test lisa --type change
+npm run admin -- send-test lisa --type next --block 1
 ```
 
-Wenn du `python admin.py ...` auf dem Host ausführst, wird bei Docker/MariaDB-Setup automatisch in den `vp`-Container delegiert.
+Bei Docker/MariaDB-Setup werden Admin-Aufrufe auf dem Host automatisch in den `vp`-Container delegiert.
 
 ## 6) Produktion mit Let’s Encrypt + Reverse Proxy (Caddy)
 
@@ -149,7 +146,7 @@ Neben Caddy sind Templates für weitere Proxies vorhanden:
 ## 9) Tests
 
 ```bash
-python -m unittest tests.test_accounts_and_subscriptions
+npm test
 npm run lint
 npm run build
 ```
@@ -200,8 +197,8 @@ und Passwörter kommen aus der Datenbank, nicht aus der `.env`.
 Container-Umgebungswerte. `start-all.sh` baut ebenfalls neu und synchronisiert
 Zugänge, bleibt aber im Vordergrund: **Strg+C beendet den gesamten Stack**.
 Für dauerhaften Betrieb stattdessen `docker compose up -d --build` und danach
-`bash ./sync-ntfy-users.sh` verwenden. `start-all.sh local` startet nur Python und
-Node auf dem Host und benötigt dafür eine passende lokale DB-/ntfy-Konfiguration.
+`bash ./sync-ntfy-users.sh` verwenden. `start-all.sh local` startet VP und Kalender
+auf dem Host und benötigt dafür eine passende lokale DB-/ntfy-Konfiguration.
 
 ```bash
 docker compose logs --since=30m --tail=300 vp ntfy ntfy-provisioner
@@ -282,14 +279,9 @@ Zusätzliche Prüfung der Start- und Versandkette:
   Provisionierungsfehler führen zu einem Fehlerstatus statt einem falschen Erfolg.
 - Fehlgeschlagene Planänderungsnachrichten werden im nächsten Durchlauf erneut
   versucht. Bereits erfolgreich belieferte Nutzer bleiben persistent dedupliziert.
-- `tests/ntfy_end_to_end.py` prüft mit künstlichen Daten echte Veröffentlichungen
-  und liest die Nachrichten zurück: Kalender drei/einen Tag vorher mit getrennten
-  Kategoriezeiten, Tages-/Vorabendübersicht, nächste Stunde, Deduplizierung und
-  persönliche Testnachrichten. Es ist ein expliziter Integrationstest für einen
-  isolierten Teststack (`NTFY_E2E=1`), kein Test gegen Production. Im Teststack
-  müssen `ntfy-delivery`, `ntfy-public` (öffentlicher Netzwerkweg), der signierte
-  Provisioner, eine frische Auth-/Cache-Datenbank und ein Burst-Limit von 3 mit
-  Refill 1h konfiguriert sein; externe Push-Upstreams bleiben deaktiviert.
+- `npm test` prüft ntfy-Provisionierung, ACL-Isolation, Versandplanung,
+  Deduplizierung und Fehlerbehandlung mit isolierten Daten und injizierten
+  HTTP-Clients. Es greift nicht auf Produktionskonten oder externe Push-Dienste zu.
 
 Diese Prüfungen bestätigen die korrekte Annahme und Speicherung durch ntfy.
 Die Anzeige auf einem konkreten Handy erfordert zusätzlich das richtige Abo,
@@ -336,7 +328,7 @@ Client-IP; andernfalls könnten Clients die IP-basierte Begrenzung manipulieren.
 Die 15-MB-Proxygrenze berücksichtigt Base64 für maximal 10 MB Dateidaten.
 Nach Änderungen nginx-Konfiguration mit `nginx -t` prüfen und neu laden.
 
-`.env`, Datenbanken, Uploads und lokale Python-Umgebungen werden aus dem
+`.env`, Datenbanken und Uploads werden aus dem
 Docker-Build-Kontext ausgeschlossen. Bereits gebaute alte Images werden dadurch
 nicht nachträglich bereinigt. Lokale `.env`-Dateirechte: `chmod 600 .env`.
 
@@ -344,24 +336,6 @@ HTTP 429 allein belegt keinen Angriff oder Passwortdiebstahl. Für die Ursache
 werden ntfy-Fehlercode und Proxy-/VP-Protokolle vom betroffenen Zeitpunkt benötigt.
 Ein DNS-Fehler beim Upstream `ntfy.sh` kann zusätzlich iOS-Push verhindern, obwohl
 der eigene ntfy-Server die Nachricht angenommen hat.
-
-Den Versand samt Zugangsschutz reproduzierbar ohne Produktionskonten prüfen:
-
-```bash
-docker compose -p ntfy-access-e2e -f tests/ntfy-compose.e2e.yml up -d --build
-docker compose -p ntfy-access-e2e -f tests/ntfy-compose.e2e.yml exec -T vp python tests/ntfy_end_to_end.py
-docker compose -p ntfy-access-e2e -f tests/ntfy-compose.e2e.yml down -v
-```
-
-Der Teststack besitzt nur interne Netze, keine veröffentlichten Ports und eigene
-Testdaten. Der letzte Befehl entfernt ausschließlich seine Testdaten; vor einer
-Wiederholung ist diese Bereinigung erforderlich. Das Subnetz `172.30.250.0/29`
-muss frei sein. Geprüft werden die tatsächlichen TCP-Adressen des internen
-Versandwegs, Zeitsteuerung, Deduplizierung, Versand bei erschöpftem öffentlichen
-Request-Limit, angemeldete JSON-/SSE-Abos über nginx, erneute Provisionierung,
-Topic-Isolation und das Leseverbot des Server-Publishers. Dabei ist die öffentliche
-URL auf `https://notify.cal11.de` gesetzt; der Versand bleibt trotzdem intern.
-Der Test läuft aus dem neu gebauten VP-Image, ohne eingebundenen Quellcode.
 
 Loopback-Portfreigaben beschränken nur direkte Zugriffe auf die Host-Ports.
 Der Caddy-Container erreicht die Dienste weiterhin über `cal11_net`; nginx auf
@@ -374,7 +348,7 @@ und keine Push-Anzeige auf einem bestimmten Endgerät.
 
 Die öffentlichen Seiten `/datenschutz` und `/impressum` sowie das gemeinsame Info-Popup sind auch vor der Anmeldung erreichbar. Name, Anschrift, Hostingangaben und Supportadresse werden aus `PRIVACY_CONTROLLER`, `PRIVACY_ADDRESS`, `PRIVACY_PROCESSORS`, `PRIVACY_TOOLS`, `PRIVACY_RETENTION` und `SUPPORT_MAIL` in der lokalen `.env` gelesen. Persönliche Angaben nicht in die `.env.example` übernehmen.
 
-Docker verwendet den nativen `journald`-Treiber. `docker logs` und `docker compose logs` bleiben verfügbar; ein zusätzlicher Port oder eine nginx-Änderung ist nicht erforderlich. Die zeitliche Aufbewahrung wird einmal auf dem Linux-Server mit `sudo python3 ops/configure_journal.py --install` eingerichtet (aus `LOG_RETENTION_DAYS` in `.env`, Standard 7 Tage). Diese Frist gilt für das gesamte Systemjournal. Separate nginx-Dateilogs bleiben bei ihrer bisherigen Hostrotation. Datenbank-Anmeldeprotokolle werden weiterhin stündlich nach 30 Tagen gelöscht.
+Docker verwendet den nativen `journald`-Treiber. `docker logs` und `docker compose logs` bleiben verfügbar; ein zusätzlicher Port oder eine nginx-Änderung ist nicht erforderlich. Die zeitliche Aufbewahrung wird einmal auf dem Linux-Server mit `sudo node --import tsx ops-ts/configure_journal.ts --install` eingerichtet (aus `LOG_RETENTION_DAYS` in `.env`, Standard 7 Tage). Diese Frist gilt für das gesamte Systemjournal. Separate nginx-Dateilogs bleiben bei ihrer bisherigen Hostrotation. Datenbank-Anmeldeprotokolle werden weiterhin stündlich nach 30 Tagen gelöscht.
 
 Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Datenschutz im Betrieb](docs/datenschutz-betrieb.md).
 
@@ -391,7 +365,7 @@ Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Dat
 | --- | --- |
 | `docker` | Standard: Docker-Dienste ohne mitgelieferten Caddy-Proxy starten. Auch für nginx auf dem Host. |
 | `docker-proxy` | Docker-Dienste einschließlich Caddy starten. |
-| `local` | Python und Node für die lokale Entwicklung starten; unterstützt weder `-d` noch Backups/Wiederherstellung. |
+| `local` | VP und Kalender für die lokale Entwicklung starten; unterstützt weder `-d` noch Backups/Wiederherstellung. |
 | `-d`, `--detach` | Startmeldungen und die letzten 100 Logzeilen je Dienst anzeigen, dann das Terminal freigeben. Dienste und optionale Backups laufen unabhängig von der SSH-Verbindung weiter. |
 | `--backups` | Backups um 00:00 Uhr in `APP_TIMEZONE` und ein Abschlussbackup beim geordneten Stoppen aktivieren. Mit `-d` kombinierbar. |
 | `--restore DATEI` | Verschlüsselte Sicherung nach interaktiver Bestätigung und Sicherheitsbackup wiederherstellen, anschließend starten. Auch mit `-d` bleibt die Bestätigung im Terminal. |

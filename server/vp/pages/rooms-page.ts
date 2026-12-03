@@ -1,0 +1,180 @@
+import { createHash } from 'node:crypto';
+import {
+  CALENDAR_PUBLIC_URL, COMMON_CSS, createScriptNonce, defaultSchoolDate, escapeHtml, formatDate,
+  parseDate, parseHour, renderLegalLinks, renderThemeScript, renderThemeToggleButton,
+} from './web-utils.ts';
+import { dateIso, entriesOfWeek } from './schedule-utils.ts';
+import type { TimetablePlan, WeekPlans } from './schedule-utils.ts';
+import { roomViewSwitch } from './room-schedule-page.ts';
+
+export type RoomQuality = 'good' | 'medium' | 'bad' | 'unknown';
+
+export interface RoomsPageOptions {
+  freeRooms?: readonly number[] | null;
+  errorMessage?: string | null;
+  loading?: boolean;
+  planVersion?: string;
+  logoutCsrfToken?: string | null;
+  canChangePin?: boolean;
+  forcePinChange?: boolean;
+  pinModalError?: string | null;
+  pinModalChanged?: boolean;
+  sessionUsername?: string | null;
+  planDescription?: string;
+  goodRooms?: ReadonlySet<number>;
+  mediumRooms?: ReadonlySet<number>;
+  badRooms?: ReadonlySet<number>;
+  nonce?: string;
+}
+
+export interface RoomPlanDependencies<Plan = TimetablePlan> {
+  findFreeRoomsInPlan(plan: Plan, hour: number): readonly number[];
+  findOccupiedRoomsInPlan(plan: Plan, period: number): ReadonlySet<number> | readonly number[];
+}
+
+const freeRoomCache = new Map<string, readonly number[]>();
+
+export function getRoomPlanVersion<Plan extends { zeitstempel?: Date | string | null }>(
+  plan: Plan | null | undefined,
+  selectedDate: Date,
+  findOccupiedRoomsInPlan: (plan: Plan, period: number) => ReadonlySet<number> | readonly number[],
+): string {
+  const date = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}-${String(selectedDate.getDate()).padStart(2, '0')}`;
+  if (!plan) return `loading:${date}`;
+  const occupancy = Array.from({ length: 8 }, (_, index) => {
+    const rooms = [...findOccupiedRoomsInPlan(plan, index + 1)].sort((a, b) => a - b);
+    return [index + 1, rooms];
+  });
+  const digest = createHash('sha256').update(JSON.stringify(occupancy)).digest('hex');
+  const stamp = plan.zeitstempel instanceof Date ? plan.zeitstempel.toISOString() : plan.zeitstempel ?? '';
+  return `${date}:${stamp}:${digest}`;
+}
+
+export function describeRoomPlan(plan: { week_type?: string; zeitstempel?: Date | string | null } | null | undefined): string {
+  if (!plan) return '';
+  if (plan.week_type) return 'Grundlage: normaler Stundenplan';
+  const stamp = plan.zeitstempel ? new Date(plan.zeitstempel) : null;
+  return `Grundlage: Vertretungsplan${stamp && !Number.isNaN(stamp.getTime()) ? ` ${formatDate(stamp, true)} ${String(stamp.getHours()).padStart(2, '0')}:${String(stamp.getMinutes()).padStart(2, '0')}` : ''}`;
+}
+
+export function getRoomQuality(room: number, options: Pick<RoomsPageOptions, 'goodRooms' | 'mediumRooms' | 'badRooms'> = {}): RoomQuality {
+  if (options.goodRooms?.has(room)) return 'good';
+  if (options.mediumRooms?.has(room)) return 'medium';
+  if (options.badRooms?.has(room)) return 'bad';
+  return 'unknown';
+}
+
+export function sortRoomsByQuality(
+  rooms: readonly number[],
+  options: Pick<RoomsPageOptions, 'goodRooms' | 'mediumRooms' | 'badRooms'> = {},
+): number[] {
+  const order: Record<RoomQuality, number> = { good: 0, medium: 1, bad: 2, unknown: 3 };
+  return [...rooms].sort((a, b) => order[getRoomQuality(a, options)] - order[getRoomQuality(b, options)] || a - b);
+}
+
+export function getFreeRoomsForPage<Plan extends { zeitstempel?: Date | string | null }>(
+  plan: Plan,
+  selectedDate: Date,
+  selectedHour: number,
+  dependencies: RoomPlanDependencies<Plan>,
+): number[] {
+  const version = getRoomPlanVersion(plan, selectedDate, dependencies.findOccupiedRoomsInPlan);
+  const key = `${dateIso(selectedDate)}|${version}|${selectedHour}`;
+  const cached = freeRoomCache.get(key);
+  if (cached) return [...cached];
+  const rooms = [...dependencies.findFreeRoomsInPlan(plan, selectedHour)];
+  freeRoomCache.set(key, rooms);
+  if (freeRoomCache.size > 160) {
+    freeRoomCache.clear();
+    freeRoomCache.set(key, rooms);
+  }
+  return rooms;
+}
+
+export function clearRoomResultCache(): void {
+  freeRoomCache.clear();
+}
+
+export function warmFreeRoomResultsFromCache<Plan extends { zeitstempel?: Date | string | null }>(
+  dependencies: RoomPlanDependencies<Plan> & { getRoomPlan(date: Date, options: { refresh: false }): Plan | null },
+  anchorDate = new Date(),
+): number {
+  const schoolDay = defaultSchoolDate(anchorDate);
+  const monday = new Date(schoolDay);
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  let warmed = 0;
+  for (const weekOffset of [0, 7]) for (let offset = 0; offset < 5; offset += 1) {
+    const date = new Date(monday);
+    date.setDate(date.getDate() + weekOffset + offset);
+    const plan = dependencies.getRoomPlan(date, { refresh: false });
+    if (!plan) continue;
+    for (let hour = 1; hour <= 8; hour += 1) {
+      getFreeRoomsForPage(plan, date, hour, dependencies);
+      warmed += 1;
+    }
+  }
+  return warmed;
+}
+
+export function renderRoomsPage(selectedDate: Date, selectedHour: number, options: RoomsPageOptions = {}): string {
+  const nonce = options.nonce ?? createScriptNonce();
+  const roomSwitch = roomViewSwitch(selectedDate, undefined, { free: true });
+  let roomCards = '';
+  const freeRooms = options.freeRooms == null ? options.freeRooms : sortRoomsByQuality(options.freeRooms, options);
+  if (freeRooms !== undefined && freeRooms !== null) {
+    roomCards = freeRooms.length
+      ? freeRooms.map(room => `<div class="room-card room-card--${getRoomQuality(room, options)}">${room}</div>`).join('\n')
+      : '<p class="empty">In dieser Stunde wurde kein freier Raum gefunden.</p>';
+  }
+  let result = '';
+  if (options.errorMessage) {
+    result = `<section class="message message--error"><h2>Keine Daten verfügbar</h2><p>${escapeHtml(options.errorMessage)}</p></section>`;
+  } else if (options.loading) {
+    result = '<section class="message"><h2>Plandaten werden aktualisiert</h2><p>Gespeicherte Daten sind noch nicht vorhanden. Die Ansicht aktualisiert sich automatisch, sobald der Plan geladen wurde.</p></section>';
+  } else if (freeRooms !== undefined && freeRooms !== null) {
+    const legend = '<div class="legend"><span>Gut</span><span>Mittel gut</span><span>Schlecht</span></div>';
+    result = `<section class="result"><h2>Freie Räume in der ${selectedHour}. Stunde</h2><p class="summary">Datum: ${formatDate(selectedDate, true)} · Anzahl freier Räume: ${freeRooms.length}</p><p class="summary">${escapeHtml(options.planDescription ?? '')}</p>${legend}<div class="room-grid">${roomCards}</div></section>`;
+  }
+  const hours = Array.from({ length: 8 }, (_, index) => index + 1)
+    .map(hour => `<option value="${hour}"${hour === selectedHour ? ' selected' : ''}>${hour}. Stunde</option>`).join('');
+  const safePlanVersion = JSON.stringify(options.planVersion ?? '').replace(/</g, '\\u003c');
+  const versionScript = options.planVersion
+    ? `<script nonce="${escapeHtml(nonce)}">(()=>{const initialVersion=${safePlanVersion};let uncertain=false;setInterval(()=>fetch("/api/room-version?datum=${dateIso(selectedDate)}",{cache:"no-store"}).then(response=>{if(!response.ok)throw new Error("Plandaten nicht erreichbar");return response.json()}).then(data=>{if(uncertain||data.version!==initialVersion)location.reload()}).catch(()=>{uncertain=true;const result=document.querySelector(".result");if(result)result.innerHTML="<h2>Raumbelegung derzeit nicht überprüfbar</h2><p>Die Verbindung wird erneut geprüft.</p>"}),5000)})();</script>`
+    : '';
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icons/favicon.png" type="image/png"><title>Freie Räume</title><style>${COMMON_CSS}.result{padding:22px;background:var(--surface);border:1px solid var(--border);border-radius:8px}.summary{color:var(--muted)}.legend{margin-bottom:20px}.free-room-controls{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:end}.form-row{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}.form-row label{display:grid;gap:6px}.room-card{border:1px solid transparent}</style></head><body><main><header class="topbar"><div class="brand"><h1>Raumplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel"><div class="free-room-controls"><form method="get" action="/raeume" class="form-row"><input type="hidden" name="frei" value="1"><label>Datum<input type="date" name="datum" value="${dateIso(selectedDate)}"></label><label>Stunde<select name="stunde">${hours}</select></label><button type="submit">Anzeigen</button></form>${roomSwitch}</div></section>${result}</main>${renderThemeScript(nonce)}${versionScript}</body></html>`;
+}
+
+export interface FreeRoomRequest {
+  date?: string | null;
+  hour?: string | null;
+}
+
+export function parseFreeRoomRequest(request: FreeRoomRequest, now = new Date()): { date: Date; hour: number } {
+  return { date: parseDate(request.date, now), hour: parseHour(request.hour) };
+}
+
+function renderIdentity(username?: string | null): string {
+  return username ? `<div class="session-user-identity"><span>${escapeHtml(username)}</span></div>` : '';
+}
+
+function renderNavigation(options: RoomsPageOptions, nonce: string): string {
+  const links = [['/', 'Klassen'], ['/lehrer', 'Lehrer'], ['/raeume', 'Räume'], ['/abos', 'Ankündigungen']]
+    .map(([href, label]) => `<a${href === '/raeume' ? ' class="active"' : ''} href="${href}">${label}</a>`).join('');
+  const logout = options.logoutCsrfToken
+    ? `<form method="post" action="/logout"><input type="hidden" name="csrf_token" value="${escapeHtml(options.logoutCsrfToken)}"><button type="submit">Abmelden</button></form>` : '';
+  const pin = options.canChangePin && options.logoutCsrfToken
+    ? `<button type="button" data-pin-modal-open>PIN ändern</button><dialog class="pin-modal"${options.forcePinChange || options.pinModalError || options.pinModalChanged ? ' open' : ''} data-pin-modal data-force-pin-change="${options.forcePinChange ? '1' : '0'}"><form method="post" action="/pin-aendern"><input type="hidden" name="csrf_token" value="${escapeHtml(options.logoutCsrfToken)}"><h2>Persönliche PIN festlegen</h2>${options.pinModalError ? `<p>${escapeHtml(options.pinModalError)}</p>` : options.pinModalChanged ? '<p>Deine PIN wurde geändert.</p>' : ''}<label>Neue PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><label>Neue PIN wiederholen<input name="pin_confirm" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><button type="submit">PIN speichern</button>${options.forcePinChange ? '<button type="submit" formaction="/logout" formnovalidate>Abmelden</button>' : '<button type="button" data-pin-modal-close>Schließen</button>'}${renderLegalLinks()}</form></dialog><script nonce="${escapeHtml(nonce)}">(()=>{const dialog=document.querySelector('[data-pin-modal]');if(!dialog)return;const force=dialog.dataset.forcePinChange==='1';document.querySelector('[data-pin-modal-open]')?.addEventListener('click',()=>dialog.showModal());document.querySelector('[data-pin-modal-close]')?.addEventListener('click',()=>{if(!force)dialog.close()});dialog.addEventListener('cancel',event=>{if(force)event.preventDefault()});dialog.querySelectorAll('input[type=password]').forEach(input=>input.addEventListener('input',()=>input.value=input.value.replace(/\\D/g,'').slice(0,4)))})();</script>` : `<a class="nav-link nav-link--calendar" href="${escapeHtml(safeHttpUrl(CALENDAR_PUBLIC_URL))}">Kalender</a>`;
+  return `<nav class="nav" data-session-user="${escapeHtml(options.sessionUsername ?? '')}"><div class="nav-group">${links}</div><div class="nav-group">${pin}${logout}${renderThemeToggleButton()}</div></nav>`;
+}
+
+function safeHttpUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : '#';
+  } catch {
+    return '#';
+  }
+}
+
+export { entriesOfWeek };
+export type { WeekPlans };
