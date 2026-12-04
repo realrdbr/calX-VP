@@ -236,10 +236,10 @@ export async function dbGetCalendarIpLoginLockRemaining(ipAddress: string): Prom
   let rows: any[];
   try {
     const [combined]: any = await pool.query(
-      `SELECT attempted_at, successful FROM calendar_login_attempts
+      `SELECT attempted_at COLLATE utf8mb4_unicode_ci AS attempted_at, successful FROM calendar_login_attempts
        WHERE ip_address = ? AND attempted_at >= ?
        UNION ALL
-       SELECT attempted_at, successful FROM vp_login_attempts
+       SELECT attempted_at COLLATE utf8mb4_unicode_ci AS attempted_at, successful FROM vp_login_attempts
        WHERE ip_address = ? AND attempted_at >= ?
        ORDER BY attempted_at DESC LIMIT 4096`,
       [ipAddress, escalationWindowAgo, ipAddress, escalationWindowAgo]
