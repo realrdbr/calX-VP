@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 export type QueryValues = Record<string, readonly string[] | undefined>;
 
 export const CALENDAR_PUBLIC_URL = (process.env.CALENDAR_PUBLIC_URL ?? 'http://127.0.0.1:3000').replace(/\/+$/, '');
-export const VERTRETUNGSPLAN_PUBLIC_URL = (process.env.VERTRETUNGSPLAN_PUBLIC_URL ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
+export const VERTRETUNGSPLAN_PUBLIC_URL = `${CALENDAR_PUBLIC_URL}/vp`;
 
 export function safeHttpUrl(value: string): string {
   try {
@@ -79,9 +79,9 @@ export const renderTodayMarkerScript = (nonce = createScriptNonce()): string => 
  update();window.setInterval(update,60000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')update()});window.addEventListener('focus',update);
 })();</script>`;
 
-export const SESSION_WATCH_SCRIPT = (nonce = createScriptNonce()) => `<script nonce="${escapeHtml(nonce)}">(() => {
+export const SESSION_WATCH_SCRIPT = (nonce = createScriptNonce(), basePath = '') => `<script nonce="${escapeHtml(nonce)}">(() => {
  let checking=false;
- const check=async()=>{if(checking)return;checking=true;try{const response=await fetch('/api/session-status',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});const login=location.pathname==='/login';if(login&&response.ok)location.replace('/');else if(!login&&(response.status===401||response.status===403))location.replace('/login');else if(!login&&response.ok){const current=document.querySelector('.nav')?.dataset.sessionUser||'';const payload=await response.json().catch(()=>null);if(current&&payload?.username&&current.toLowerCase()!==String(payload.username).toLowerCase())location.reload()}}catch{}finally{checking=false}};
+ const check=async()=>{if(checking)return;checking=true;try{const response=await fetch('${basePath}/api/session-status',{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});const login=location.pathname==='${basePath}/login';if(login&&response.ok)location.replace('${basePath}/');else if(!login&&(response.status===401||response.status===403))location.replace('${basePath}/login');else if(!login&&response.ok){const current=document.querySelector('.nav')?.dataset.sessionUser||'';const payload=await response.json().catch(()=>null);if(current&&payload?.username&&current.toLowerCase()!==String(payload.username).toLowerCase())location.reload()}}catch{}finally{checking=false}};
  const timer=window.setInterval(check,3000);window.addEventListener('focus',check);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')check()});window.addEventListener('pagehide',()=>window.clearInterval(timer),{once:true});
 })();</script>`;
 
@@ -105,6 +105,80 @@ main{width:min(1380px,calc(100% - 32px));flex:1 0 auto;margin:0 auto;padding:20p
 .theme-toggle{display:inline-flex}.legal-links{display:flex;gap:12px}.selected-week-label{margin-bottom:12px;color:var(--muted)}button,input,select{font:inherit}
 @media(max-width:620px){main{width:calc(100% - 8px);padding:10px 0}.week-table{min-width:0}.week-table th,.week-table td{padding:3px}.period-head{width:26px}.week-navigation{gap:5px}.week-nav-button{min-height:42px;padding:5px;font-size:.75rem}.week-lesson summary{min-height:42px;padding:4px}}
 `;
+
+const CALLE_SHELL_CSS = `
+.calle-app-shell{display:flex;min-height:100vh;background:#f4f4f6;color:#18181b;font-family:'Space Grotesk',system-ui,sans-serif}
+html[data-theme=dark] .calle-app-shell{background:#131317;color:#fff}
+.calle-sidebar{position:sticky;top:0;display:flex;flex:0 0 236px;flex-direction:column;gap:24px;height:100vh;padding:24px 16px;border-right:1px solid #dcdce3;background:#fff}
+html[data-theme=dark] .calle-sidebar{border-color:#2c2c35;background:#1d1d22}
+.calle-wordmark{display:flex;align-items:center;gap:9px;padding:4px 10px 12px;color:inherit;font-size:26px;font-weight:800;letter-spacing:-1.6px}
+.calle-wordmark svg{width:34px;height:34px;flex:none}
+.calle-sidebar nav{display:grid;gap:5px}
+.calle-nav-link{display:flex;min-height:44px;align-items:center;gap:12px;padding:0 12px;border-radius:12px;color:#555563;text-decoration:none;font-size:14px;font-weight:600}
+html[data-theme=dark] .calle-nav-link{color:#c1c1cb}
+.calle-nav-link svg{width:19px;height:19px;flex:none}
+.calle-nav-link:hover{background:#f0f0f3;color:#18181b}
+html[data-theme=dark] .calle-nav-link:hover{background:#2c2c35;color:#fff}
+.calle-nav-link[aria-current=page]{background:#f42b6a;color:#fff}
+.calle-subnav{margin:-18px 0 0 18px;padding-left:13px;border-left:1px solid #dcdce3}
+html[data-theme=dark] .calle-subnav{border-color:#2c2c35}
+.calle-subnav .calle-nav-link{min-height:36px;padding-left:12px;font-size:13px}
+.calle-main{display:flex;min-width:0;flex:1;flex-direction:column}
+.calle-main>main{width:min(1380px,100%);min-width:0;margin:0 auto;padding:20px 24px 32px}
+.calle-main .topbar{position:static;margin-bottom:16px;padding:0;background:transparent}
+.calle-main .topbar .nav-group:first-child{display:none}
+.calle-main .topbar .nav-group:last-child>.nav-link--calendar{display:none}
+.calle-main .nav-wrap{margin-left:auto}
+.calle-app-dock{display:none}
+.calle-mobile-subnav{display:none}
+@media(max-width:760px){
+ .calle-sidebar{display:none}
+ .calle-main{padding-bottom:86px}
+ .calle-main>main{width:100%;padding:12px 10px 24px}
+ .calle-mobile-subnav{display:flex;gap:8px;overflow-x:auto;padding:10px 12px 0}
+ .calle-mobile-subnav a{flex:none;padding:8px 12px;border:1px solid #dcdce3;border-radius:999px;color:#555563;text-decoration:none;font-size:12px;font-weight:600}
+ html[data-theme=dark] .calle-mobile-subnav a{border-color:#2c2c35;color:#c1c1cb}
+ .calle-mobile-subnav a[aria-current=page]{border-color:#f42b6a;background:#f42b6a;color:#fff}
+ .calle-app-dock{position:fixed;z-index:35;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));left:12px;display:flex;justify-content:space-around;gap:4px;padding:8px 6px;border:1px solid #dcdce3;border-radius:18px;background:#ffffffed;box-shadow:0 8px 28px #0002;backdrop-filter:blur(16px)}
+ html[data-theme=dark] .calle-app-dock{border-color:#2c2c35;background:#1d1d22ed}
+ .calle-app-dock .calle-nav-link{min-width:54px;min-height:50px;flex:1;flex-direction:column;justify-content:center;gap:4px;padding:3px;border-radius:12px;font-size:10px}
+ .calle-app-dock .calle-nav-link svg{width:18px;height:18px}
+}
+`;
+
+function renderCalleSidebar(path: string): string {
+  const activeSection = path === '/abos' ? 'notifications'
+    : ['/', '/lehrer', '/raeume'].includes(path) ? 'vp' : '';
+  const pageLink = (href: string, label: string, icon: string, active = false) =>
+    `<a class="calle-nav-link"${active ? ' aria-current="page"' : ''} href="${href}">${icon}<span>${label}</span></a>`;
+  const calendarIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"></rect><path d="M16 3v4M8 3v4M3 10h18"></path></svg>';
+  const planIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2"></rect><rect x="13" y="3" width="8" height="8" rx="2"></rect><rect x="3" y="13" width="8" height="8" rx="2"></rect><rect x="13" y="13" width="8" height="8" rx="2"></rect></svg>';
+  const bellIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path></svg>';
+  const settingsIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.5.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.5-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.8l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.5-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.5.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.7Z"></path></svg>';
+  const topLinks = [
+    pageLink('../', 'Kalender', calendarIcon),
+    pageLink('/', 'Vertretungsplan', planIcon, activeSection === 'vp'),
+    pageLink('/abos', 'Benachrichtigungen', bellIcon, activeSection === 'notifications'),
+    pageLink('../?settings=1', 'Einstellungen', settingsIcon),
+  ].join('');
+  const subnav = activeSection === 'vp'
+    ? `<nav class="calle-subnav" aria-label="Vertretungsplan">${pageLink('/', 'Klassen', '', path === '/')}${pageLink('/lehrer', 'Lehrkräfte', '', path === '/lehrer')}${pageLink('/raeume', 'Räume', '', path === '/raeume')}</nav>`
+    : '';
+  const mobileSubnav = activeSection === 'vp'
+    ? `<nav class="calle-mobile-subnav" aria-label="Vertretungsplan">${pageLink('/', 'Klassen', '', path === '/')}${pageLink('/lehrer', 'Lehrkräfte', '', path === '/lehrer')}${pageLink('/raeume', 'Räume', '', path === '/raeume')}</nav>`
+    : '';
+  return `<div class="calle-app-shell"><aside class="calle-sidebar"><div class="calle-wordmark"><svg aria-hidden="true" viewBox="0 0 40 40"><path d="M6 9h28v26H6z" fill="#c81e57"/><path d="M6 14h28v21H6z" fill="#fff" stroke="#18181b" stroke-width="1.5"/><path d="M6 14h28v7H6z" fill="#f42b6a"/><path d="M13 5v8M27 5v8" stroke="#18181b" stroke-width="2.5" stroke-linecap="round"/><path d="m12 28 5-5 4 4 7-8" fill="none" stroke="#f42b6a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>calle</div><nav aria-label="Hauptnavigation">${topLinks}</nav>${subnav}</aside><div class="calle-main">${mobileSubnav}`;
+}
+
+function prefixVpUrls(html: string, basePath: string): string {
+  if (!basePath) return html;
+  const prefixSegment = basePath.replace(/^\/+|\/+$/g, '');
+  const rootScriptPath = new RegExp(`(["'])\\/(?!\\/)(?!${prefixSegment}(?:\\/|["']))`, 'g');
+  return html
+    .replace(/((?:href|src|action|poster|formaction|value|data-[\w-]+)=["'])\/(?!\/)/gi, `$1${basePath}/`)
+    .replace(/url\((["']?)\/(?!\/)/gi, `url($1${basePath}/`)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, script => script.replace(rootScriptPath, `$1${basePath}/`));
+}
 
 export function defaultSchoolDate(now = new Date()): Date {
   const date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -227,7 +301,7 @@ export function createCsrfToken(): string {
 }
 
 export function renderHtmlResponse(html: string, options: {
-  path?: string; cookieHeaders?: readonly string[]; nonce?: string;
+  path?: string; cookieHeaders?: readonly string[]; nonce?: string; basePath?: string;
   legalFooter?: string; infoPopup?: string;
 } = {}): HtmlResponse {
   const htmlPaths = new Set(['/', '/login', '/abos', '/lehrer', '/raeume', '/datenschutz', '/impressum', '/info']);
@@ -236,18 +310,28 @@ export function renderHtmlResponse(html: string, options: {
     return notFoundResponse();
   }
   const nonce = options.nonce ?? randomBytes(18).toString('base64url');
+  const basePath = options.basePath?.replace(/\/+$/, '') ?? '';
   let body = html;
   if (body.includes('</body>')) {
     const legalUi = readFileSync(resolve(process.cwd(), 'public/legal-ui.css'), 'utf8');
-    body = body.replace('</head>', `<style>${legalUi}</style></head>`);
+    const shellStyle = basePath ? `<style>${CALLE_SHELL_CSS}</style>` : '';
+    body = body.replace('</head>', `<style>${legalUi}</style>${shellStyle}</head>`);
+    const shellPaths = new Set(['/', '/abos', '/lehrer', '/raeume']);
+    if (basePath && normalizedPath && shellPaths.has(normalizedPath) && body.includes('class="topbar"')) {
+      const shell = renderCalleSidebar(normalizedPath);
+      body = body.replace(/<body([^>]*)>/i, `<body$1>${shell}`);
+      body = body.replace(/<\/body>/i, '<nav class="calle-app-dock" aria-label="Schnellnavigation">' +
+        `${shell.match(/<nav aria-label="Hauptnavigation">([\s\S]*?)<\/nav>/)?.[1] ?? ''}</nav></div></div></body>`);
+    }
     const footer = options.legalFooter ?? (body.includes('data-legal-footer')
       ? '' : `<footer class="legal-footer">${renderLegalLinks()}</footer>`);
     body = body.replace('</body>', `${footer}${options.infoPopup ?? renderInfoPopup({ nonce })}</body>`);
   }
   const legalPath = ['/datenschutz', '/info', '/impressum'].includes((options.path ?? '').split('?')[0]);
   if (body.includes('</body>') && !body.includes('/api/session-status') && !legalPath) {
-    body = body.replace('</body>', `${SESSION_WATCH_SCRIPT(nonce)}</body>`);
+    body = body.replace('</body>', `${SESSION_WATCH_SCRIPT(nonce, basePath)}</body>`);
   }
+  body = prefixVpUrls(body, basePath);
   body = body.replace(/(<script\b[^>]*\bnonce=")[^"]*"/gi, `$1${escapeHtml(nonce)}"`);
   body = body.replace(/<script\b(?![^>]*\bnonce=)/gi, `<script nonce="${escapeHtml(nonce)}"`);
   body = body.replace(/(<style\b[^>]*\bnonce=")[^"]*"/gi, `$1${escapeHtml(nonce)}"`);
@@ -291,7 +375,7 @@ export function isAllowedVpPath(path: string): boolean {
 }
 
 export function renderVpHtmlResponse(path: string, html: string, options: {
-  cookieHeaders?: readonly string[]; nonce?: string;
+  cookieHeaders?: readonly string[]; nonce?: string; basePath?: string;
 } = {}): HtmlResponse {
   const normalized = path.split('?', 1)[0];
   return renderHtmlResponse(html, { ...options, path: normalized });

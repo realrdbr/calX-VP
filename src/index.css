@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "../public/legal-ui.css";
+@import "./calle.css";
 
 @layer base {
   html,
@@ -21,7 +22,7 @@
   }
   button, input, select, textarea { border-radius: 0.375rem; }
   button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-    outline: 2px solid #0f766e;
+    outline: 2px solid #f42b6a;
     outline-offset: 2px;
   }
 }

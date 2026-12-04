@@ -66,12 +66,12 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
 
   const isDark = preferences.darkMode;
   const theme = {
-    bgApp: isDark ? 'bg-[#1e1e1e]' : 'bg-white',
-    bgHeader: isDark ? 'bg-[#2a2a2a]' : 'bg-[#f9f9f9]',
-    textMain: isDark ? 'text-[#eee]' : 'text-[#333]',
-    textMuted: isDark ? 'text-[#aaa]' : 'text-[#555]',
-    border: isDark ? 'border-[#333]' : 'border-[#ccc]',
-    inputBg: isDark ? 'bg-[#121212]' : 'bg-white',
+    bgApp: isDark ? 'bg-[#1d1d22]' : 'bg-white',
+    bgHeader: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
+    textMain: isDark ? 'text-[#fff]' : 'text-[#18181b]',
+    textMuted: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
+    border: isDark ? 'border-[#2c2c35]' : 'border-[#dcdce3]',
+    inputBg: isDark ? 'bg-[#131317]' : 'bg-white',
     accent: preferences.accentColor
   };
 
@@ -229,8 +229,8 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
 
   if (isViewMode) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
-        <div className={`${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} text-black flex flex-col max-h-[90dvh]`}>
+      <div className="cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
+        <div className={`cal-modal-panel ${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} ${theme.textMain} flex flex-col max-h-[90dvh]`}>
           <div className={`flex items-center justify-between px-4 py-3 border-b ${theme.border} ${theme.bgHeader}`}>
             <h2 className={`text-lg font-bold ${theme.textMain}`}>Termindetails</h2>
             <button onClick={onClose} className={`${theme.textMuted} hover:${theme.textMain} font-bold text-xl leading-none`}>
@@ -331,8 +331,8 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
 
   // Edit Mode
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
-      <div className={`${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} text-black flex flex-col max-h-[90dvh]`}>
+    <div className="cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
+      <div className={`cal-modal-panel ${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} ${theme.textMain} flex flex-col max-h-[90dvh]`}>
         <div className={`flex items-center justify-between px-4 py-3 border-b ${theme.border} ${theme.bgHeader}`}>
           <h2 className={`text-lg font-bold ${theme.textMain}`}>
             {event ? 'Termin bearbeiten' : 'Neuer Termin'}

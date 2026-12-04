@@ -1,30 +1,27 @@
 # Reverse-proxy templates
 
-These templates expose three separate HTTPS hostnames:
+These templates expose the application and notification service:
 
 - `cal11.de` -> Kalender (Node/React) on `app:3000`
-- `vp.cal11.de` -> Vertretungsplan (TypeScript/Node) on `vp:8000`
 - `notify.cal11.de` -> ntfy on `ntfy:80`
+
+The Vertretungsplan is served directly by the calendar application at `/vp/`.
+The former `vp.cal11.de` hostname redirects to that route.
 
 Replace the example hostnames and certificate settings first. Set these values in `.env`:
 
 ```dotenv
 CALENDAR_PUBLIC_URL=https://cal11.de
-VERTRETUNGSPLAN_PUBLIC_URL=https://vp.cal11.de
+VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de/vp
 NTFY_PUBLIC_URL=https://notify.cal11.de
 NTFY_BEHIND_PROXY=true
 APP_BIND_HOST=127.0.0.1
-VP_BIND_HOST=127.0.0.1
 NTFY_BIND_HOST=127.0.0.1
 COOKIE_SECURE=true
-COOKIE_DOMAIN=cal11.de
 ```
 
-`COOKIE_DOMAIN` wird für die dokumentierte Kombination `cal11.de` und
-`vp.cal11.de` automatisch aus den öffentlichen URLs erkannt. Die explizite
-Angabe bleibt für abweichende Domainstrukturen empfohlen. Der Wert darf nur
-die gemeinsame Eltern-Domain enthalten; der Provisionierungsdienst und ntfy
-benötigen diese Session-Cookies nicht.
+Die Anwendung und der Vertretungsplan teilen dieselbe Herkunft und Session.
+`COOKIE_DOMAIN` ist bei einem gemeinsamen Host normalerweise nicht erforderlich.
 
 Compose fixes server-side delivery to `http://ntfy-delivery` on the separate internal network; do not replace it with the public domain. Client subscriptions continue to use `https://notify.cal11.de`. Set `NTFY_BEHIND_PROXY=true` in `.env` when the proxy is the public entry point. The proxy must pass WebSocket upgrades and must not buffer ntfy streaming responses. Do not expose port 8090 publicly; the Compose template binds it to localhost.
 
@@ -38,7 +35,7 @@ private Netze freizugeben. Der optionale Caddy wird über `TRUSTED_PROXY_HOSTS=p
 aufgelöst; seine konkreten Adressen werden regelmäßig aktualisiert. Für externe
 Proxycontainer eigene kontrollierte DNS-Namen oder exakte IPs eintragen.
 
-Alle Backend-Ports müssen von außen unzugänglich sein (`APP_BIND_HOST`, `VP_BIND_HOST`,
+Alle Backend-Ports müssen von außen unzugänglich sein (`APP_BIND_HOST` und
 `NTFY_BIND_HOST` jeweils `127.0.0.1`). Andernfalls kann bei Docker-Portweiterleitung
 die Herkunft eines direkten Aufrufs nicht sicher vom Hostproxy unterschieden werden.
 nginx, Caddy und Apache überschreiben eingehende Forwarding-Header. Traefik muss mit

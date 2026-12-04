@@ -1,22 +1,24 @@
 import LegalLinks from './LegalLinks';
 import { weekEventSegment, weekEventIsAllDay, intervalLanes } from '../lib/weekEventSegment';
 import { useState, useEffect, useMemo, useRef, MouseEvent, TouchEvent } from 'react';
-import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, getISOWeek } from 'date-fns';
+import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addDays, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, isSameWeek, getISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { fetchEvents, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchAdmins, fetchCategories, saveUserSettings } from '../lib/api';
 import { AppEvent, Course, COURSES, User, EventCategory } from '../types';
 import EventModal from './EventModal';
 import SettingsModal from './SettingsModal';
 import AdminModal from './AdminModal';
-import { Menu, X, Settings, Shield, LogOut, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Menu, X, Settings, Shield, LogOut, ChevronLeft, ChevronRight, CalendarDays, Plus, LayoutGrid, Bell } from 'lucide-react';
 import { VERTRETUNGSPLAN_URL } from '../lib/externalLinks';
 import InfoModal from './InfoModal';
+import CalleLogo from './CalleLogo';
 
 interface Props {
   user: User;
   onUpdatePreferences: (prefs: any, newPin?: string, newCourses?: string[], oldPin?: string) => void;
   isInitialSetup?: boolean;
   forcePinChange?: boolean;
+  openSettings?: boolean;
   onLogout?: () => void;
 }
 
@@ -48,7 +50,7 @@ const SCROLL_EDGE_EPSILON = 2;
 const EDGE_SWIPE_THRESHOLD = 96;
 const EDGE_SWIPE_MAX_PULL = 132;
 
-export default function CalendarView({ user, onUpdatePreferences, isInitialSetup = false, forcePinChange = false, onLogout }: Props) {
+export default function CalendarView({ user, onUpdatePreferences, isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout }: Props) {
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState<'month' | 'week'>('month');
   const eventLoadVersion = useRef(0);
@@ -57,7 +59,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   const [categories, setCategories] = useState<EventCategory[]>([]);
   const [categoriesResolved, setCategoriesResolved] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(isInitialSetup);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(isInitialSetup || openSettings);
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedTime, setSelectedTime] = useState<string | undefined>(undefined);
@@ -68,10 +70,15 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   const [infoAcknowledged, setInfoAcknowledged] = useState(!!user.infoAcknowledged);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isMobileMonthOpen, setIsMobileMonthOpen] = useState(false);
   const [edgeSwipePreview, setEdgeSwipePreview] = useState<{ edge: EdgeSwipeDirection; distance: number; armed: boolean } | null>(null);
   const edgeSwipeGesture = useRef<EdgeSwipeGesture | null>(null);
 
   const { preferences } = user;
+  useEffect(() => {
+    if (openSettings) window.history.replaceState(window.history.state, '', window.location.pathname);
+  }, [openSettings]);
+
   useEffect(() => {
     setInfoAcknowledged(!!user.infoAcknowledged);
     setRequiredInfoOpen(!user.infoAcknowledged);
@@ -115,18 +122,18 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   
   // Theming variables
   const theme = {
-    bgApp: isDark ? 'bg-[#09090b]' : 'bg-[#ffffff]',
-    bgSidebar: isDark ? 'bg-[#111113]' : 'bg-[#f7f7f8]',
-    bgToolbar: isDark ? 'bg-[#111113]' : 'bg-[#fafafa]',
-    bgGridHeader: isDark ? 'bg-[#18181b]' : 'bg-[#fafafa]',
-    bgCell: isDark ? 'bg-[#09090b]' : 'bg-white',
-    bgCellAlt: isDark ? 'bg-[#111113]' : 'bg-[#f7f7f8]',
-    bgCellWeekend: isDark ? 'bg-[#0d0d0f]' : 'bg-[#fafafa]',
-    bgCellToday: isDark ? 'bg-[#102522]' : 'bg-[#f0fdfa]',
+    bgApp: isDark ? 'bg-[#131317]' : 'bg-[#f4f4f6]',
+    bgSidebar: isDark ? 'bg-[#1d1d22]' : 'bg-[#ffffff]',
+    bgToolbar: isDark ? 'bg-[#1d1d22]' : 'bg-[#ffffff]',
+    bgGridHeader: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
+    bgCell: isDark ? 'bg-[#1d1d22]' : 'bg-white',
+    bgCellAlt: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
+    bgCellWeekend: isDark ? 'bg-[#18181d]' : 'bg-[#fafafa]',
+    bgCellToday: isDark ? 'bg-[#2a1a22]' : 'bg-[#fff0f4]',
     textMain: isDark ? 'text-[#fafafa]' : 'text-[#18181b]',
-    textMuted: isDark ? 'text-[#a1a1aa]' : 'text-[#52525b]',
+    textMuted: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
     textFaint: isDark ? 'text-[#71717a]' : 'text-[#71717a]',
-    border: isDark ? 'border-[#27272a]' : 'border-[#e4e4e7]',
+    border: isDark ? 'border-[#2c2c35]' : 'border-[#dcdce3]',
     accent: preferences.accentColor
   };
 
@@ -275,8 +282,8 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     setIsModalOpen(true);
   };
 
-  const openEditEventModal = (event: AppEvent, e: MouseEvent) => {
-    e.stopPropagation();
+  const openEditEventModal = (event: AppEvent, e?: MouseEvent) => {
+    e?.stopPropagation();
     setEditingEvent(event);
     setSelectedDate(new Date(event.date));
     setEditConflict(false);
@@ -396,8 +403,13 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     const finalDistance = gesture.edge === 'left' ? Math.max(0, dx) : Math.max(0, -dx);
     if (finalDistance < EDGE_SWIPE_THRESHOLD || finalDistance <= Math.abs(dy) * 1.15) return;
 
-    if (gesture.edge === 'left') navigatePrev();
-    else navigateNext();
+    if (window.innerWidth < 768) {
+      setCurrentDate(date => gesture.edge === 'left' ? subWeeks(date, 1) : addWeeks(date, 1));
+    } else if (gesture.edge === 'left') {
+      navigatePrev();
+    } else {
+      navigateNext();
+    }
   };
 
   const handleTouchCancel = () => {
@@ -420,6 +432,12 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   };
 
   const calendarDays = getCalendarDays();
+  const mobileWeekDays = eachDayOfInterval({
+    start: startOfWeek(currentDate, { weekStartsOn: 1 }),
+    end: endOfWeek(currentDate, { weekStartsOn: 1 })
+  });
+  const miniMonthStart = startOfWeek(startOfMonth(currentDate), { weekStartsOn: 1 });
+  const miniMonthDays = eachDayOfInterval({ start: miniMonthStart, end: addDays(miniMonthStart, 41) });
 
   const getCourseName = (courseId: string) => {
     if (courseId.startsWith('PRIVATE:')) return courseId.slice('PRIVATE:'.length) || 'Privat';
@@ -518,7 +536,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   const allDayHeight = Math.max(48, ...allDayBars.map(bar => (bar.lane + 1) * 44 + 8));
   
   return (
-    <div className={`fixed inset-0 flex h-[100dvh] max-h-[100dvh] overflow-hidden ${theme.bgApp} ${theme.textMain}`}>
+    <div className={`cal-app fixed inset-0 flex h-[100dvh] max-h-[100dvh] overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Mobile Menu Overlay */}
       {isMobileMenuOpen && (
         <div 
@@ -528,10 +546,10 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
       )}
 
       {/* Left Sidebar */}
-      <aside className={`fixed inset-y-0 left-0 z-50 transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 transition-transform duration-200 w-64 md:w-60 border-r ${theme.border} flex min-h-0 flex-col shrink-0 ${theme.bgSidebar}`}>
-        <div className={`px-4 py-3 border-b ${theme.border} ${theme.bgApp} flex justify-between items-center`}>
+      <aside className={`cal-sidebar fixed inset-y-0 left-0 z-50 transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 transition-transform duration-200 w-64 md:w-60 border-r ${theme.border} flex min-h-0 flex-col shrink-0 ${theme.bgSidebar}`}>
+        <div className={`sidebar-brand px-4 py-3 border-b ${theme.border} ${theme.bgApp} flex justify-between items-center`}>
           <div>
-            <h1 className="font-semibold text-base tracking-tight mb-0.5">Jahrgangskalender</h1>
+            <CalleLogo className="sidebar-logo" />
             <div className="text-sm font-medium flex items-center gap-1.5 flex-wrap">
               <span>{user.username}</span>
               {isReadOnly && (
@@ -549,6 +567,21 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        <nav className="side-nav" aria-label="Hauptnavigation">
+          <button type="button" className="side-nav-item is-active" aria-current="page">
+            <CalendarDays aria-hidden="true" />
+            Kalender
+          </button>
+          <a className="side-nav-item" href={VERTRETUNGSPLAN_URL} onClick={() => setIsMobileMenuOpen(false)}>
+            <LayoutGrid aria-hidden="true" />
+            Vertretungsplan
+          </a>
+          <a className="side-nav-item" href={`${VERTRETUNGSPLAN_URL}abos`} onClick={() => setIsMobileMenuOpen(false)}>
+            <Bell aria-hidden="true" />
+            Benachrichtigungen
+          </a>
+        </nav>
         
         <div className="p-3 flex-1 min-h-0 overflow-y-auto flex flex-col">
           <div className={`font-bold text-xs uppercase ${theme.textMuted} mb-2 flex justify-between`}>
@@ -592,13 +625,6 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
             <LegalLinks themeMode={isDark ? 'dark' : 'light'} className="!flex-col !items-stretch !gap-1" />
           </section>
           <div className="pt-4 flex flex-col items-stretch gap-2">
-            <a
-              href={VERTRETUNGSPLAN_URL}
-              className="text-sm font-semibold hover:opacity-80 transition-opacity"
-              style={{ color: theme.accent }}
-            >
-              Zum Vertretungsplan
-            </a>
             {isAdmin && (
               <button 
                 onClick={() => {
@@ -642,7 +668,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
       {/* Main Content */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {/* Header toolbar */}
-        <header className={`flex items-center px-3 py-2 border-b ${theme.border} ${theme.bgToolbar} gap-2 md:gap-3 flex-wrap`}>
+        <header className={`cal-toolbar flex items-center px-3 py-2 border-b ${theme.border} ${theme.bgToolbar} gap-2 md:gap-3 flex-wrap`}>
           <button 
             className="md:hidden p-1 mr-1 rounded-lg hover:opacity-75"
             onClick={() => setIsMobileMenuOpen(true)}
@@ -651,10 +677,10 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
             <Menu className="w-5 h-5" />
           </button>
           
-          <div className={`flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-sm`}>
-            <button onClick={navigatePrev} className={`px-2 md:px-3 py-1 hover:opacity-80 border-r ${theme.border}`}>&lt;</button>
+          <div className={`calendar-nav flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-sm`}>
+            <button onClick={navigatePrev} aria-label="Zurück" className={`px-2 md:px-3 py-1 hover:opacity-80 border-r ${theme.border}`}><ChevronLeft /></button>
             <button onClick={navigateToday} className={`px-3 md:px-4 py-1 hover:opacity-80 border-r ${theme.border}`}>Heute</button>
-            <button onClick={navigateNext} className={`px-2 md:px-3 py-1 hover:opacity-80`}>&gt;</button>
+            <button onClick={navigateNext} aria-label="Weiter" className={`px-2 md:px-3 py-1 hover:opacity-80`}><ChevronRight /></button>
           </div>
           
           <div className={`hidden md:flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-sm`}>
@@ -688,7 +714,126 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
         </header>
 
         {/* Calendar Grid */}
-        <div className={`relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>
+        <div className={`calendar-content relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>
+          <section className="mobile-calendar md:hidden" aria-label="Wochenübersicht">
+            <div className="mobile-calendar-title">
+              <div>
+                <span>Kalender</span>
+                <h1>{format(currentDate, 'MMMM yyyy', { locale: de })}</h1>
+              </div>
+              <div className="mobile-top-actions">
+                <button type="button" className="mobile-menu-button" onClick={() => setIsMobileMenuOpen(true)} aria-label="Menü öffnen">
+                  <Menu aria-hidden="true" />
+                </button>
+                {!isReadOnly && (
+                  <button type="button" className="mobile-new-event" onClick={() => openNewEventModal(currentDate)}>
+                    <Plus aria-hidden="true" />
+                    Neu
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="mobile-week-nav">
+              <div className="mobile-week-pills">
+                <button type="button" onClick={() => setCurrentDate(subWeeks(currentDate, 1))} aria-label="Vorherige Woche"><ChevronLeft /></button>
+                <button type="button" className="mobile-week-current" onClick={navigateToday}>
+                  KW {getISOWeek(currentDate)} <span>·</span> {isSameWeek(currentDate, new Date(), { weekStartsOn: 1 }) ? 'Heute' : format(mobileWeekDays[0], 'd. MMM', { locale: de })}
+                </button>
+                <button type="button" onClick={() => setCurrentDate(addWeeks(currentDate, 1))} aria-label="Nächste Woche"><ChevronRight /></button>
+              </div>
+              <button
+                type="button"
+                className={`mobile-month-toggle ${isMobileMonthOpen ? 'is-open' : ''}`}
+                onClick={() => setIsMobileMonthOpen(open => !open)}
+                aria-expanded={isMobileMonthOpen}
+              >
+                {isMobileMonthOpen ? 'Woche' : 'Monat'}
+              </button>
+            </div>
+
+            {isMobileMonthOpen && (
+              <div className="mini-month">
+                <div className="mini-month-grid">
+                  {['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(day => <span className="mini-weekday" key={day}>{day}</span>)}
+                  {miniMonthDays.map(day => {
+                    const dayKey = format(day, 'yyyy-MM-dd');
+                    const dayEvents = events.filter(event => event.date <= dayKey && (event.endDate || event.date) >= dayKey);
+                    return (
+                      <button
+                        key={dayKey}
+                        type="button"
+                        className={[
+                          'mini-day',
+                          !isSameMonth(day, currentDate) ? 'is-outside' : '',
+                          isSameWeek(day, currentDate, { weekStartsOn: 1 }) ? 'is-selected-week' : '',
+                          isSameDay(day, new Date()) ? 'is-today' : ''
+                        ].filter(Boolean).join(' ')}
+                        onClick={() => setCurrentDate(day)}
+                        aria-label={format(day, 'EEEE, d. MMMM', { locale: de })}
+                      >
+                        <span>{format(day, 'd')}</span>
+                        <span className="mini-event-dots">
+                          {dayEvents.slice(0, 3).map(event => (
+                            <i key={event.id} style={{ backgroundColor: getEventTypeStyle(event.type).backgroundColor }} />
+                          ))}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="mobile-week-feed">
+              {mobileWeekDays.map(day => {
+                const dayKey = format(day, 'yyyy-MM-dd');
+                const dayEvents = events
+                  .filter(event => event.date <= dayKey && (event.endDate || event.date) >= dayKey)
+                  .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+                const isToday = isSameDay(day, new Date());
+                return (
+                  <article key={dayKey} className={`mobile-day-card ${isToday ? 'is-today' : ''} ${dayEvents.length ? '' : 'is-empty'}`}>
+                    <button type="button" className="mobile-day-heading" disabled={isReadOnly} onClick={() => openNewEventModal(day)}>
+                      <div className="mobile-day-label">
+                        <strong>{format(day, 'EEEE', { locale: de })}</strong>
+                        <span>{format(day, 'd. MMM', { locale: de })}</span>
+                      </div>
+                      {isToday ? <span className="today-badge">Heute</span> : null}
+                      {!dayEvents.length && <span className="empty-day-label">Keine Einträge</span>}
+                    </button>
+                    {dayEvents.length > 0 && (
+                      <div className="mobile-event-list">
+                        {dayEvents.map(event => {
+                          const typeStyle = getEventCardStyle(event);
+                          return (
+                            <button
+                              key={event.id}
+                              type="button"
+                              className={`mobile-event ${event.completed ? 'is-completed' : ''}`}
+                              style={{ backgroundColor: typeStyle.backgroundColor, color: typeStyle.color }}
+                              onClick={e => openEditEventModal(event, e)}
+                            >
+                              <span className="mobile-event-details">
+                                <strong>{event.title}</strong>
+                                <small>
+                                  {event.startTime ? `${event.startTime}${event.endTime ? `–${event.endTime}` : ''} · ` : ''}
+                                  {getEventCourseName(event)}
+                                </small>
+                              </span>
+                              <span className="mobile-event-type">{categories.find(category => category.id === event.type)?.name || event.type}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          <div className="desktop-calendar">
           {edgeSwipePreview && (
             <div
               className={`pointer-events-none fixed top-1/2 z-[70] grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-blue-600 text-white shadow-xl ring-1 ring-white/30 transition-[opacity,transform] duration-75 ${
@@ -964,8 +1109,28 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
               </div>
             </div>
           )}
+          </div>
         </div>
       </div>
+
+      <nav className="mobile-dock md:hidden" aria-label="Schnellnavigation">
+        <button type="button" onClick={navigateToday} aria-current="page">
+          <CalendarDays aria-hidden="true" />
+          <span>Kalender</span>
+        </button>
+        <a href={VERTRETUNGSPLAN_URL}>
+          <LayoutGrid aria-hidden="true" />
+          <span>Plan</span>
+        </a>
+        <a href={`${VERTRETUNGSPLAN_URL}abos`}>
+          <Bell aria-hidden="true" />
+          <span>Mitteilungen</span>
+        </a>
+        <button type="button" onClick={() => setIsSettingsOpen(true)}>
+          <Settings aria-hidden="true" />
+          <span>Einstellungen</span>
+        </button>
+      </nav>
 
       <InfoModal isOpen={requiredInfoOpen} required onClose={() => { if (infoAcknowledged) setRequiredInfoOpen(false); }} themeMode={preferences.themeMode || 'system'} onAcknowledge={async () => {
         await saveUserSettings(user.username, { infoAcknowledged: true });

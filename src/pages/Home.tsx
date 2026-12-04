@@ -5,7 +5,7 @@ import { saveStoredSession } from '../lib/auth';
 import { Lock, User, ArrowRight, ChevronLeft, AlertCircle } from 'lucide-react';
 import AuthFooter from '../components/AuthFooter';
 import LoginLockNotice from '../components/LoginLockNotice';
-import { VERTRETUNGSPLAN_URL } from '../lib/externalLinks';
+import CalleLogo from '../components/CalleLogo';
 
 export default function Home() {
   const [name, setName] = useState('');
@@ -17,6 +17,7 @@ export default function Home() {
   const [clockNow, setClockNow] = useState(Date.now());
   const lockSeconds = lockUntil === null ? 0 : Math.max(0, Math.ceil((lockUntil - clockNow) / 1000));
   const navigate = useNavigate();
+  const settingsQuery = new URLSearchParams(window.location.search).get('settings') === '1' ? '?settings=1' : '';
 
   const startLockCountdown = (seconds: number) => {
     setClockNow(Date.now());
@@ -63,7 +64,7 @@ export default function Home() {
       try {
         const session = await fetchCurrentSession();
         if (!disposed && session?.user?.username) {
-          navigate(`/${session.user.username}`, { replace: true });
+          navigate(`/${session.user.username}${settingsQuery}`, { replace: true });
         }
       } catch {
         // Ohne gültige Session bleibt die Anmeldeseite unverändert.
@@ -85,7 +86,7 @@ export default function Home() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [navigate]);
+  }, [navigate, settingsQuery]);
 
   const handleNext = async (e: FormEvent) => {
     e.preventDefault();
@@ -109,7 +110,7 @@ export default function Home() {
         } else {
           const res = await loginUser(name.trim());
           saveStoredSession(res.user.username, res.sessionToken);
-          navigate(`/${res.user.username}`);
+          navigate(`/${res.user.username}${settingsQuery}`);
         }
       } else {
         setError('Benutzer nicht gefunden. Kontaktiere einen Admin.');
@@ -133,7 +134,7 @@ export default function Home() {
     try {
       const res = await registerUser(name.trim(), pin);
       saveStoredSession(res.user.username, res.sessionToken);
-      navigate(`/${res.user.username}`);
+      navigate(`/${res.user.username}${settingsQuery}`);
     } catch (err: any) {
       setError(err.message || 'Registrierung fehlgeschlagen');
     } finally {
@@ -148,7 +149,7 @@ export default function Home() {
     try {
       const res = await loginUser(name.trim(), pin);
       saveStoredSession(res.user.username, res.sessionToken);
-      navigate(`/${res.user.username}`);
+      navigate(`/${res.user.username}${settingsQuery}`);
     } catch (err: any) {
       if (err.retryAfter) {
         startLockCountdown(err.retryAfter);
@@ -162,66 +163,54 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen bg-white text-[#0f172a] dark:bg-[#121212] dark:text-[#eeeeee] font-sans flex flex-col items-center w-full">
-      {/* CENTERED LOGIN BLOCK */}
-      <div className="flex-1 max-w-[480px] w-full px-6 py-8 pb-28 flex flex-col justify-center items-center">
-        {/* HEADER */}
-        <header className="mb-6 text-center">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcSet="/icons/logo_dark.webp" />
-            <img src="/icons/logo_white.webp" alt="cal11" className="mx-auto mb-5 h-32 w-auto object-contain" />
-          </picture>
-          <h1 className="text-3xl sm:text-[32px] font-extrabold tracking-tight mb-2">
-            Jahrgangskalender
-          </h1>
+    <div className="auth-page">
+      <main className="auth-card">
+        <header className="auth-heading">
+          <CalleLogo className="auth-logo" />
+          <h1>Jahrgangskalender</h1>
+          <p>Dein Schulalltag auf einen Blick.</p>
         </header>
 
-        {/* ONE-LINE FORMULAR */}
-        <div className="w-full">
+        <div className="auth-content">
           {error && lockSeconds <= 0 && (
-            <div className="mb-4 p-3.5 bg-[#fff1f2] dark:bg-[#3f1d24] border border-[#fecdd3] dark:border-[#7f1d3a] text-[#be123c] dark:text-[#fecdd3] text-xs sm:text-sm rounded-xl flex items-center gap-2.5">
+            <div className="auth-error" role="alert">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>
           )}
 
           {step === 1 ? (
-            <form onSubmit={handleNext} className="w-full space-y-3">
-              <div className="w-full bg-white dark:bg-[#1e1e1e] border-[1.5px] border-[#cbd5e1] dark:border-[#444] focus-within:border-[#e91e63] rounded-xl p-1.5 pl-3.5 flex items-center shadow-none transition-colors h-[52px]">
-                <div className="text-[#94a3b8] mr-2.5 shrink-0 flex items-center">
-                  <User className="w-[18px] h-[18px]" />
-                </div>
+            <form onSubmit={handleNext} className="auth-form">
+              <div className="auth-field">
+                <User aria-hidden="true" />
                 <input
                   type="text"
                   id="name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="z.B. SophiaM"
+                  placeholder="Benutzername"
                   aria-label="Dein Benutzername"
                   spellCheck={false}
                   autoComplete="username"
                   required
                   autoFocus
                   disabled={lockSeconds > 0}
-                  className="flex-1 border-none bg-transparent text-sm sm:text-[15px] font-medium outline-none min-w-0 placeholder:text-[#94a3b8]"
                 />
                 <button
                   type="submit"
                   disabled={loading || lockSeconds > 0 || !name.trim()}
-                  className="bg-[#e91e63] hover:bg-[#d81b60] text-white border-none rounded-lg py-2.5 px-4 text-sm font-bold cursor-pointer flex items-center gap-1.5 shrink-0 shadow-none transition-colors disabled:opacity-60"
+                  className="auth-submit"
                 >
-                  <span>{loading ? '...' : 'Weiter'}</span>
+                  <span>{loading ? 'Wird geprüft …' : 'Weiter'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
               <LoginLockNotice seconds={lockSeconds} />
             </form>
           ) : step === 2 ? (
-            <form onSubmit={handleLoginWithPin} className="w-full space-y-3">
-              <div className="w-full bg-white dark:bg-[#1e1e1e] border-[1.5px] border-[#cbd5e1] dark:border-[#444] focus-within:border-[#e91e63] rounded-xl p-1.5 pl-3.5 flex items-center shadow-none transition-colors h-[52px]">
-                <div className="text-[#94a3b8] mr-2.5 shrink-0 flex items-center">
-                  <Lock className="w-[18px] h-[18px]" />
-                </div>
+            <form onSubmit={handleLoginWithPin} className="auth-form">
+              <div className="auth-field">
+                <Lock aria-hidden="true" />
                 <input
                   type="password"
                   id="pin"
@@ -233,39 +222,28 @@ export default function Home() {
                   required
                   autoFocus
                   disabled={lockSeconds > 0}
-                  className="flex-1 border-none bg-transparent text-sm sm:text-[15px] font-medium outline-none min-w-0 placeholder:text-[#94a3b8] tracking-widest"
                 />
                 <button
                   type="submit"
                   disabled={loading || lockSeconds > 0 || pin.length < 4}
-                  className="bg-[#e91e63] hover:bg-[#d81b60] text-white border-none rounded-lg py-2.5 px-4 text-sm font-bold cursor-pointer flex items-center gap-1.5 shrink-0 shadow-none transition-colors disabled:opacity-60"
+                  className="auth-submit"
                 >
-                  <span>{loading ? '...' : 'Entsperren'}</span>
+                  <span>{loading ? 'Wird geprüft …' : 'Anmelden'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
               <LoginLockNotice seconds={lockSeconds} />
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStep(1);
-                    setPin('');
-                    setError('');
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748b] dark:text-[#aaa] hover:text-[#e91e63] transition-colors py-1 cursor-pointer"
-                >
+              <div className="auth-secondary">
+                <button type="button" onClick={() => { setStep(1); setPin(''); setError(''); }}>
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span>Anderer Benutzer</span>
                 </button>
               </div>
             </form>
           ) : (
-            <form onSubmit={handleRegister} className="w-full space-y-3">
-              <div className="w-full bg-white dark:bg-[#1e1e1e] border-[1.5px] border-[#cbd5e1] dark:border-[#444] focus-within:border-[#e91e63] rounded-xl p-1.5 pl-3.5 flex items-center shadow-none transition-colors h-[52px]">
-                <div className="text-[#94a3b8] mr-2.5 shrink-0 flex items-center">
-                  <Lock className="w-[18px] h-[18px]" />
-                </div>
+            <form onSubmit={handleRegister} className="auth-form">
+              <div className="auth-field">
+                <Lock aria-hidden="true" />
                 <input
                   type="password"
                   id="pin"
@@ -275,27 +253,18 @@ export default function Home() {
                   placeholder="4-stelliger PIN (optional)"
                   aria-label="4-stelliger PIN (optional)"
                   autoFocus
-                  className="flex-1 border-none bg-transparent text-sm sm:text-[15px] font-medium text-[#0f172a] outline-none min-w-0 placeholder:text-[#94a3b8] tracking-widest"
                 />
-                  <button
+                <button
                   type="submit"
                   disabled={loading || (pin.length > 0 && pin.length < 4)}
-                    className="bg-[#e91e63] hover:bg-[#d81b60] text-white border-none rounded-lg py-2.5 px-4 text-sm font-bold cursor-pointer flex items-center gap-1.5 shrink-0 shadow-none transition-colors disabled:opacity-60"
+                  className="auth-submit"
                 >
-                  <span>{loading ? '...' : 'Erstellen'}</span>
+                  <span>{loading ? 'Wird erstellt …' : 'Erstellen'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStep(1);
-                    setPin('');
-                    setError('');
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-500 hover:text-teal-700 transition-colors py-1 cursor-pointer"
-                >
+              <div className="auth-secondary">
+                <button type="button" onClick={() => { setStep(1); setPin(''); setError(''); }}>
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span>Zurück</span>
                 </button>
@@ -303,18 +272,9 @@ export default function Home() {
             </form>
           )}
 
-          <div className="mt-4 text-center">
-            <a
-              href={VERTRETUNGSPLAN_URL}
-              className="inline-flex items-center rounded-lg border border-[#cbd5e1] dark:border-[#444] px-3 py-2 text-xs font-semibold hover:border-[#e91e63] hover:text-[#e91e63] transition-colors"
-            >
-              Zum Vertretungsplan
-            </a>
-          </div>
         </div>
-      </div>
 
-      {/* SCHLICHTE FUßZEILE ÜBER DIE GESAMTE BREITE */}
+      </main>
       <AuthFooter />
     </div>
   );

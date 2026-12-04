@@ -16,7 +16,7 @@ import { getWeekVersion } from './pages/plan-page.ts';
 import { refresh_school_weeks, school_week, adjacent_school_week, is_instructional_week } from './schoolCalendar.ts';
 import { SubscriptionNotifier, availableClassNamesFromPlans, availableTeacherNamesFromPlans, subjectKey, subjectOptionsFromPlans } from './subscriptions.ts';
 import { NtfyService } from './service.ts';
-import { maybeDelegateToVpContainer } from './cliRuntime.ts';
+import { maybeDelegateToAppContainer } from './cliRuntime.ts';
 import { runAdmin } from './admin.ts';
 import { runSyncUsers } from './syncUsers.ts';
 import type { NotificationStore, Plan, User as NotificationUser } from './types.ts';
@@ -118,7 +118,7 @@ function validRoomList(value: unknown): number[] {
   return value;
 }
 
-function createPageRenderers(): VPPageRenderers {
+function createPageRenderers(basePath = ''): VPPageRenderers {
   return {
     renderLogin: options => renderLogin(options.error, {
       username: options.username,
@@ -214,7 +214,7 @@ function createPageRenderers(): VPPageRenderers {
       infoAckRequired: options.info_ack_required,
       infoCsrfToken: options.info_csrf_token,
     }),
-    renderHtmlResponse: (html, options) => renderVpHtmlResponse(options.path, html, { nonce: options.nonce }).body,
+    renderHtmlResponse: (html, options) => renderVpHtmlResponse(options.path, html, { nonce: options.nonce, basePath }).body,
   };
 }
 
@@ -404,7 +404,12 @@ function endpoint(value: string): string {
   }
 }
 
-async function runServer(env: NodeJS.ProcessEnv): Promise<void> {
+export async function createVpDependencies(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { basePath?: string } = {},
+): Promise<VPDependencies> {
+  configureTimeZone(env);
+  set_all_rooms(ALL_ROOMS);
   const store = await buildStore(env);
   const planData = new PlanDataService({
     cacheDir: env.VPMOBIL_CACHE_DIR ?? '.vp_cache',
@@ -434,22 +439,27 @@ async function runServer(env: NodeJS.ProcessEnv): Promise<void> {
   };
   const dependencies: VPDependencies = {
     store: createStoreAdapter(store),
-    pages: createPageRenderers(),
+    pages: createPageRenderers(options.basePath),
     data: createDataAdapter(planData, env),
     notifier,
     lifecycle,
     rootDir: process.cwd(),
     env,
+    basePath: options.basePath,
     logError: error => console.error('[vp] Anfrage fehlgeschlagen:', error),
   };
-  await startVpServer(dependencies);
+  return dependencies;
+}
+
+async function runServer(env: NodeJS.ProcessEnv): Promise<void> {
+  await startVpServer(await createVpDependencies(env));
 }
 
 async function runCli(args: readonly string[], env: NodeJS.ProcessEnv): Promise<void> {
   const [command, ...rest] = args;
   if (!command || command === 'serve') return runServer(env);
   if (command === 'admin') {
-    maybeDelegateToVpContainer([...args]);
+    maybeDelegateToAppContainer([...args]);
     const store = await buildStore(env);
     const service = new NtfyService({ root: process.cwd(), env });
     try {
@@ -466,7 +476,7 @@ async function runCli(args: readonly string[], env: NodeJS.ProcessEnv): Promise<
     return;
   }
   if (command === 'sync-users') {
-    maybeDelegateToVpContainer([...args]);
+    maybeDelegateToAppContainer([...args]);
     const store = await buildStore(env);
     const service = new NtfyService({ root: process.cwd(), env });
     try {

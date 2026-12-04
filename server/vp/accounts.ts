@@ -1184,8 +1184,23 @@ export class AccountStore {
           FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN calendar_users c ON c.username=u.username COLLATE NOCASE
           WHERE s.token_hash=? AND s.expires_at>? AND u.active=1`, [hash, now])).rows[0];
       } else {
-        const shared = (await db.query('SELECT s.username,s.csrf_token,u.status,u.pin,u.preferences,u.info_acknowledged FROM app_sessions s JOIN users u ON LOWER(u.username)=LOWER(s.username) WHERE s.token_hash=? AND s.expires_at>?', [hash, now])).rows[0];
+        const shared = (await db.query('SELECT s.username,s.csrf_token,u.status,u.pin,u.preferences,u.info_acknowledged,u.class_name FROM app_sessions s JOIN users u ON LOWER(u.username)=LOWER(s.username) WHERE s.token_hash=? AND s.expires_at>?', [hash, now])).rows[0];
         if (shared && shared.status !== 'BLOCKED') {
+          const calendarUsername = asString(shared.username);
+          const existingProfile = await db.query('SELECT id FROM vp_users WHERE LOWER(username)=LOWER(?)', [calendarUsername]);
+          if (!existingProfile.rows.length) {
+            const ntfyPassword = randomBytes(24).toString('base64url');
+            const className = asString(shared.class_name || process.env.VP_DEFAULT_CLASS || '11').trim() || '11';
+            await db.query(`INSERT INTO vp_users(username,pin_hash,class_name,active,ntfy_topic,ntfy_username,ntfy_password_encrypted,created_at)
+              VALUES(?,'',?,1,?,?,?,?) ON DUPLICATE KEY UPDATE username=VALUES(username)`, [
+              calendarUsername,
+              className,
+              `vp-${calendarUsername.toLowerCase()}`,
+              `vp_${calendarUsername.toLowerCase()}`,
+              encryptFernet(ntfyPassword, this.encryptionKey),
+              dbTime(),
+            ]);
+          }
           result = (await db.query('SELECT p.*,s.csrf_token,0 AS vp_only,0 AS must_change_pin,u.info_acknowledged FROM vp_users p JOIN app_sessions s ON LOWER(s.username)=LOWER(p.username) LEFT JOIN users u ON LOWER(u.username)=LOWER(p.username) WHERE s.token_hash=? AND p.active=1', [hash])).rows[0];
           if (result) result.must_change_pin = !shared.pin || parseJsonObject(shared.preferences).forcePinChange === true;
         }

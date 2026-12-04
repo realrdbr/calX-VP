@@ -6,12 +6,14 @@ import { getStoredSession, saveStoredSession, clearStoredSession } from '../lib/
 import CalendarView from '../components/CalendarView';
 import AuthFooter from '../components/AuthFooter';
 import LoginLockNotice from '../components/LoginLockNotice';
+import CalleLogo from '../components/CalleLogo';
 import { User } from '../types';
 import { Lock, ArrowLeft, ArrowRight, AlertCircle } from 'lucide-react';
 
 export default function UserDashboard() {
   const { username } = useParams<{ username: string }>();
   const navigate = useNavigate();
+  const openSettings = new URLSearchParams(window.location.search).get('settings') === '1';
 
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
@@ -284,9 +286,10 @@ export default function UserDashboard() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#fff5f8] text-[#718096] font-sans">
-        <div className="w-7 h-7 border-2 border-teal-700 border-t-transparent rounded-full animate-spin mb-3"></div>
-        <span className="text-sm font-medium">Kalender wird geladen...</span>
+      <div className="auth-page auth-loading">
+        <CalleLogo className="loading-logo" />
+        <div className="loading-spinner" role="status" aria-label="Kalender wird geladen" />
+        <span>Kalender wird geladen …</span>
       </div>
     );
   }
@@ -294,26 +297,19 @@ export default function UserDashboard() {
   // Render blocked account screen
   if (isBlocked || user?.status === 'BLOCKED') {
     return (
-      <div className="min-h-screen bg-[#fff5f5] flex flex-col items-center justify-center p-4 sm:p-6 font-sans text-[#2d3748]">
-        <div className="max-w-md w-full bg-white rounded-lg p-6 border border-red-200 text-center space-y-4">
-          <div className="w-12 h-12 bg-red-100 text-red-700 rounded-md flex items-center justify-center mx-auto">
+      <div className="auth-page blocked-page">
+        <div className="blocked-card">
+          <div className="blocked-icon">
             <Lock className="w-8 h-8" />
           </div>
-          <h2 className="text-2xl font-extrabold text-gray-900 tracking-tight">Konto gesperrt</h2>
-          <p className="text-sm text-gray-600 leading-relaxed">
-            Dein Account <strong className="text-gray-900">{username}</strong> wurde gesperrt. Du hast keinen Zugriff mehr auf den Kalender.
+          <h2>Konto gesperrt</h2>
+          <p>
+            Dein Account <strong>{username}</strong> wurde gesperrt. Du hast keinen Zugriff mehr auf den Kalender.
           </p>
-          <div className="pt-2">
-            <button
-              onClick={() => {
-                if (username) clearStoredSession(username);
-                navigate('/');
-              }}
-              className="w-full bg-zinc-900 hover:bg-black text-white font-semibold py-2.5 px-4 rounded-md transition-colors text-sm"
-            >
-              Zurück zur Startseite
-            </button>
-          </div>
+          <button type="button" onClick={() => {
+            if (username) clearStoredSession(username);
+            navigate('/');
+          }}>Zurück zur Startseite</button>
         </div>
       </div>
     );
@@ -322,34 +318,25 @@ export default function UserDashboard() {
   // Render PIN authentication screen if PIN is needed
   if (needsPin) {
     return (
-      <div className="min-h-screen bg-white text-[#0f172a] dark:bg-[#121212] dark:text-[#eeeeee] font-sans flex flex-col items-center w-full">
-        {/* CENTERED LOGIN BLOCK */}
-        <div className="flex-1 max-w-[480px] w-full px-6 py-8 pb-28 flex flex-col justify-center items-center">
-          {/* HEADER */}
-          <header className="mb-6 text-center">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcSet="/icons/logo_dark.webp" />
-              <img src="/icons/logo_white.webp" alt="cal11" className="mx-auto mb-5 h-32 w-auto object-contain" />
-            </picture>
-            <h1 className="text-3xl sm:text-[32px] font-extrabold tracking-tight text-[#0f172a] mb-2">
-              Jahrgangskalender
-            </h1>
+      <div className="auth-page">
+        <main className="auth-card">
+          <header className="auth-heading">
+            <CalleLogo className="auth-logo" />
+            <h1>Jahrgangskalender</h1>
+            <p>Willkommen zurück, {username}.</p>
           </header>
 
-          {/* ONE-LINE FORMULAR */}
-          <div className="w-full">
+          <div className="auth-content">
             {pinError && pinLockSeconds <= 0 && (
-              <div className="mb-4 p-3.5 bg-[#fff1f2] border border-[#fecdd3] text-[#be123c] text-xs sm:text-sm rounded-xl flex items-center gap-2.5">
+              <div className="auth-error" role="alert">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{pinError}</span>
               </div>
             )}
 
-            <form onSubmit={handlePinSubmit} className="w-full space-y-3">
-              <div className="w-full bg-white dark:bg-[#1e1e1e] border-[1.5px] border-[#cbd5e1] dark:border-[#444] focus-within:border-[#e91e63] rounded-xl p-1.5 pl-3.5 flex items-center shadow-none transition-colors h-[52px]">
-                <div className="text-[#94a3b8] mr-2.5 shrink-0 flex items-center">
-                  <Lock className="w-[18px] h-[18px]" />
-                </div>
+            <form onSubmit={handlePinSubmit} className="auth-form">
+              <div className="auth-field">
+                <Lock aria-hidden="true" />
                 <input
                   type="password"
                   id="pin"
@@ -361,33 +348,26 @@ export default function UserDashboard() {
                   required
                   autoFocus
                   disabled={pinLockSeconds > 0}
-                  className="flex-1 border-none bg-transparent text-sm sm:text-[15px] font-medium text-[#0f172a] outline-none min-w-0 placeholder:text-[#94a3b8] tracking-widest"
                 />
                 <button
                   type="submit"
                   disabled={submittingPin || pinLockSeconds > 0 || pinInput.length < 4}
-                  className="bg-[#e91e63] hover:bg-[#d81b60] text-white border-none rounded-lg py-2.5 px-4 text-sm font-bold cursor-pointer flex items-center gap-1.5 shrink-0 shadow-none transition-colors disabled:opacity-60"
+                  className="auth-submit"
                 >
-                  <span>{submittingPin ? '...' : 'Entsperren'}</span>
+                  <span>{submittingPin ? 'Wird geprüft …' : 'Anmelden'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
               <LoginLockNotice seconds={pinLockSeconds} />
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => navigate('/')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748b] dark:text-[#aaa] hover:text-[#e91e63] transition-colors py-1 cursor-pointer"
-                >
+              <div className="auth-secondary">
+                <button type="button" onClick={() => navigate('/')}>
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Anderer Account / Startseite</span>
                 </button>
               </div>
             </form>
           </div>
-        </div>
-
-        {/* SCHLICHTE FUßZEILE ÜBER DIE GESAMTE BREITE */}
+        </main>
         <AuthFooter />
       </div>
     );
@@ -412,6 +392,7 @@ export default function UserDashboard() {
       onUpdatePreferences={handleUpdatePreferences}
       isInitialSetup={user.courses.length === 0 || !!user.preferences.forcePinChange}
       forcePinChange={!!user.preferences.forcePinChange}
+      openSettings={openSettings}
       onLogout={handleLogout}
     />
   );

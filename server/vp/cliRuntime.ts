@@ -11,14 +11,14 @@ export function usesInternalMariaDb(env: NodeJS.ProcessEnv = process.env): boole
     || (env.DB_HOST ?? "").trim().toLowerCase() === "mariadb";
 }
 
-export function maybeDelegateToVpContainer(
+export function maybeDelegateToAppContainer(
   argv = process.argv.slice(2),
   env: NodeJS.ProcessEnv = process.env,
   cwd = resolve("."),
 ): never | void {
   if (runningInContainer() || !usesInternalMariaDb(env)
     || ["1", "true", "yes"].includes((env.VP_CLI_NO_DELEGATE ?? "false").toLowerCase())) return;
-  const result = spawnSync("docker", ["compose", "exec", "vp", "node", "dist/vp-main.mjs", ...argv], {
+  const result = spawnSync("docker", ["compose", "exec", "app", "node", "dist/vp-main.mjs", ...argv], {
     cwd,
     stdio: "inherit",
     shell: false,

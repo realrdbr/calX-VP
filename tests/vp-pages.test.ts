@@ -181,6 +181,23 @@ test('account pages retain PIN and subscription forms while escaping dynamic val
   assert.doesNotMatch(calendarSubscriptions, /<Klausur>/);
 });
 
+test('mounted VP pages share app navigation and stay under the single /vp route', () => {
+  const response = renderVpHtmlResponse(
+    '/',
+    '<!doctype html><html><head></head><body><header class="topbar"><nav class="nav" data-session-user="alice"></nav></header><main><form action="/login"></form></main></body></html>',
+    { basePath: '/vp', nonce: 'vpnonce' },
+  );
+  assert.equal(response.status, 200);
+  assert.match(response.body, /class="calle-app-shell"/);
+  assert.match(response.body, /href="\/vp\/"/);
+  assert.match(response.body, /href="\/vp\/abos"/);
+  assert.match(response.body, /href="\.\.\/\?settings=1"/);
+  assert.match(response.body, /action="\/vp\/login"/);
+  assert.match(response.body, /fetch\('\/vp\/api\/session-status'/);
+  assert.match(response.headers['Content-Security-Policy'] as string, /frame-ancestors 'none'/);
+  assert.doesNotMatch(response.body, /<iframe|embed=1/);
+});
+
 test('request-agnostic cookie and response helpers enforce nonce CSP and not-found paths', () => {
   const token = createCsrfToken();
   assert.ok(token.length >= 40);

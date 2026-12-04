@@ -33,6 +33,7 @@ Dann in `.env` mindestens setzen:
 - `DB_PASSWORD`
 - `DB_ROOT_PASSWORD`
 - `APP_ENCRYPTION_KEY`
+- `ADMIN_PANEL_PASSWORD`
 - `SCHULNUMMER`
 - `BENUTZERNAME`
 - `PASSWORT`
@@ -43,22 +44,47 @@ Den Encryption-Key erzeugst du so:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
-## 4) Lokal testen (ohne Reverse Proxy)
+## 4) Lokal starten
 
 ```bash
 npm ci
 ./start-all.sh docker
 ```
 
-Danach erreichbar:
+Kalender und Vertretungsplan laufen gemeinsam unter einer Adresse und einem Anwendungs-Port (`3000`): Der Vertretungsplan ist direkt unter `/vp/` erreichbar. Der Docker-Start startet die gemeinsame Datenbank und die benötigten Dienste.
 
-- Kalender: `http://127.0.0.1:${CAL11_PORT}`
-- Vertretungsplan: `http://127.0.0.1:${VP_PORT}`
-- ntfy: `http://127.0.0.1:${NTFY_PORT}`
+`DB_HOST=mariadb` ist nur innerhalb des Docker-Netzes erreichbar. Für den Host-Start müssen MariaDB bereits laufen und `DB_HOST=127.0.0.1` sowie `DB_PORT=3306` in `.env` gesetzt sein. Wenn MariaDB aus Compose verwendet werden soll:
+
+```bash
+docker compose up -d mariadb
+./start-all.sh local
+```
+
+Compose überschreibt `DB_HOST` im Container automatisch mit `mariadb`. Stimmen `DB_USER`, `DB_PASSWORD` und `DB_NAME` nicht mit der MariaDB-Konfiguration überein, schlägt die Verbindung fehl.
+
+Für lokalen HTTP-Testbetrieb müssen außerdem `CALENDAR_PUBLIC_URL` und
+`VERTRETUNGSPLAN_PUBLIC_URL` auf `http://127.0.0.1:3000` beziehungsweise
+`http://127.0.0.1:3000/vp` zeigen und `COOKIE_SECURE=false` gesetzt sein.
+`COOKIE_DOMAIN` bleibt dabei leer. Für produktiven HTTPS-Betrieb
+`COOKIE_SECURE=true` verwenden.
+
+Bei einer neu angelegten Datenbank zeigt das App-Log einmalig die Zugangsdaten des ersten Admins:
+
+```bash
+docker compose logs app
+```
+
+Suche nach `[Database] Erster Admin angelegt`. Bei einer bereits initialisierten Datenbank wird kein neuer Admin angelegt; nutze dort den bestehenden Account. Für Diagnose:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 mariadb app
+```
 
 Hinweise:
 
 - Caddy startet dabei **nicht** automatisch.
+- Der Start innerhalb eines Containers überspringt die Host-Systemjournal-Konfiguration; sie wird nur auf einem passenden Linux-Host eingerichtet.
 - `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`).
 - In Notify können Nutzer mehrere Klassen, individuelle Stunden-Uhrzeiten sowie Kalender-Erinnerungen pro Kategorie konfigurieren.
 
@@ -73,7 +99,7 @@ npm run admin -- send-test lisa --type change
 npm run admin -- send-test lisa --type next --block 1
 ```
 
-Bei Docker/MariaDB-Setup werden Admin-Aufrufe auf dem Host automatisch in den `vp`-Container delegiert.
+Bei Docker/MariaDB-Setup werden Admin-Aufrufe auf dem Host automatisch in den `app`-Container delegiert.
 
 ## 6) Produktion mit Let’s Encrypt + Reverse Proxy (Caddy)
 
@@ -82,8 +108,10 @@ Bei Docker/MariaDB-Setup werden Admin-Aufrufe auf dem Host automatisch in den `v
 Lege A/AAAA-Records auf deinen Server:
 
 - `cal11.de`
-- `vp.cal11.de`
 - `notify.cal11.de`
+
+`vp.cal11.de` kann für alte Links bestehen bleiben und leitet auf
+`https://cal11.de/vp/` weiter.
 
 ### Firewall/Ports
 
@@ -96,9 +124,9 @@ Mindestens:
 
 ```dotenv
 CALENDAR_PUBLIC_URL=https://cal11.de
-VERTRETUNGSPLAN_PUBLIC_URL=https://vp.cal11.de
+VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de/vp
 NTFY_PUBLIC_URL=https://notify.cal11.de
-NTFY_INTERNAL_URL=http://ntfy
+NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
 TLS_EMAIL=deine-mail@beispiel.de
 COOKIE_SECURE=true
@@ -123,7 +151,7 @@ Prüfen:
 
 ```bash
 curl -I https://cal11.de
-curl -I https://vp.cal11.de
+curl -I https://cal11.de/vp/
 curl -I https://notify.cal11.de
 ```
 
@@ -158,7 +186,7 @@ Für `./start-all.sh docker-proxy` (Caddy) beziehungsweise `./start-all.sh docke
 
 ```dotenv
 NTFY_PUBLIC_URL=https://notify.cal11.de
-NTFY_INTERNAL_URL=http://ntfy
+NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_BEHIND_PROXY=true
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
 NTFY_BIND_HOST=127.0.0.1
@@ -174,9 +202,9 @@ COOKIE_SECURE=true
 
 Die öffentliche URL muss vom Handy erreichbar sein und mit DNS, TLS und dem
 Reverse Proxy übereinstimmen. `proxy/Caddyfile` enthält fest die Domains
-`cal11.de`, `vp.cal11.de` und `notify.cal11.de`; andere Domains dort ebenfalls
+`cal11.de`, `vp.cal11.de` (Weiterleitung auf `/vp/`) und `notify.cal11.de`; andere Domains dort ebenfalls
 anpassen. `TLS_EMAIL` für Caddy setzen. Ein Proxy auf dem Host leitet ntfy an
-`127.0.0.1:8090` weiter, der mitgelieferte Caddy an `ntfy:80`. Der VP-Container
+`127.0.0.1:8090` weiter, der mitgelieferte Caddy an `ntfy:80`. Die Anwendung
 sendet über `http://ntfy-delivery` im dedizierten internen Netzwerk, unabhängig
 vom öffentlichen Port. Compose setzt diesen Versandweg fest; `NTFY_INTERNAL_URL`
 in der `.env` gilt nur für lokale Ausführung/Sonderinstallationen. Ohne Proxy
@@ -201,7 +229,7 @@ Für dauerhaften Betrieb stattdessen `docker compose up -d --build` und danach
 auf dem Host und benötigt dafür eine passende lokale DB-/ntfy-Konfiguration.
 
 ```bash
-docker compose logs --since=30m --tail=300 vp ntfy ntfy-provisioner
+docker compose logs --since=30m --tail=300 app ntfy ntfy-provisioner
 ```
 
 Die JSON-Logs enthalten UTC-Zeitstempel, beim Worker zusätzlich Ortszeit und
@@ -240,17 +268,17 @@ Eine Erhöhung von `NTFY_VISITOR_SUBSCRIPTION_LIMIT` hilft bei Publish-429 nicht
 Die IP-Ausnahme bleibt auch nach Container-Neustarts gültig und benötigt keine
 DNS-Auflösung des VP-Dienstes beim ntfy-Start.
 
-Standardnetz: `172.30.251.0/29`, ntfy: `.2`, VP: `.3`. Falls dieses Subnetz bereits
+Standardnetz: `172.30.251.0/29`, ntfy: `.2`, Anwendung: `.3`. Falls dieses Subnetz bereits
 verwendet wird, `NTFY_DELIVERY_SUBNET`, `NTFY_DELIVERY_SERVER_IP` und
-`NTFY_DELIVERY_VP_IP` gemeinsam auf ein freies Subnetz mit zwei passenden Adressen
+`NTFY_DELIVERY_APP_IP` gemeinsam auf ein freies Subnetz mit zwei passenden Adressen
 setzen. Proxy und weitere Dienste dürfen diesem Netz nicht beitreten. Dafür
 sind sonst keine neuen `.env`-Werte nötig. `ntfy-compose.yml` allein beziehungsweise
-`start-all.sh local` richtet dieses VP-Netz nicht ein.
+`start-all.sh local` richtet dieses Anwendungsnetz nicht ein.
 
 Auf Production nach Übernahme der Dateien:
 
 ```bash
-docker compose up -d --build ntfy vp
+docker compose up -d --build app ntfy
 ```
 
 Auch `./start-all.sh docker` beziehungsweise `docker-proxy` übernimmt die Änderung.
@@ -271,10 +299,10 @@ sind davon unabhängig.
 
 Zusätzliche Prüfung der Start- und Versandkette:
 
-- Compose wartet vor dem Start von VP auf erfolgreiche Healthchecks von ntfy und
+- Compose wartet vor dem Start der Anwendung auf erfolgreiche Healthchecks von ntfy und
   Provisioner. Die Prüfungen laufen alle 30 Sekunden und lesen nur den lokalen
   Health-Endpunkt.
-- `sync-ntfy-users.sh` synchronisiert im VP-Container über den signierten
+- `sync-ntfy-users.sh` synchronisiert im App-Container über den signierten
   Provisioner. Es verwendet die DB-Startwiederholungen der Anwendung; DB- oder
   Provisionierungsfehler führen zu einem Fehlerstatus statt einem falschen Erfolg.
 - Fehlgeschlagene Planänderungsnachrichten werden im nächsten Durchlauf erneut
@@ -313,7 +341,6 @@ Für einen Proxy auf demselben Host in `.env` setzen:
 
 ```dotenv
 APP_BIND_HOST=127.0.0.1
-VP_BIND_HOST=127.0.0.1
 NTFY_BIND_HOST=127.0.0.1
 NTFY_BEHIND_PROXY=true
 COOKIE_SECURE=true
@@ -379,7 +406,7 @@ Für einen Server mit nginx und SSH beispielsweise:
 # Später, auch nach erneuter SSH-Anmeldung, im Projektverzeichnis:
 docker compose logs -f --tail=100
 # Nur einzelne Dienste:
-docker compose logs -f --tail=100 app vp
+docker compose logs -f --tail=100 app
 # Geordnet beenden:
 ./start-all --stop
 ```

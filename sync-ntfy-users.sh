@@ -6,4 +6,4 @@ cd "$ROOT_DIR"
 
 # A single exec propagates database/provisioning failures to start-all.
 # Credentials remain inside VP and go through the signed internal provisioner.
-docker compose exec -T vp node /app/dist/vp-main.mjs sync-users
+docker compose exec -T app node /app/dist/vp-main.mjs sync-users

@@ -4,6 +4,8 @@ import { permitsPinSetupRequest, requiresPersonalPin } from './server/pinPolicy'
 import legalDefaults from './public/legal-defaults.json';
 import privacySections from './public/privacy.json';
 import { setVisibleEventCompletion } from "./server/eventCompletion";
+import { prepareVpApp } from './server/vp/app';
+import { createVpDependencies } from './server/vp/main';
 import express from 'express';
 import { uploadDownloads } from './server/uploadDownloads';
 import path from 'path';
@@ -172,6 +174,8 @@ async function startServer() {
   await initDatabase();
   await dbCleanupExpiredEvents();
   await dbCleanupExpiredLoginAttempts();
+  const vpRuntime = await prepareVpApp(await createVpDependencies(process.env, { basePath: '/vp' }));
+  app.use('/vp', vpRuntime.app);
   setInterval(() => { void dbCleanupExpiredLoginAttempts().catch(error => console.error('[Cleanup] Anmeldeprotokolle:', error)); }, 3600000).unref();
   const scheduleCalendarCleanup = () => {
     const now = new Date();
@@ -213,8 +217,12 @@ async function startServer() {
     const origin = req.get('Origin');
     if (!origin) return next();
     try {
-      const allowed = new Set([process.env.CALENDAR_PUBLIC_URL, process.env.VERTRETUNGSPLAN_PUBLIC_URL]
+      const allowed = new Set([process.env.CALENDAR_PUBLIC_URL]
         .filter(Boolean).map(value => new URL(String(value)).origin));
+      const requestHost = req.get('host');
+      if (requestHost && new URL(origin).host.toLowerCase() === requestHost.toLowerCase()) {
+        allowed.add(origin);
+      }
       if (!allowed.has(origin)) return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' });
     } catch { return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' }); }
     next();
@@ -1055,9 +1063,7 @@ async function startServer() {
       const publicHostRaw = (process.env.HOST || '127.0.0.1').trim();
       const publicHost = (publicHostRaw === '0.0.0.0' || publicHostRaw === '::') ? '127.0.0.1' : publicHostRaw;
       const calendarPort = (process.env.CAL11_PORT || process.env.PORT || '3000').trim();
-      const vpPort = (process.env.VP_PORT || '8000').trim();
       const calendarFallback = `http://${publicHost}:${calendarPort}`;
-      const vpFallback = `http://${publicHost}:${vpPort}`;
       const resolveUrl = (preferred: string | undefined, fallback: string): string => {
         const normalized = (preferred || '').trim();
         if (!normalized) return fallback;
@@ -1065,7 +1071,7 @@ async function startServer() {
       };
       const runtimeConfig = {
         kalenderUrl: resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback),
-        vertretungsplanUrl: resolveUrl(process.env.VERTRETUNGSPLAN_PUBLIC_URL, vpFallback),
+        vertretungsplanUrl: `${resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback).replace(/\/+$/, '')}/vp/`,
       };
       const runtimeConfigJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
       const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CAL11_RUNTIME_CONFIG__=${runtimeConfigJson};</script>`;
@@ -1077,18 +1083,28 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on ${HOST}:${PORT}`);
   });
+  const closeVpRuntime = () => {
+    process.removeListener('SIGINT', closeVpRuntime);
+    process.removeListener('SIGTERM', closeVpRuntime);
+    server.close(error => {
+      if (error) console.error('[Server] HTTP-Server konnte nicht sauber beendet werden:', error);
+      void vpRuntime.close().catch(error => console.error('[VP] Beenden fehlgeschlagen:', error));
+    });
+  };
+  process.once('SIGINT', closeVpRuntime);
+  process.once('SIGTERM', closeVpRuntime);
 }
 
 startServer();
   const SESSION_COOKIE = 'cal11_session';
   const cookieSecure = (process.env.COOKIE_SECURE || 'true').toLowerCase() === 'true'
-    || [process.env.CALENDAR_PUBLIC_URL, process.env.VERTRETUNGSPLAN_PUBLIC_URL].some(url => url?.startsWith('https://'));
+    || process.env.CALENDAR_PUBLIC_URL?.startsWith('https://');
   function resolveCookieDomain(): string {
     const configured = (process.env.COOKIE_DOMAIN || '').trim().replace(/^\./, '').toLowerCase();
-    const hosts = ['CALENDAR_PUBLIC_URL', 'VERTRETUNGSPLAN_PUBLIC_URL'].map(name => {
+    const hosts = ['CALENDAR_PUBLIC_URL'].map(name => {
       try {
         return new URL(process.env[name] || '').hostname.toLowerCase();
       } catch {
@@ -1100,11 +1116,6 @@ startServer();
         throw new Error('COOKIE_DOMAIN passt nicht zu den öffentlichen Kalender-/VP-URLs.');
       }
       return configured;
-    }
-    const [calendarHost, vpHost] = hosts;
-    if (calendarHost && vpHost && calendarHost !== vpHost) {
-      if (vpHost.endsWith(`.${calendarHost}`)) return calendarHost;
-      if (calendarHost.endsWith(`.${vpHost}`)) return vpHost;
     }
     return '';
   }

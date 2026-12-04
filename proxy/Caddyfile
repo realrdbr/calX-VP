@@ -9,9 +9,7 @@ cal11.de {
 }
 
 vp.cal11.de {
-    reverse_proxy vp:8000 {
-        header_up X-Forwarded-For {remote_host}
-    }
+    redir https://cal11.de/vp/ permanent
 }
 
 notify.cal11.de {

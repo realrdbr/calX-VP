@@ -180,15 +180,15 @@ export default function SettingsModal({
     ? (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
     : themeMode === 'dark';
   const theme = {
-    bgModal: isDark ? 'bg-[#1e1e1e]' : 'bg-white',
-    bgSidebar: isDark ? 'bg-[#181818]' : 'bg-[#fafafa]',
-    bgHover: isDark ? 'hover:bg-[#282828]' : 'hover:bg-[#f3f4f6]',
-    bgInput: isDark ? 'bg-[#141414]' : 'bg-white',
-    border: isDark ? 'border-[#333]' : 'border-[#e5e7eb]',
-    borderInput: isDark ? 'border-[#444]' : 'border-[#d1d5db]',
-    textMain: isDark ? 'text-[#f3f4f6]' : 'text-[#1f2937]',
-    textMuted: isDark ? 'text-[#9ca3af]' : 'text-[#4b5563]',
-    textFaint: isDark ? 'text-[#6b7280]' : 'text-[#6b7280]',
+    bgModal: isDark ? 'bg-[#1d1d22]' : 'bg-white',
+    bgSidebar: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
+    bgHover: isDark ? 'hover:bg-[#2c2c35]' : 'hover:bg-[#f0f0f3]',
+    bgInput: isDark ? 'bg-[#131317]' : 'bg-white',
+    border: isDark ? 'border-[#2c2c35]' : 'border-[#dcdce3]',
+    borderInput: isDark ? 'border-[#4c4c5c]' : 'border-[#dcdce3]',
+    textMain: isDark ? 'text-[#fff]' : 'text-[#18181b]',
+    textMuted: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
+    textFaint: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
     overlay: isDark ? 'bg-black/70' : 'bg-black/50'
   };
 
@@ -241,9 +241,9 @@ export default function SettingsModal({
   );
 
   return (
-    <div className={`fixed inset-0 z-50 flex items-center justify-center ${theme.overlay} p-3 sm:p-4`}>
+    <div className={`cal-modal fixed inset-0 z-50 flex items-center justify-center ${theme.overlay} p-3 sm:p-4`}>
       <div
-        className={`${theme.bgModal} shadow-lg w-full max-w-[880px] max-h-[92vh] border ${theme.border} rounded-lg flex flex-col md:flex-row overflow-hidden`}
+        className={`cal-modal-panel ${theme.bgModal} shadow-lg w-full max-w-[880px] max-h-[92vh] border ${theme.border} rounded-lg flex flex-col md:flex-row overflow-hidden`}
       >
         {/* MOBILE TOP HEADER */}
         <div className={`flex items-center justify-between px-4 py-3.5 border-b ${theme.border} md:hidden ${theme.bgSidebar}`}>

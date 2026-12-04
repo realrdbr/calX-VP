@@ -23,15 +23,15 @@ export default function AdminModal({ isOpen, onClose, username, preferences }: P
 
   const isDark = preferences.darkMode;
   const theme = {
-    bgModal: isDark ? 'bg-[#1a1a1a]' : 'bg-white',
-    bgSidebar: isDark ? 'bg-[#121212]' : 'bg-[#fcfcfc]',
-    bgHover: isDark ? 'hover:bg-[#252525]' : 'hover:bg-[#f3f4f6]',
-    bgInput: isDark ? 'bg-[#222]' : 'bg-[#f9fafb]',
-    border: isDark ? 'border-[#333]' : 'border-[#e5e7eb]',
-    borderInput: isDark ? 'border-[#444]' : 'border-[#d1d5db]',
-    textMain: isDark ? 'text-[#f3f4f6]' : 'text-[#1f2937]',
-    textMuted: isDark ? 'text-[#9ca3af]' : 'text-[#4b5563]',
-    textFaint: isDark ? 'text-[#6b7280]' : 'text-[#6b7280]',
+    bgModal: isDark ? 'bg-[#1d1d22]' : 'bg-white',
+    bgSidebar: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
+    bgHover: isDark ? 'hover:bg-[#2c2c35]' : 'hover:bg-[#f0f0f3]',
+    bgInput: isDark ? 'bg-[#131317]' : 'bg-white',
+    border: isDark ? 'border-[#2c2c35]' : 'border-[#dcdce3]',
+    borderInput: isDark ? 'border-[#4c4c5c]' : 'border-[#dcdce3]',
+    textMain: isDark ? 'text-[#fff]' : 'text-[#18181b]',
+    textMuted: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
+    textFaint: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
     overlay: isDark ? 'bg-black/70' : 'bg-black/50',
     accent: preferences.accentColor
   };
@@ -507,8 +507,8 @@ export default function AdminModal({ isOpen, onClose, username, preferences }: P
 
   if (!isAuthenticated) {
     return (
-      <div className={`fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-4`}>
-        <div className={`w-full max-w-sm ${theme.bgModal} rounded-lg shadow-lg border ${theme.border} overflow-hidden p-5`}>
+      <div className={`cal-modal fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-4`}>
+        <div className={`cal-modal-panel w-full max-w-sm ${theme.bgModal} rounded-lg shadow-lg border ${theme.border} overflow-hidden p-5`}>
           <div className="flex justify-between items-center mb-6">
             <h2 className={`text-xl font-bold ${theme.textMain}`}>
               Admin-Bereich
@@ -539,8 +539,8 @@ export default function AdminModal({ isOpen, onClose, username, preferences }: P
   }
 
   return (
-    <div className={`fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-2 sm:p-6`}>
-      <div className={`w-full max-w-4xl max-h-[calc(100dvh-16px)] sm:max-h-[90vh] ${theme.bgModal} rounded-lg shadow-lg border ${theme.border} flex flex-col overflow-hidden`}>
+    <div className={`cal-modal fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-2 sm:p-6`}>
+      <div className={`cal-modal-panel w-full max-w-4xl max-h-[calc(100dvh-16px)] sm:max-h-[90vh] ${theme.bgModal} rounded-lg shadow-lg border ${theme.border} flex flex-col overflow-hidden`}>
         
         <div className={`flex items-center justify-between px-6 py-4 border-b ${theme.border} ${theme.bgSidebar}`}>
           <h2 className={`text-xl font-bold ${theme.textMain} flex items-center gap-2`}>

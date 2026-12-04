@@ -266,6 +266,7 @@ export interface VPDependencies {
   lifecycle?: VPLifecycle;
   rootDir?: string;
   env?: NodeJS.ProcessEnv;
+  basePath?: string;
   clientIp?: (request: Request) => string;
   trustedProxyAddresses?: ReadonlySet<string>;
   logError?: (error: unknown) => void;
@@ -274,6 +275,11 @@ export interface VPDependencies {
 export interface VpServerHandle {
   app: Express;
   server: Server;
+  close(): Promise<void>;
+}
+
+export interface VpAppRuntimeHandle {
+  app: Express;
   close(): Promise<void>;
 }
 
@@ -407,7 +413,7 @@ function errorResponse(response: Response, status: number, message: string): voi
 
 function resolveCookieDomain(env: NodeJS.ProcessEnv): string | undefined {
   const configured = (env.COOKIE_DOMAIN ?? '').trim().replace(/^\.+/, '').toLowerCase();
-  const hosts = ['CALENDAR_PUBLIC_URL', 'VERTRETUNGSPLAN_PUBLIC_URL'].map((name) => {
+  const hosts = ['CALENDAR_PUBLIC_URL'].map((name) => {
     try { return new URL(env[name] ?? '').hostname.toLowerCase(); } catch { return ''; }
   });
   if (configured) {
@@ -416,17 +422,12 @@ function resolveCookieDomain(env: NodeJS.ProcessEnv): string | undefined {
     }
     return configured;
   }
-  const [firstHost, secondHost] = hosts;
-  if (firstHost && secondHost && firstHost !== secondHost) {
-    if (secondHost.endsWith(`.${firstHost}`)) return firstHost;
-    if (firstHost.endsWith(`.${secondHost}`)) return secondHost;
-  }
   return undefined;
 }
 
 function cookieSecure(env: NodeJS.ProcessEnv): boolean {
   return ['1', 'true', 'yes'].includes((env.COOKIE_SECURE ?? 'true').toLowerCase())
-    || ['CALENDAR_PUBLIC_URL', 'VERTRETUNGSPLAN_PUBLIC_URL'].some((key) => (env[key] ?? '').startsWith('https://'));
+    || (env.CALENDAR_PUBLIC_URL ?? '').startsWith('https://');
 }
 
 function makeCookie(
@@ -655,6 +656,12 @@ function redirect(response: Response, location: string, cookies: readonly string
   response.end();
 }
 
+function prefixBasePath(location: string, basePath: string): string {
+  if (!basePath || !location.startsWith('/') || location.startsWith('//')) return location;
+  if (location === basePath || location.startsWith(`${basePath}/`)) return location;
+  return `${basePath}${location}`;
+}
+
 function jsonResponse(response: Response, payload: Record<string, string>): void {
   response.status(200).set({
     'Content-Type': 'application/json; charset=utf-8',
@@ -689,6 +696,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
   const { store, pages, data, notifier } = dependencies;
   const env = dependencies.env ?? process.env;
   const rootDir = dependencies.rootDir ?? process.cwd();
+  const basePath = dependencies.basePath?.replace(/\/+$/, '') ?? '';
   const app = express();
   app.disable('x-powered-by');
   // Request-derived identity is handled by the explicit proxy allowlist.
@@ -704,7 +712,9 @@ export function createVpApp(dependencies: VPDependencies): Express {
   };
 
   const sendHtml = async (response: Response, request: Request, html: RenderedHtml, cookies: readonly string[] = []) =>
-    htmlResponse(response, pages, request.path, await html, cookies);
+    htmlResponse(response, pages, request.url, await html, cookies);
+  const sendRedirect = (response: Response, location: string, cookies: readonly string[] = []) =>
+    redirect(response, prefixBasePath(location, basePath), cookies);
 
   const renderPlan = async (
     response: Response,
@@ -744,7 +754,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         makeCookie(classCookie, '', { maxAge: 0 }),
         makeCookie('selected_class', '', { maxAge: 0 }),
       );
-      redirect(response, `/?woche=${encodeURIComponent(formatWeek(selectedDate))}`, headers);
+      sendRedirect(response, `/?woche=${encodeURIComponent(formatWeek(selectedDate))}`, headers);
       return;
     }
 
@@ -955,7 +965,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       return;
     }
     if (pathname === '/info') {
-      redirect(response, '/');
+      sendRedirect(response, '/');
       return;
     }
     if (pathname === '/datenschutz' || pathname === '/impressum') {
@@ -982,7 +992,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     }
     if (pathname === '/login') {
       const session = await getSession(request);
-      if (session) redirect(response, '/');
+      if (session) sendRedirect(response, '/');
       else {
         const remaining = await store.ipLockRemainingSeconds(getClientIp(request));
         await sendHtml(response, request, pages.renderLogin({ locked_seconds: remaining }));
@@ -992,7 +1002,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
 
     const session = await getSession(request);
     if (!session) {
-      redirect(response, '/login');
+      sendRedirect(response, '/login');
       return;
     }
     if (session.user.must_change_pin) {
@@ -1011,7 +1021,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           stunde: String(parseHour(first(query, 'stunde'))),
         });
         if (request.url.slice(request.url.indexOf('?') + 1) !== canonical) {
-          redirect(response, `/raeume?${canonical}`);
+          sendRedirect(response, `/raeume?${canonical}`);
           return;
         }
       }
@@ -1020,13 +1030,13 @@ export function createVpApp(dependencies: VPDependencies): Express {
         const available = await data.schoolWeek(requested);
         if (available.getTime() !== requested.getTime()) {
           const target = { ...query, woche: [formatWeek(available)] };
-          redirect(response, `${pathname}?${queryString(target)}`);
+          sendRedirect(response, `${pathname}?${queryString(target)}`);
           return;
         }
       }
     }
     if (pathname === '/pin-aendern' || pathname === '/vp-nutzer' || pathname === '/admin' || pathname.startsWith('/admin/')) {
-      redirect(response, '/');
+      sendRedirect(response, '/');
       return;
     }
     if (pathname === '/abos') {
@@ -1139,7 +1149,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     if (Object.hasOwn(query, 'block')) headers.push(makeCookie('teacher_block_mode', blockMode ? '1' : '0'));
     if (first(query, 'lehrer_clear') === '1') {
       headers.push(makeCookie('selected_teacher', '', { maxAge: 0 }));
-      redirect(response, `/lehrer?woche=${encodeURIComponent(formatWeek(week))}`, headers);
+      sendRedirect(response, `/lehrer?woche=${encodeURIComponent(formatWeek(week))}`, headers);
       return;
     }
     if (teacher) headers.push(makeCookie('selected_teacher', teacher));
@@ -1219,7 +1229,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           return;
         }
         const [token] = await store.createSession(user.id);
-        redirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+        sendRedirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
         return;
       }
       await sendHtml(response, request, pages.renderLogin({ username: resolvedUsername, pin_step: true }));
@@ -1254,7 +1264,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       return;
     }
     const [token] = await store.createSession(user.id);
-    redirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+    sendRedirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
   };
 
   const handlePost = async (request: Request, response: Response, dataForm: FormData): Promise<void> => {
@@ -1273,7 +1283,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       if (session) break;
     }
     if (!session) {
-      redirect(response, '/login');
+      sendRedirect(response, '/login');
       return;
     }
     if (!csrfMatches(session.csrf_token, first(dataForm, 'csrf_token'))) {
@@ -1283,12 +1293,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
     if (pathname === '/logout') {
       for (const token of rawCookieValues(request.headers.cookie, SESSION_COOKIE)) await store.deleteSession(token);
       await store.deleteUserSessions(session.user.username);
-      redirect(response, '/login', sessionCookieHeaders('', 0, env));
+      sendRedirect(response, '/login', sessionCookieHeaders('', 0, env));
       return;
     }
     if (pathname === '/info/gelesen') {
       await store.acknowledgeInfo(session.user.username);
-      redirect(response, '/');
+      sendRedirect(response, '/');
       return;
     }
     if (pathname === '/pin-aendern') {
@@ -1303,7 +1313,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         else await store.setRequiredCalendarPin(session.user.username, pin);
         await store.deleteUserSessions(session.user.username);
         const [token] = await store.createSession(session.user.id);
-        redirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+        sendRedirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
       } catch (error) {
         const message = isValueError(error) ? error.message : 'PIN konnte nicht gespeichert werden. Bitte versuche es erneut.';
         if (session.user.must_change_pin) await sendHtml(response, request, pages.renderRequiredPin(session, message));
@@ -1312,7 +1322,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       return;
     }
     if (session.user.must_change_pin) {
-      redirect(response, '/');
+      sendRedirect(response, '/');
       return;
     }
     if (pathname === '/abos/test') {
@@ -1462,10 +1472,7 @@ function parseInteger(value: string): number {
   return Number(cleaned);
 }
 
-export async function startVpServer(
-  dependencies: VPDependencies,
-  options: { host?: string; port?: number } = {},
-): Promise<VpServerHandle> {
+export async function prepareVpApp(dependencies: VPDependencies): Promise<VpAppRuntimeHandle> {
   const lifecycle = dependencies.lifecycle;
   await lifecycle?.initialize?.();
   await lifecycle?.warmPageCachesFromDisk?.();
@@ -1481,16 +1488,6 @@ export async function startVpServer(
     void refreshTrustedProxies().catch((error) => dependencies.logError?.(error));
   }, 10_000);
   proxyRefreshTimer.unref();
-  const server = createServer(app);
-  const host = options.host ?? resolveBindHost(dependencies.env ?? process.env);
-  const port = options.port ?? Number((dependencies.env ?? process.env).VP_PORT ?? (dependencies.env ?? process.env).PORT ?? '8000');
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, host, () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  });
   void Promise.resolve(lifecycle?.warmFreeRoomResultsFromCache?.()).catch((error) => dependencies.logError?.(error));
   const abortController = new AbortController();
   let workerPromise: Promise<void> | undefined;
@@ -1505,12 +1502,40 @@ export async function startVpServer(
     closing = (async () => {
       abortController.abort();
       clearInterval(proxyRefreshTimer);
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve());
-      });
       await workerPromise;
       await lifecycle?.close?.();
     })();
+    return closing;
+  };
+  return { app, close };
+}
+
+export async function startVpServer(
+  dependencies: VPDependencies,
+  options: { host?: string; port?: number } = {},
+): Promise<VpServerHandle> {
+  const runtime = await prepareVpApp(dependencies);
+  const server = createServer(runtime.app);
+  const host = options.host ?? resolveBindHost(dependencies.env ?? process.env);
+  const port = options.port ?? Number((dependencies.env ?? process.env).VP_PORT ?? (dependencies.env ?? process.env).PORT ?? '8000');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+  } catch (error) {
+    await runtime.close();
+    throw error;
+  }
+  let closing: Promise<void> | undefined;
+  const close = (): Promise<void> => {
+    if (closing) return closing;
+    closing = new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    }).then(() => runtime.close());
     return closing;
   };
   const onSignal = () => {
@@ -1520,14 +1545,13 @@ export async function startVpServer(
   };
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
-  void server.on('error', (error) => dependencies.logError?.(error));
-  const closeServer = close;
+  server.on('error', (error) => dependencies.logError?.(error));
   const closeWithSignalCleanup = (): Promise<void> => {
     process.removeListener('SIGINT', onSignal);
     process.removeListener('SIGTERM', onSignal);
-    return closeServer();
+    return close();
   };
-  return { app, server, close: closeWithSignalCleanup };
+  return { app: runtime.app, server, close: closeWithSignalCleanup };
 }
 
 async function resolveExtraTrustedProxyAddresses(env: NodeJS.ProcessEnv): Promise<Set<string>> {

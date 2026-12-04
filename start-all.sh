@@ -71,7 +71,7 @@ shutdown() {
   if (( exit_code != 0 && STARTUP_COMPLETE == 0 )) && [[ "$MODE" == docker || "$MODE" == docker-proxy ]]; then
     echo "[start-all] Start fehlgeschlagen (Exit $exit_code). Container bleiben für die Diagnose erhalten."
     docker compose ps -a || true
-    docker compose logs --no-color --tail=100 ntfy ntfy-provisioner vp || true
+    docker compose logs --no-color --tail=100 app ntfy ntfy-provisioner || true
     local ntfy_id
     ntfy_id="$(docker compose ps -a -q ntfy 2>/dev/null)" || ntfy_id=""
     if [[ -n "$ntfy_id" ]]; then
@@ -110,7 +110,11 @@ shutdown() {
 
 # Configure retention before touching containers or installing shutdown traps.
 if [[ "$MODE" == docker || "$MODE" == docker-proxy ]]; then
-  node --import tsx "$ROOT_DIR/ops-ts/configure_journal.ts" --ensure --env-file "$ROOT_DIR/.env"
+  if [[ -f /.dockerenv ]]; then
+    echo "[start-all] Container-Umgebung erkannt; Host-Systemjournal-Konfiguration wird übersprungen."
+  else
+    node --import tsx "$ROOT_DIR/ops-ts/configure_journal.ts" --ensure --env-file "$ROOT_DIR/.env"
+  fi
 fi
 
 if [[ -n "$RESTORE" ]]; then
@@ -178,8 +182,8 @@ case "$MODE" in
     docker compose --profile proxy logs -f
     ;;
   local)
-    echo "[start-all] Starte VP und Kalender lokal..."
-    setsid npm run dev:all &
+    echo "[start-all] Starte Kalender und Vertretungsplan gemeinsam..."
+    setsid npm run dev &
     CHILD_PID=$!
     wait "$CHILD_PID"
     ;;
