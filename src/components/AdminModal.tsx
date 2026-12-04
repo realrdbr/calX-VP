@@ -6,13 +6,14 @@ import { X, ShieldCheck, Search, ShieldAlert, KeyRound, Check, Trash2, Plus, Gri
 interface Props {
   isOpen: boolean;
   onClose: () => void;
+  display?: 'modal' | 'page';
   isAdminMode?: boolean;
   username: string;
   preferences: UserPreferences;
   onAdminModeEnabled?: (expiresAt: number) => void;
 }
 
-export default function AdminModal({ isOpen, onClose, isAdminMode = false, username, preferences, onAdminModeEnabled }: Props) {
+export default function AdminModal({ isOpen, onClose, display = 'modal', isAdminMode = false, username, preferences, onAdminModeEnabled }: Props) {
   const [activeTab, setActiveTab] = useState<'users' | 'categories' | 'courses'>('users');
   const [users, setUsers] = useState<{ username: string; status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'ADMIN' | 'VP_ONLY', isAdmin?: boolean, vpOnly?: boolean }[]>([]);
   const [categories, setCategories] = useState<EventCategory[]>([]);
@@ -24,6 +25,7 @@ export default function AdminModal({ isOpen, onClose, isAdminMode = false, usern
   const [authError, setAuthError] = useState('');
 
   const isDark = preferences.darkMode;
+  const isPage = display === 'page';
   const theme = {
     bgModal: isDark ? 'bg-[#1d1d22]' : 'bg-white',
     bgSidebar: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
@@ -514,14 +516,14 @@ export default function AdminModal({ isOpen, onClose, isAdminMode = false, usern
 
   if (!isAuthenticated) {
     return (
-      <div className={`cal-modal fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-4`}>
-        <div className={`cal-modal-panel w-full max-w-sm ${theme.bgModal} rounded-lg shadow-lg border ${theme.border} overflow-hidden p-5`}>
+      <div className={isPage ? `admin-page ${theme.bgModal}` : `cal-modal fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-4`}>
+        <div className={`cal-modal-panel ${isPage ? 'admin-page-auth' : 'w-full max-w-sm'} ${theme.bgModal} rounded-lg ${isPage ? '' : 'shadow-lg border'} ${theme.border} overflow-hidden p-5`}>
           <div className="flex justify-between items-center mb-6">
             <h2 className={`text-xl font-bold ${theme.textMain}`}>
               Admin-Bereich
             </h2>
-            <button onClick={handleClose} className={`${theme.textMuted} ${theme.bgHover} p-1 rounded-lg`}>
-              <X className="w-5 h-5" />
+            <button type="button" onClick={handleClose} className={`${theme.textMuted} ${theme.bgHover} p-1 rounded-lg`}>
+              {isPage ? <span className="settings-back-label">Zurück</span> : <X className="w-5 h-5" />}
             </button>
           </div>
           <form onSubmit={handleAuth} className="space-y-4">
@@ -546,15 +548,15 @@ export default function AdminModal({ isOpen, onClose, isAdminMode = false, usern
   }
 
   return (
-    <div className={`cal-modal fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-2 sm:p-6`}>
-      <div className={`cal-modal-panel w-full max-w-4xl max-h-[calc(100dvh-16px)] sm:max-h-[90vh] ${theme.bgModal} rounded-lg shadow-lg border ${theme.border} flex flex-col overflow-hidden`}>
+    <div className={isPage ? `admin-page ${theme.bgModal}` : `cal-modal fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-2 sm:p-6`}>
+      <div className={`cal-modal-panel ${isPage ? 'admin-page-panel' : 'w-full max-w-4xl max-h-[calc(100dvh-16px)] sm:max-h-[90vh]'} ${theme.bgModal} rounded-lg ${isPage ? '' : 'shadow-lg border'} ${theme.border} flex flex-col overflow-hidden`}>
         
         <div className={`flex items-center justify-between px-6 py-4 border-b ${theme.border} ${theme.bgSidebar}`}>
           <h2 className={`text-xl font-bold ${theme.textMain} flex items-center gap-2`}>
             Admin-Einstellungen
           </h2>
-          <button onClick={handleClose} className={`p-2 rounded-xl ${theme.bgHover} ${theme.textMuted} transition-colors`}>
-            <X className="w-5 h-5" />
+          <button type="button" onClick={handleClose} className={`p-2 rounded-xl ${theme.bgHover} ${theme.textMuted} transition-colors`}>
+            {isPage ? <span className="settings-back-label">Zurück zu den Einstellungen</span> : <X className="w-5 h-5" />}
           </button>
         </div>
 

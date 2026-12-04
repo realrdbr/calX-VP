@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, Menu, Moon, Sun, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Menu, X } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import InfoModal from '../components/InfoModal';
+import { useAccountShell } from '../components/AccountShell';
 import './vp-app.css';
 
 type JsonRecord = Record<string, unknown>;
@@ -250,151 +251,6 @@ function allRooms(...plans: Array<Record<string, VpPlan | null> | VpPlan[] | und
   return [...rooms].sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
 }
 
-function AuthPage({ onLogin }: {
-  onLogin: (body: URLSearchParams) => Promise<{ needsPin: boolean; username?: string } | void>;
-}) {
-  const location = useLocation();
-  const { username: routeUsername } = useParams();
-  const apiPath = `${vpBasePath(location.pathname)}/api/react`;
-  const [username, setUsername] = useState('');
-  const [pinStep, setPinStep] = useState(false);
-  const [pin, setPin] = useState('');
-  const [showPin, setShowPin] = useState(false);
-  const [lockSeconds, setLockSeconds] = useState(0);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void requestJson<{ retryAfter: number }>(`${apiPath}/login-lock`)
-      .then(value => { if (active) setLockSeconds(Math.max(0, value.retryAfter || 0)); })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    if (lockSeconds <= 0) return;
-    const timer = window.setTimeout(() => setLockSeconds(value => Math.max(0, value - 1)), 1000);
-    return () => window.clearTimeout(timer);
-  }, [lockSeconds]);
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setError('');
-    setBusy(true);
-    const body = new URLSearchParams({
-      stage: pinStep ? 'pin' : 'username',
-      username,
-      ...(pinStep ? { pin } : {}),
-    });
-    try {
-      const result = await onLogin(body);
-      if (result && result.needsPin) {
-        setUsername(result.username ?? username);
-        setPinStep(true);
-        setPin('');
-        setShowPin(false);
-      }
-    } catch (reason) {
-      const failure = reason as Partial<ApiFailure>;
-      setError(reason instanceof Error ? reason.message : 'Anmeldung fehlgeschlagen.');
-      if (typeof failure.payload?.retryAfter === 'number') setLockSeconds(failure.payload.retryAfter);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const switchUser = async () => {
-    setError('');
-    try {
-      await requestJson(`${apiPath}/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ stage: 'restart', username }),
-      });
-      setPin('');
-      setShowPin(false);
-      setPinStep(false);
-    } catch {
-      setError('Der Anmeldeschritt konnte nicht zurückgesetzt werden.');
-    }
-  };
-
-  return (
-    <div className="auth-page vp-auth-page">
-      <section className="auth-card">
-        <header className="auth-heading">
-          <CalleLogo className="auth-logo" animated />
-          <h1>Jahrgangskalender</h1>
-          <p>Dein Jahrgangskalender auf einen Blick.</p>
-        </header>
-        {error && <p className="auth-error" role="alert">{error}</p>}
-        {lockSeconds > 0 && <p className="vp-lock-message" role="status">Zu viele Anmeldungen. Versuche es in {Math.floor(lockSeconds / 60)}:{String(lockSeconds % 60).padStart(2, '0')} erneut.</p>}
-        <form className="auth-form" onSubmit={event => void submit(event)}>
-          <label className="auth-field">
-            <CalleIcon name="user" />
-            <input
-              autoFocus
-              autoComplete="username"
-              aria-label="Dein Benutzername"
-              placeholder="Benutzername"
-              minLength={3}
-              maxLength={64}
-              type="text"
-              value={username}
-              disabled={busy || lockSeconds > 0 || pinStep}
-              onChange={event => setUsername(event.target.value)}
-              required
-            />
-            {!pinStep && <button className="auth-submit" type="submit" disabled={busy || lockSeconds > 0}>
-              {busy ? 'Bitte warten …' : 'Weiter'} <span aria-hidden="true">→</span>
-            </button>}
-          </label>
-          {pinStep && <div className="pin-drawer">
-            <label className="auth-field">
-              <CalleIcon name="lock" />
-              <input
-                autoFocus
-                autoComplete="current-password"
-                aria-label={`Vierstellige PIN für ${username}`}
-                placeholder={`PIN für ${username}`}
-                minLength={4}
-                maxLength={4}
-                inputMode="numeric"
-                type={showPin ? 'text' : 'password'}
-                value={pin}
-                disabled={busy || lockSeconds > 0}
-                onChange={event => setPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
-                required
-              />
-              <button
-                className="auth-visibility"
-                type="button"
-                aria-label={showPin ? 'PIN verbergen' : 'PIN anzeigen'}
-                aria-pressed={showPin}
-                onClick={() => setShowPin(value => !value)}
-              >
-                {showPin
-                  ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8" /><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c7 0 11 7 11 7a17.4 17.4 0 0 1-3.1 3.8M6.2 6.2C3.5 8 1 12 1 12s4 7 11 7a10.7 10.7 0 0 0 4-.8" /></svg>
-                  : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>}
-              </button>
-            </label>
-            <button className="auth-login-submit" type="submit" disabled={busy || lockSeconds > 0 || pin.length !== 4}>
-              {busy ? 'Bitte warten …' : 'Anmelden'} <span aria-hidden="true">→</span>
-            </button>
-          </div>}
-        </form>
-        {pinStep && <div className="auth-secondary"><button type="button" onClick={() => void switchUser()}>‹ Anderen Benutzer verwenden</button></div>}
-        <nav className="legal-links vp-auth-links" aria-label="Rechtliches">
-          <Link to="/datenschutz">Datenschutz</Link>
-          <Link to="/impressum">Impressum</Link>
-          <a href={routeUsername ? `/${encodeURIComponent(routeUsername)}/calendar` : '/'}>Zum Kalender</a>
-        </nav>
-      </section>
-    </div>
-  );
-}
-
 function ScheduleTable({
   plans,
   selected,
@@ -529,6 +385,7 @@ function WeekControls({
 export default function VpApp() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { themeMode } = useAccountShell();
   const { username: routeUsername } = useParams();
   const APP_PATH = vpBasePath(location.pathname);
   const API_PATH = `${APP_PATH}/api/react`;
@@ -553,12 +410,23 @@ export default function VpApp() {
   const [pageError, setPageError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [isDark, setIsDark] = useState(() => {
-    const saved = localStorage.getItem('vp-theme');
-    return saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-  });
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
+  const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
   const [infoAcknowledged, setInfoAcknowledged] = useState(true);
   const [infoOpen, setInfoOpen] = useState(false);
+  const loginPageUrl = `/login?${new URLSearchParams({
+    username: routeUsername ?? '',
+    next: `${APP_PATH}/`,
+  }).toString()}`;
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const update = () => setSystemPrefersDark(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
 
   const setSessionFromPayload = useCallback((value: JsonRecord, mustChangePin = false) => {
     if (!isRecord(value.user) || typeof value.csrfToken !== 'string') return;
@@ -581,7 +449,7 @@ export default function VpApp() {
       if (!active) return;
       setSessionFromPayload(value);
       setSessionChecked(true);
-      if (page === 'login') navigate(`${APP_PATH}/`, { replace: true });
+      if (page === 'login') navigate(loginPageUrl, { replace: true });
     }).catch(reason => {
       if (!active) return;
       const failure = reason as Partial<ApiFailure>;
@@ -594,14 +462,18 @@ export default function VpApp() {
       if (failure.status === 401) {
         setSession(null);
         setSessionChecked(true);
-        if (!['login'].includes(page)) navigate(`${APP_PATH}/login`, { replace: true });
+        if (page === 'login') navigate(loginPageUrl, { replace: true });
+        else navigate(`/login?${new URLSearchParams({
+          username: routeUsername ?? '',
+          next: `${location.pathname}${location.search}`,
+        }).toString()}`, { replace: true });
         return;
       }
       setPageError(reason instanceof Error ? reason.message : 'Anmeldung konnte nicht geprüft werden.');
       setSessionChecked(true);
     });
     return () => { active = false; };
-  }, [navigate, page, setSessionFromPayload]);
+  }, [API_PATH, loginPageUrl, navigate, routeUsername, setSessionFromPayload]);
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -647,7 +519,10 @@ export default function VpApp() {
       const failure = reason as Partial<ApiFailure>;
       if (failure.status === 401) {
         setSession(null);
-        navigate(`${APP_PATH}/login`, { replace: true });
+        navigate(`/login?${new URLSearchParams({
+          username: routeUsername ?? '',
+          next: `${location.pathname}${location.search}`,
+        }).toString()}`, { replace: true });
       } else if (failure.status === 428) {
         if (failure.payload) setSessionFromPayload(failure.payload, true);
         navigate(`${APP_PATH}/pin-aendern`, { replace: true });
@@ -686,20 +561,6 @@ export default function VpApp() {
       if (value !== null) params.set(key, value);
     }
     navigate(`${path || APP_PATH}${params.size ? `?${params}` : ''}`);
-  };
-
-  const submitLogin = async (body: URLSearchParams): Promise<{ needsPin: boolean; username?: string } | void> => {
-    const value = await requestJson<JsonRecord>(`${API_PATH}/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-    });
-    if (value.needsPin) {
-      return { needsPin: true, username: String(value.username ?? '') };
-    }
-    setSessionFromPayload(value, Boolean((value.user as JsonRecord | undefined)?.mustChangePin));
-    const user = value.user as JsonRecord | undefined;
-    navigate(user?.mustChangePin ? `${APP_PATH}/pin-aendern` : `${APP_PATH}/`, { replace: true });
   };
 
   const postApi = async (endpoint: string, body: URLSearchParams): Promise<JsonRecord> => {
@@ -747,19 +608,11 @@ export default function VpApp() {
     navigateWithQuery({ woche: formatWeek(next) });
   };
 
-  const toggleTheme = () => {
-    const next = !isDark;
-    setIsDark(next);
-    localStorage.setItem('vp-theme', next ? 'dark' : 'light');
-  };
-
   const selectedPage = page === 'teacher' ? 'teacher' : page === 'rooms' ? 'rooms' : page === 'subscriptions' ? 'subscriptions' : 'plan';
 
-  if (page === 'login') {
-    return <AuthPage onLogin={submitLogin} />;
-  }
+  if (page === 'login') return <Navigate to={loginPageUrl} replace />;
   if (!sessionChecked) {
-    return <div className="vp-loading"><CalleLogo className="loading-logo" /><span>Vertretungsplan wird geladen …</span></div>;
+    return <div className="vp-loading-inline" role="status">Vertretungsplan wird geladen …</div>;
   }
   if (page === 'pin') {
     return (
@@ -781,7 +634,11 @@ export default function VpApp() {
     );
   }
 
-  if (!session) return <AuthPage onLogin={submitLogin} />;
+  if (!session) {
+    return pageError
+      ? <div className="vp-error" role="alert">{pageError}</div>
+      : <Navigate to={loginPageUrl} replace />;
+  }
 
   const planData = payload as PlanPayload | null;
   const teacherData = payload as TeacherPayload | null;
@@ -799,7 +656,7 @@ export default function VpApp() {
   return (
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
       {mobileMenuOpen && <button className="vp-menu-scrim" type="button" aria-label="Menü schließen" onClick={() => setMobileMenuOpen(false)} />}
-      <aside className={`vp-sidebar${mobileMenuOpen ? ' is-open' : ''}`}>
+      <aside className={`vp-sidebar md:hidden${mobileMenuOpen ? ' is-open' : ''}`}>
         <div className="vp-brand">
           <Link to={`${APP_PATH}/`} aria-label="Zum Vertretungsplan"><CalleLogo className="vp-logo" /></Link>
           <button type="button" className="vp-mobile-close" onClick={() => setMobileMenuOpen(false)} aria-label="Menü schließen"><X /></button>
@@ -828,15 +685,18 @@ export default function VpApp() {
         <header className="vp-mobile-header">
           <button type="button" onClick={() => setMobileMenuOpen(true)} aria-label="Menü öffnen"><Menu /></button>
           <CalleLogo className="vp-mobile-logo" />
-          <button type="button" onClick={toggleTheme} aria-label={isDark ? 'Helles Design' : 'Dunkles Design'}>{isDark ? <Sun /> : <Moon />}</button>
+          <span className="vp-mobile-account">{session.user.username}</span>
         </header>
         <header className="vp-page-header">
           <div><p className="vp-eyebrow">calle · Vertretungsplan</p><h1>{pageTitle}</h1></div>
-          <div className="vp-header-actions">
-            <span className="vp-user-pill">{session.user.username}</span>
-            <button type="button" onClick={toggleTheme} aria-label={isDark ? 'Helles Design' : 'Dunkles Design'}>{isDark ? <Sun /> : <Moon />}</button>
-          </div>
         </header>
+        {page !== 'subscriptions' && (
+          <nav className="vp-page-subnav" aria-label="Vertretungsplan-Bereiche">
+            <Link to={PAGE_PATHS.plan} aria-current={page === 'plan' ? 'page' : undefined}>Plan</Link>
+            <Link to={PAGE_PATHS.teacher} aria-current={page === 'teacher' ? 'page' : undefined}>Lehrkräfte</Link>
+            <Link to={PAGE_PATHS.rooms} aria-current={page === 'rooms' ? 'page' : undefined}>Räume</Link>
+          </nav>
+        )}
         {pageError && <p className="vp-error" role="alert">{pageError}</p>}
         {loading && <div className="vp-loading-inline" role="status">Daten werden geladen …</div>}
         {!loading && payload && page === 'plan' && planData && (

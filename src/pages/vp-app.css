@@ -6,9 +6,11 @@
   --vp-text: #18181b;
   --vp-muted: #6b6b78;
   --vp-accent: var(--cal-pink);
-  position: fixed;
-  inset: 0;
+  position: relative;
   display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
   overflow: hidden;
   background: var(--vp-bg);
   color: var(--vp-text);
@@ -97,6 +99,9 @@
   backdrop-filter: blur(16px);
 }
 .vp-page-header h1 { margin: 0; font-size: clamp(20px, 2.2vw, 28px); letter-spacing: -.04em; }
+.vp-page-subnav { display: flex; gap: 6px; padding: 8px clamp(20px, 3vw, 42px); border-bottom: 1px solid var(--vp-border); background: var(--vp-bg); }
+.vp-page-subnav a { padding: 7px 12px; border-radius: 999px; color: var(--vp-muted); font-size: 12px; font-weight: 700; text-decoration: none; }
+.vp-page-subnav a:hover, .vp-page-subnav a[aria-current="page"] { background: color-mix(in srgb, var(--vp-accent) 12%, var(--vp-surface)); color: var(--vp-text); }
 .vp-eyebrow { margin: 0 0 4px; color: var(--vp-muted); font-size: 10px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
 .vp-header-actions { display: flex; align-items: center; gap: 12px; }
 .vp-header-actions button, .vp-mobile-header button {
@@ -237,9 +242,11 @@
   .vp-mobile-header { position: sticky; z-index: 6; top: 0; display: flex; min-height: 56px; align-items: center; justify-content: space-between; padding: 7px 14px; border-bottom: 1px solid var(--vp-border); background: var(--vp-bg); }
   .vp-mobile-header button { width: 36px; height: 36px; }
   .vp-mobile-logo { width: 108px; height: 40px; }
+  .vp-mobile-account { max-width: 90px; overflow: hidden; color: var(--vp-muted); font-size: 11px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
   .vp-page-header { min-height: 64px; padding: 10px 16px; }
   .vp-page-header .vp-eyebrow, .vp-header-actions { display: none; }
   .vp-page-header h1 { font-size: 21px; }
+  .vp-page-subnav { display: none; }
   .vp-page-content { gap: 12px; padding: 14px 12px 24px; }
   .vp-card { padding: 15px; border-radius: 15px; }
   .vp-week-card { align-items: stretch; flex-direction: column; }

@@ -1,22 +1,24 @@
 import LegalLinks from './LegalLinks';
 import { weekEventSegment, weekEventIsAllDay, intervalLanes } from '../lib/weekEventSegment';
 import { useState, useEffect, useMemo, useRef, MouseEvent, TouchEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addDays, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, isSameWeek, getISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { API_URL, fetchEvents, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchAdmins, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
+import { getApiUrl, fetchEvents, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchAdmins, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
 import { AppEvent, Course, COURSES, User, EventCategory } from '../types';
 import EventModal from './EventModal';
 import SettingsModal from './SettingsModal';
 import AdminModal from './AdminModal';
-import { Menu, X, Settings, Shield, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { Menu, X, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+import { useAccountShell } from './AccountShell';
 import InfoModal from './InfoModal';
-import CalleLogo from './CalleLogo';
 import CalleIcon from './CalleIcon';
 
 interface Props {
   user: User;
-  onUpdatePreferences: (prefs: any, newPin?: string, newCourses?: string[], oldPin?: string) => void;
+  onUpdatePreferences: (prefs: any, newPin?: string, newCourses?: string[], oldPin?: string) => void | Promise<void>;
+  page?: 'calendar' | 'settings' | 'admin';
   isInitialSetup?: boolean;
   forcePinChange?: boolean;
   openSettings?: boolean;
@@ -47,17 +49,13 @@ function CompletionMark({ completed }: { completed?: boolean }) {
   </>;
 }
 
-function formatAdminModeTime(expiresAt: number | null, now: number): string {
-  if (expiresAt === null) return '--:--';
-  const seconds = Math.max(0, Math.ceil((expiresAt - now) / 1000));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-}
-
 const SCROLL_EDGE_EPSILON = 2;
 const EDGE_SWIPE_THRESHOLD = 96;
 const EDGE_SWIPE_MAX_PULL = 132;
 
-export default function CalendarView({ user, onUpdatePreferences, isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout }: Props) {
+export default function CalendarView({ user, onUpdatePreferences, page = 'calendar', isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout }: Props) {
+  const navigate = useNavigate();
+  const { setThemeMode } = useAccountShell();
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState<'month' | 'week'>('month');
   const eventLoadVersion = useRef(0);
@@ -66,8 +64,8 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   const [categories, setCategories] = useState<EventCategory[]>([]);
   const [categoriesResolved, setCategoriesResolved] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(isInitialSetup || openSettings);
-  const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(page === 'settings' || isInitialSetup || openSettings);
+  const [isAdminOpen, setIsAdminOpen] = useState(page === 'admin');
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedTime, setSelectedTime] = useState<string | undefined>(undefined);
   const [editingEvent, setEditingEvent] = useState<AppEvent | undefined>(undefined);
@@ -80,22 +78,21 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   const [isMobileMonthOpen, setIsMobileMonthOpen] = useState(false);
   const [adminMode, setAdminMode] = useState(false);
   const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
-  const [adminClockNow, setAdminClockNow] = useState(Date.now());
   const [edgeSwipePreview, setEdgeSwipePreview] = useState<{ edge: EdgeSwipeDirection; distance: number; armed: boolean } | null>(null);
   const edgeSwipeGesture = useRef<EdgeSwipeGesture | null>(null);
 
   const { preferences } = user;
   const vpBaseUrl = `/${encodeURIComponent(user.username)}/vp`;
-  useEffect(() => {
-    if (openSettings) window.history.replaceState(window.history.state, '', window.location.pathname);
-  }, [openSettings]);
+  const accountBaseUrl = `/${encodeURIComponent(user.username)}`;
+  useEffect(() => setIsSettingsOpen(page === 'settings'), [page]);
+  useEffect(() => setIsAdminOpen(page === 'admin'), [page]);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('admin') === '1' && isAdmin) {
       setIsAdminOpen(true);
-      window.history.replaceState(window.history.state, '', window.location.pathname);
+      navigate(`${accountBaseUrl}/admin`, { replace: true });
     }
-  }, [isAdmin]);
+  }, [accountBaseUrl, isAdmin, navigate]);
 
   useEffect(() => {
     setInfoAcknowledged(!!user.infoAcknowledged);
@@ -195,17 +192,6 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     }
   };
 
-  const handleExitAdminMode = async () => {
-    try {
-      await exitAdminMode();
-      setAdminMode(false);
-      setAdminModeExpiresAt(null);
-    } catch (error) {
-      console.error('Failed to exit admin mode:', error);
-      window.alert(error instanceof Error ? error.message : 'Adminmodus konnte nicht beendet werden. Bitte erneut versuchen.');
-    }
-  };
-
   useEffect(() => {
     void loadAdminMode();
     const timer = window.setInterval(() => void loadAdminMode(), 15_000);
@@ -223,7 +209,6 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     if (!adminMode) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
-      setAdminClockNow(now);
       if (adminModeExpiresAt !== null && now >= adminModeExpiresAt) {
         setAdminMode(false);
         setAdminModeExpiresAt(null);
@@ -288,7 +273,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
         refreshing = false;
       }
     };
-    const stream = new EventSource(`${API_URL}/api/events/stream`);
+    const stream = new EventSource(`${getApiUrl()}/api/events/stream`);
     stream.addEventListener('calendar-change', () => void refreshCalendarData());
     const handleOnline = () => void refreshCalendarData();
     window.addEventListener('online', handleOnline);
@@ -622,7 +607,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   const allDayHeight = Math.max(48, ...allDayBars.map(bar => (bar.lane + 1) * 44 + 8));
   
   return (
-    <div className={`cal-app fixed inset-0 flex h-[100dvh] max-h-[100dvh] overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
+    <div className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {isMobileMenuOpen && (
         <button
           type="button"
@@ -631,15 +616,12 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
           aria-label="Legende schließen"
         />
       )}
-      {/* Left Sidebar */}
-      <aside className={`cal-sidebar fixed inset-y-0 left-0 z-50 transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 transition-transform duration-200 w-64 md:w-60 border-r ${theme.border} flex min-h-0 flex-col shrink-0 ${theme.bgSidebar}`}>
+      <aside className={`cal-sidebar fixed inset-y-0 left-0 z-50 transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:hidden transition-transform duration-200 w-64 border-r ${theme.border} flex min-h-0 flex-col shrink-0 ${theme.bgSidebar}`}>
         <div className={`sidebar-brand px-4 py-3 border-b ${theme.border} ${theme.bgApp} flex justify-between items-center`}>
-          <div>
-            <CalleLogo className="sidebar-logo" />
-          </div>
+          <strong>Kalender</strong>
           <button
             type="button"
-            className="md:hidden p-1 rounded-lg hover:opacity-75"
+            className="p-1 rounded-lg hover:opacity-75"
             onClick={() => setIsMobileMenuOpen(false)}
             aria-label="Legende schließen"
           >
@@ -648,20 +630,20 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
         </div>
 
         <nav className="side-nav" aria-label="Hauptnavigation">
-          <button type="button" className="side-nav-item is-active" aria-current="page">
+          <button type="button" className="side-nav-item is-active" aria-current="page" onClick={() => setIsMobileMenuOpen(false)}>
             <CalleIcon name="calendar" />
             Kalender
           </button>
           {VERTRETUNGSPLAN_ENABLED && (
             <>
-              <a className="side-nav-item" href={vpBaseUrl} onClick={() => setIsMobileMenuOpen(false)}>
+              <button type="button" className="side-nav-item" onClick={() => navigate(`${vpBaseUrl}/`)}>
                 <CalleIcon name="plan" />
                 Vertretungsplan
-              </a>
-              <a className="side-nav-item" href={`${vpBaseUrl}/abos`} onClick={() => setIsMobileMenuOpen(false)}>
+              </button>
+              <button type="button" className="side-nav-item" onClick={() => navigate(`${vpBaseUrl}/abos`)}>
                 <CalleIcon name="notifications" />
                 Benachrichtigungen
-              </a>
+              </button>
             </>
           )}
           <button
@@ -669,7 +651,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
             className="side-nav-item"
             onClick={() => {
               setIsMobileMenuOpen(false);
-              setIsSettingsOpen(true);
+              navigate(`${accountBaseUrl}/settings`);
             }}
           >
             <CalleIcon name="settings" />
@@ -719,33 +701,6 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
             </div>
         </div>
         <div className="sidebar-account">
-            {isAdmin && (
-              <div className="flex items-center justify-between gap-2 pb-2">
-                <button
-                  type="button"
-                  onClick={() => adminMode ? void handleExitAdminMode() : setIsAdminOpen(true)}
-                  className="text-sm font-semibold flex items-center gap-2 hover:opacity-80 transition-opacity"
-                  style={{ color: theme.accent }}
-                >
-                  <Shield className="w-4 h-4" aria-hidden="true" />
-                  <span>{adminMode ? `Admin: ${formatAdminModeTime(adminModeExpiresAt, adminClockNow)}` : 'Admin'}</span>
-                </button>
-                {adminMode && (
-                  <button
-                    type="button"
-                    className="account-icon-btn"
-                    title="Admin-Einstellungen"
-                    aria-label="Admin-Einstellungen"
-                    onClick={() => {
-                      setIsMobileMenuOpen(false);
-                      setIsAdminOpen(true);
-                    }}
-                  >
-                    <Settings aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            )}
             <div className="user-bar">
               <button
                 type="button"
@@ -753,27 +708,13 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
                 title="Kontoeinstellungen"
                 onClick={() => {
                   setIsMobileMenuOpen(false);
-                  setIsSettingsOpen(true);
+                  navigate(`${accountBaseUrl}/settings`);
                 }}
               >
                 <CalleIcon name="user" />
                 <span>{user.username}</span>
                 {isReadOnly && <span className="read-only-label">Nur Lesen</span>}
               </button>
-              {isAdmin && (
-                <button
-                  type="button"
-                  className="account-icon-btn"
-                  title="Admin-Einstellungen"
-                  aria-label="Admin-Einstellungen"
-                  onClick={() => {
-                    setIsMobileMenuOpen(false);
-                    setIsAdminOpen(true);
-                  }}
-                >
-                  <Shield aria-hidden="true" />
-                </button>
-              )}
               {onLogout && (
                 <button
                   type="button"
@@ -793,7 +734,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+      <div className={`${page === 'calendar' ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden' : 'hidden'}`}>
         {/* Header toolbar */}
         <header className={`cal-toolbar flex items-center px-3 py-2 border-b ${theme.border} ${theme.bgToolbar} gap-2 md:gap-3 flex-wrap`}>
           <button 
@@ -961,6 +902,19 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
           </section>
 
           <div className="desktop-calendar">
+          <div className="calendar-legend-strip" aria-label="Kalenderlegende">
+            {(categories.length ? categories : [
+              { id: 'KLAUSUR', name: 'Klausuren', color: preferences.colorKlausur || '#e74c3c' },
+              { id: 'HAUSAUFGABE', name: 'Hausaufgaben', color: preferences.colorHausaufgabe || '#3498db' },
+              { id: 'SONSTIGES', name: 'Allgemein / Sonstiges', color: preferences.colorSonstiges || '#2ecc71' },
+              { id: 'FERIEN', name: 'Freie Tage / Ferien', color: preferences.colorFerien || '#f1c40f' },
+            ]).map(category => (
+              <span className="calendar-legend-item" key={category.id}>
+                <i style={{ backgroundColor: getEventTypeStyle(category.id).backgroundColor }} />
+                {category.name}
+              </span>
+            ))}
+          </div>
           {edgeSwipePreview && (
             <div
               className={`pointer-events-none fixed top-1/2 z-[70] grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-blue-600 text-white shadow-xl ring-1 ring-white/30 transition-[opacity,transform] duration-75 ${
@@ -1241,23 +1195,23 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
       </div>
 
       <nav className="mobile-dock md:hidden" aria-label="Schnellnavigation">
-        <button type="button" onClick={navigateToday} aria-current="page">
+        <button type="button" onClick={() => navigate(`${accountBaseUrl}/calendar`)} aria-current={page === 'calendar' ? 'page' : undefined}>
           <CalleIcon name="calendar" />
           <span>Kalender</span>
         </button>
         {VERTRETUNGSPLAN_ENABLED && (
           <>
-            <a href={vpBaseUrl}>
+            <button type="button" onClick={() => navigate(`${vpBaseUrl}/`)}>
               <CalleIcon name="plan" />
               <span>Plan</span>
-            </a>
-            <a href={`${vpBaseUrl}/abos`}>
+            </button>
+            <button type="button" onClick={() => navigate(`${vpBaseUrl}/abos`)}>
               <CalleIcon name="notifications" />
               <span>Mitteilungen</span>
-            </a>
+            </button>
           </>
         )}
-        <button type="button" onClick={() => setIsSettingsOpen(true)}>
+        <button type="button" onClick={() => navigate(`${accountBaseUrl}/settings`)}>
           <CalleIcon name="settings" />
           <span>Einstellungen</span>
         </button>
@@ -1301,7 +1255,8 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
       {isSettingsOpen && (
         <SettingsModal
           isOpen={isSettingsOpen}
-          onClose={() => setIsSettingsOpen(false)}
+          display="page"
+          onClose={() => navigate(`${accountBaseUrl}/calendar`)}
           preferences={{ ...preferences, darkMode: isDark }}
           hasPin={user.hasPin}
           initialCourses={user.courses}
@@ -1310,17 +1265,28 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
           defaultTab={forcePinChange ? 'allgemein' : isInitialSetup ? 'kurse' : 'allgemein'}
           forcePinChange={forcePinChange}
           onSave={onUpdatePreferences}
+          onThemeModeChange={setThemeMode}
+          isAdmin={isAdmin}
+          onOpenAdmin={() => navigate(`${accountBaseUrl}/admin`)}
           username={user.username}
           onCategoriesChanged={async () => { await Promise.all([loadCategories(), loadEvents()]); }}
         />
       )}
 
-      {isAdminOpen && (
+      {page === 'admin' && !isAdmin && (
+        <section className="account-page-status" role="alert">
+          <h1>Kein Zugriff</h1>
+          <p>Für die Administration ist ein Administratorkonto erforderlich.</p>
+          <button type="button" onClick={() => navigate(`${accountBaseUrl}/settings`)}>Zurück zu den Einstellungen</button>
+        </section>
+      )}
+      {isAdminOpen && isAdmin && (
         <AdminModal
           isOpen={isAdminOpen}
+          display="page"
           isAdminMode={adminMode}
           onClose={() => {
-            setIsAdminOpen(false);
+            navigate(`${accountBaseUrl}/settings`);
             loadCourses();
             loadCategories();
             void loadAdminMode();
@@ -1330,7 +1296,6 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
           onAdminModeEnabled={(expiresAt) => {
             setAdminMode(true);
             setAdminModeExpiresAt(expiresAt);
-            setAdminClockNow(Date.now());
           }}
         />
       )}

@@ -1,19 +1,23 @@
 import { useState, FormEvent, useEffect, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { checkUser, registerUser, loginUser, loginVpUser, fetchCurrentSession, fetchLoginLockSeconds } from '../lib/api';
 import { saveStoredSession } from '../lib/auth';
-import { Lock, User, ArrowRight, ChevronLeft, AlertCircle, CalendarDays, ClipboardList } from 'lucide-react';
+import { getAccountDestination } from '../lib/accountNavigation';
+import { ArrowRight, ChevronLeft, AlertCircle } from 'lucide-react';
 import AuthFooter from '../components/AuthFooter';
 import LoginLockNotice from '../components/LoginLockNotice';
 import CalleLogo from '../components/CalleLogo';
+import CalleIcon from '../components/CalleIcon';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 
 export default function Home() {
-  const initialQuery = new URLSearchParams(window.location.search);
-  const [target, setTarget] = useState<'calendar' | 'vp'>(
-    initialQuery.get('target') === 'vp' && VERTRETUNGSPLAN_ENABLED ? 'vp' : 'calendar',
-  );
+  const location = useLocation();
+  const navigate = useNavigate();
+  const initialQuery = new URLSearchParams(location.search);
+  const requestedPath = initialQuery.get('next');
   const [name, setName] = useState(initialQuery.get('username') ?? '');
   const [pin, setPin] = useState('');
+  const [vpOnly, setVpOnly] = useState(false);
   const [error, setError] = useState('');
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [loading, setLoading] = useState(false);
@@ -21,7 +25,6 @@ export default function Home() {
   const [clockNow, setClockNow] = useState(Date.now());
   const pinSubmission = useRef(false);
   const lockSeconds = lockUntil === null ? 0 : Math.max(0, Math.ceil((lockUntil - clockNow) / 1000));
-  const settingsQuery = new URLSearchParams(window.location.search).get('settings') === '1' ? '?settings=1' : '';
 
   const startLockCountdown = (seconds: number) => {
     setClockNow(Date.now());
@@ -68,7 +71,15 @@ export default function Home() {
       try {
         const session = await fetchCurrentSession();
         if (!disposed && session?.user?.username) {
-          window.location.replace(`/${encodeURIComponent(session.user.username)}/${target}${settingsQuery}`);
+          navigate(getAccountDestination(session.user.username, requestedPath, false, VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+          return;
+        }
+        const vpResponse = await fetch('/vp/api/react/session', { credentials: 'same-origin', cache: 'no-store' });
+        if (vpResponse.ok) {
+          const value = await vpResponse.json() as { user?: { username?: string; vpOnly?: boolean } };
+          if (!disposed && value.user?.username) {
+            navigate(getAccountDestination(value.user.username, requestedPath, Boolean(value.user.vpOnly), VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+          }
         }
       } catch {
         // Ohne gültige Session bleibt die Anmeldeseite unverändert.
@@ -90,14 +101,16 @@ export default function Home() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [target]);
+  }, [navigate, requestedPath]);
 
-  const completeLogin = async (username: string, password?: string) => {
-    const result = target === 'vp'
+  const completeLogin = async (username: string, password?: string, accountIsVpOnly = vpOnly) => {
+    const destination = getAccountDestination(username, requestedPath, accountIsVpOnly, VERTRETUNGSPLAN_ENABLED, window.location.origin);
+    const destinationIsVp = destination.startsWith(`/${encodeURIComponent(username)}/vp`);
+    const result = destinationIsVp
       ? await loginVpUser(username, password)
       : await loginUser(username, password);
     saveStoredSession(result.user.username, result.sessionToken);
-    window.location.assign(`/${encodeURIComponent(result.user.username)}/${target}${settingsQuery}`);
+    navigate(getAccountDestination(result.user.username, requestedPath, accountIsVpOnly, VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
   };
 
   const handleNext = async (e: FormEvent) => {
@@ -113,14 +126,16 @@ export default function Home() {
           setError('Dieses Konto wurde gesperrt.');
           return;
         }
-        if (target === 'calendar' && check.status === 'VP_ONLY') {
-          setError('Dieses Konto ist nur für den Vertretungsplan freigeschaltet.');
+        const accountIsVpOnly = check.status === 'VP_ONLY';
+        if (accountIsVpOnly && !VERTRETUNGSPLAN_ENABLED) {
+          setError('Der Vertretungsplan ist momentan nicht verfügbar.');
           return;
         }
+        setVpOnly(accountIsVpOnly);
         if (check.requiresPin) {
           setStep(2);
         } else {
-          await completeLogin(name.trim());
+          await completeLogin(name.trim(), undefined, accountIsVpOnly);
         }
       } else {
         setError('Benutzer nicht gefunden. Kontaktiere einen Admin.');
@@ -144,7 +159,7 @@ export default function Home() {
     try {
       const res = await registerUser(name.trim(), pin);
       saveStoredSession(res.user.username, res.sessionToken);
-      window.location.assign(`/${encodeURIComponent(res.user.username)}/${target}${settingsQuery}`);
+      navigate(getAccountDestination(res.user.username, requestedPath, false, VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
     } catch (err: any) {
       setError(err.message || 'Registrierung fehlgeschlagen');
     } finally {
@@ -177,12 +192,6 @@ export default function Home() {
     void submitPin();
   };
 
-  useEffect(() => {
-    if (step === 2 && pin.length === 4 && !error && !loading && lockSeconds <= 0) {
-      void submitPin();
-    }
-  }, [step, pin, error, loading, lockSeconds]);
-
   return (
     <div className="auth-page">
       <main className="auth-card">
@@ -200,33 +209,10 @@ export default function Home() {
             </div>
           )}
 
-          {step === 1 && VERTRETUNGSPLAN_ENABLED && (
-            <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="Bereich auswählen">
-              <button
-                type="button"
-                aria-pressed={target === 'calendar'}
-                onClick={() => setTarget('calendar')}
-                className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition-colors ${target === 'calendar' ? 'border-[#e91e63] bg-[#fce4ec] text-[#ad1457] dark:bg-[#3f1d2b] dark:text-[#ffc1d6]' : 'border-[#cbd5e1] bg-white text-slate-600 dark:border-[#444] dark:bg-[#1e1e1e] dark:text-slate-300'}`}
-              >
-                <CalendarDays className="h-4 w-4" />
-                Kalender
-              </button>
-              <button
-                type="button"
-                aria-pressed={target === 'vp'}
-                onClick={() => setTarget('vp')}
-                className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition-colors ${target === 'vp' ? 'border-[#e91e63] bg-[#fce4ec] text-[#ad1457] dark:bg-[#3f1d2b] dark:text-[#ffc1d6]' : 'border-[#cbd5e1] bg-white text-slate-600 dark:border-[#444] dark:bg-[#1e1e1e] dark:text-slate-300'}`}
-              >
-                <ClipboardList className="h-4 w-4" />
-                Vertretungsplan
-              </button>
-            </div>
-          )}
-
           {step !== 3 ? (
             <form onSubmit={step === 2 ? handleLoginWithPin : handleNext} className={`auth-form ${step === 2 ? 'is-validated' : ''}`}>
               <div className="auth-field">
-                <User aria-hidden="true" />
+                <CalleIcon name="user" />
                 <input
                   type="text"
                   id="name"
@@ -237,6 +223,7 @@ export default function Home() {
                       setStep(1);
                       setPin('');
                       setError('');
+                      setVpOnly(false);
                     }
                   }}
                   placeholder="Benutzername"
@@ -262,7 +249,7 @@ export default function Home() {
               {step === 2 && (
                 <div className="pin-drawer">
                   <div className="auth-field">
-                    <Lock aria-hidden="true" />
+                    <CalleIcon name="lock" />
                     <input
                       type="password"
                       id="pin"
@@ -287,19 +274,13 @@ export default function Home() {
                     <span>{loading ? 'Wird geprüft …' : 'Anmelden'}</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
-                  <div className="auth-secondary">
-                    <button type="button" onClick={() => { setStep(1); setPin(''); setError(''); }}>
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                      <span>Anderer Benutzer</span>
-                    </button>
-                  </div>
                 </div>
               )}
             </form>
           ) : (
             <form onSubmit={handleRegister} className="auth-form">
               <div className="auth-field">
-                <Lock aria-hidden="true" />
+                <CalleIcon name="lock" />
                 <input
                   type="password"
                   id="pin"

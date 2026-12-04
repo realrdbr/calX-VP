@@ -23,6 +23,7 @@ ntfy-Basispfad setzen:
 CALENDAR_PUBLIC_URL=https://cal11.de
 VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de
 NTFY_PUBLIC_URL=https://cal11.de/notify
+NTFY_BASE_URL=https://cal11.de
 NTFY_BEHIND_PROXY=true
 APP_BIND_HOST=127.0.0.1
 COOKIE_SECURE=true
@@ -34,6 +35,8 @@ Setze `TLS_EMAIL` für Caddy. Die
 mitgelieferten Proxydateien verwenden `cal11.de` als Beispielhostname; bei
 einem anderen Host müssen sie entsprechend angepasst und die TLS-Zertifikate
 für genau diesen Host eingerichtet werden.
+`NTFY_PUBLIC_URL` enthält den öffentlichen `/notify`-Pfad der App; `NTFY_BASE_URL`
+ist dagegen nur die Origin, da ntfy selbst keine Pfade in dieser URL unterstützt.
 
 Der Proxy reicht `/<username>/vp/...` unverändert an den VP-Dienst weiter.
 Für ntfy entfernt er den Benutzerpräfix sowie `/notify`; ntfy selbst verwendet

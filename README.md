@@ -127,6 +127,8 @@ Mindestens:
 CALENDAR_PUBLIC_URL=https://cal11.de
 VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de
 NTFY_PUBLIC_URL=https://cal11.de/notify
+# ntfy base URL is the origin only; unlike NTFY_PUBLIC_URL, it has no /notify path.
+NTFY_BASE_URL=https://cal11.de
 NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
 TLS_EMAIL=deine-mail@beispiel.de

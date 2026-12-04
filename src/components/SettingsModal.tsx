@@ -6,6 +6,10 @@ import { X, Check, AlertCircle, Trash2, Plus } from 'lucide-react';
 interface Props {
   isOpen: boolean;
   onClose: () => void;
+  display?: 'modal' | 'page';
+  isAdmin?: boolean;
+  onOpenAdmin?: () => void;
+  onThemeModeChange?: (themeMode: 'system' | 'light' | 'dark') => void;
   preferences: UserPreferences;
   hasPin?: boolean;
   initialCourses?: string[];
@@ -13,7 +17,7 @@ interface Props {
   categories?: EventCategory[];
   defaultTab?: 'allgemein' | 'design' | 'kurse' | 'feedback';
   forcePinChange?: boolean;
-  onSave: (prefs: UserPreferences, newPin?: string, newCourses?: string[], oldPin?: string) => void;
+  onSave: (prefs: UserPreferences, newPin?: string, newCourses?: string[], oldPin?: string) => void | Promise<void>;
   username: string;
   onCategoriesChanged?: () => Promise<void> | void;
 }
@@ -21,6 +25,10 @@ interface Props {
 export default function SettingsModal({
   isOpen,
   onClose,
+  display = 'modal',
+  isAdmin = false,
+  onOpenAdmin,
+  onThemeModeChange,
   preferences,
   hasPin,
   initialCourses = [],
@@ -46,6 +54,9 @@ export default function SettingsModal({
   // Feedback state
   const [feedbackText, setFeedbackText] = useState('');
   const [feedbackStatus, setFeedbackStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const isPage = display === 'page';
 
   // Design / Allgemein State
   const [darkMode, setDarkMode] = useState(preferences.darkMode);
@@ -105,15 +116,18 @@ export default function SettingsModal({
     if (catId === 'FERIEN') setColorFerien(color);
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (forcePinChange && !/^\d{4}$/.test(newPin.trim())) {
       alert('Bitte lege zuerst eine neue vierstellige PIN fest.');
       setActiveTab('allgemein');
       return;
     }
-    onSave(
-      {
+    setSaving(true);
+    setSaveError('');
+    try {
+      await onSave(
+        {
         darkMode,
         themeMode,
         accentColor,
@@ -127,8 +141,14 @@ export default function SettingsModal({
       newPin.trim() !== '' ? newPin.trim() : undefined,
       Array.from(selectedCourses),
       oldPin.trim() !== '' ? oldPin.trim() : undefined
-    );
-    onClose();
+      );
+      onThemeModeChange?.(themeMode);
+      if (!isPage) onClose();
+    } catch (reason) {
+      setSaveError(reason instanceof Error ? reason.message : 'Einstellungen konnten nicht gespeichert werden.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleFeedbackSubmit = async () => {
@@ -241,24 +261,22 @@ export default function SettingsModal({
   );
 
   return (
-    <div className={`cal-modal fixed inset-0 z-50 flex items-center justify-center ${theme.overlay} p-3 sm:p-4`}>
+    <div className={isPage ? `settings-page ${theme.bgModal} ${theme.textMain}` : `cal-modal fixed inset-0 z-50 flex items-center justify-center ${theme.overlay} p-3 sm:p-4`}>
       <div
-        className={`cal-modal-panel ${theme.bgModal} shadow-lg w-full max-w-[880px] max-h-[92vh] border ${theme.border} rounded-lg flex flex-col md:flex-row overflow-hidden`}
+        className={`cal-modal-panel ${theme.bgModal} ${isPage ? 'settings-page-panel' : 'shadow-lg w-full max-w-[880px] max-h-[92vh] border rounded-lg'} ${theme.border} flex flex-col md:flex-row overflow-hidden`}
       >
         {/* MOBILE TOP HEADER */}
         <div className={`flex items-center justify-between px-4 py-3.5 border-b ${theme.border} md:hidden ${theme.bgSidebar}`}>
           <div className="flex items-center gap-2">
-            <span className="font-bold text-base text-gray-900 dark:text-white" style={{ color: isDark ? '#fff' : '#111' }}>
-              Einstellungen
-            </span>
+            <span className={`font-bold text-base ${theme.textMain}`}>Einstellungen</span>
           </div>
           <button
             type="button"
-            onClick={requestClose}
+            onClick={isPage ? onClose : requestClose}
             aria-label="Schließen"
             className={`p-1.5 rounded-lg ${theme.bgHover} ${theme.textMuted} hover:${theme.textMain} transition-colors`}
           >
-            <X className="w-5 h-5" />
+            {isPage ? <span className="settings-back-label">Zurück</span> : <X className="w-5 h-5" />}
           </button>
         </div>
 
@@ -266,7 +284,7 @@ export default function SettingsModal({
         <div
           className={`w-full md:w-60 ${theme.bgSidebar} border-b md:border-b-0 md:border-r ${theme.border} flex flex-row md:flex-col shrink-0 overflow-x-auto p-1.5 md:p-3 gap-1`}
         >
-          <div className={`px-3 py-3 font-bold text-lg ${theme.textMain} hidden md:block border-b ${theme.border} mb-2`}>
+          <div className={`hidden md:block px-3 py-3 font-bold text-lg ${theme.textMain} border-b ${theme.border} mb-2`}>
             Einstellungen
           </div>
 
@@ -303,11 +321,11 @@ export default function SettingsModal({
             </h2>
             <button
               type="button"
-              onClick={requestClose}
+              onClick={isPage ? onClose : requestClose}
               aria-label="Schließen"
               className={`p-1.5 rounded-lg ${theme.bgHover} ${theme.textFaint} hover:${theme.textMain} transition-colors`}
             >
-              <X className="w-5 h-5" />
+              {isPage ? <span className="settings-back-label">Zurück zum Kalender</span> : <X className="w-5 h-5" />}
             </button>
           </div>
 
@@ -375,6 +393,11 @@ export default function SettingsModal({
                         style={{ borderBottomColor: newPin.length > 0 ? accentColor : undefined }}
                       />
                     </div>
+                    {isAdmin && onOpenAdmin && (
+                      <button type="button" className="settings-admin-link" onClick={onOpenAdmin}>
+                        Administration öffnen
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -574,19 +597,21 @@ export default function SettingsModal({
 
             {/* MODAL FOOTER */}
             <div className={`flex items-center justify-end p-4 sm:p-5 border-t ${theme.border} ${theme.bgModal} gap-2`}>
+              {saveError && <p className="settings-save-error" role="alert">{saveError}</p>}
               <button
                 type="button"
                 onClick={requestClose}
                 className={`px-5 py-2.5 text-xs sm:text-sm font-semibold ${theme.textMuted} ${theme.bgHover} rounded-xl transition-colors cursor-pointer`}
               >
-                Abbrechen
+                {isPage ? 'Verwerfen' : 'Abbrechen'}
               </button>
               <button
                 type="submit"
+                disabled={saving}
                 className="px-6 py-2.5 text-xs sm:text-sm font-bold text-white rounded-xl transition-opacity hover:opacity-90 shadow-xs cursor-pointer"
                 style={{ backgroundColor: accentColor }}
               >
-                Speichern
+                {saving ? 'Speichert …' : 'Speichern'}
               </button>
             </div>
           </form>

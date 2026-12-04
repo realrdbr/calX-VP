@@ -2,7 +2,7 @@ import LegalLinks from './LegalLinks';
 import { UserPreferences } from '../types';
 import { FormEvent, useState } from 'react';
 import CalleLogo from './CalleLogo';
-import { API_URL } from '../lib/api';
+import { getApiUrl } from '../lib/api';
 
 export default function RequiredPin({ preferences }: { preferences: UserPreferences }) {
   const [pin, setPin] = useState('');
@@ -15,7 +15,7 @@ export default function RequiredPin({ preferences }: { preferences: UserPreferen
     if (!/^\d{4}$/.test(pin) || pin !== confirm) { setError('Bitte gib zweimal dieselbe vierstellige PIN ein.'); return; }
     setBusy(true); setError('');
     try {
-      const response = await fetch(`${API_URL}/api/pin`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin, pinConfirm: confirm }) });
+      const response = await fetch(`${getApiUrl()}/api/pin`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin, pinConfirm: confirm }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Speichern fehlgeschlagen.');
       window.location.reload();
@@ -31,7 +31,7 @@ export default function RequiredPin({ preferences }: { preferences: UserPreferen
       {error && <p role="alert" className="pin-error">{error}</p>}
       <button disabled={busy} className="pin-save">{busy ? 'Wird gespeichert …' : 'PIN sicher speichern'}</button>
       <LegalLinks themeMode={preferences.themeMode || (preferences.darkMode ? 'dark' : 'system')} />
-      <button type="button" className="mt-3 text-sm underline underline-offset-4" onClick={async () => { await fetch(`${API_URL}/api/logout`, { method: 'POST' }); window.location.href = '/'; }}>Abmelden</button>
+      <button type="button" className="mt-3 text-sm underline underline-offset-4" onClick={async () => { await fetch(`${getApiUrl()}/api/logout`, { method: 'POST' }); window.location.href = '/'; }}>Abmelden</button>
     </form>
   </main>;
 }

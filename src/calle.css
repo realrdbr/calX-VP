@@ -490,6 +490,18 @@
 .cal-modal .cal-modal-panel input:not([type="checkbox"]),
 .cal-modal .cal-modal-panel select,
 .cal-modal .cal-modal-panel textarea { border-radius: 12px; }
+.settings-page { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
+.settings-page-panel { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+.admin-page { display: flex; width: 100%; height: 100%; min-width: 0; min-height: 0; align-items: center; justify-content: center; overflow: hidden; }
+.admin-page-auth { width: min(100% - 32px, 480px); border: 1px solid var(--cal-border); border-radius: 20px; box-shadow: 0 16px 48px #10101818; }
+.admin-page-panel { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+.settings-back-label { padding: 0 7px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.settings-admin-link { padding: 10px 14px; border: 1px solid var(--cal-border); border-radius: 12px; background: var(--cal-surface); color: var(--cal-text); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.settings-admin-link:hover { border-color: var(--cal-pink); color: var(--cal-pink); }
+.settings-save-error { margin: 0 auto 0 0; color: #be123c; font-size: 13px; }
+.calendar-legend-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 13px 20px 2px; color: var(--cal-muted); font-size: 12px; font-weight: 650; }
+.calendar-legend-item { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.calendar-legend-item i { width: 9px; height: 9px; border-radius: 3px; }
 .info-dialog { border-radius: 20px; font-family: 'Space Grotesk', system-ui, sans-serif; }
 .info-dialog .info-submit { border-radius: 999px; background: var(--cal-pink); }
 
