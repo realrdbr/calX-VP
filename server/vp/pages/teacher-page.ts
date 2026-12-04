@@ -1,14 +1,14 @@
 import {
-  CALENDAR_PUBLIC_URL, COMMON_CSS, createScriptNonce, escapeHtml, formatWeekValue,
-  renderLegalLinks, renderThemeScript, renderThemeToggleButton,
-  renderTodayMarkerScript, safeHttpUrl,
+  COMMON_CSS, createScriptNonce, escapeHtml, formatWeekValue,
+  renderLegalLinks, renderThemeScript, renderTodayMarkerScript, renderVpNavigation,
 } from './web-utils.ts';
 import {
   TimetableLesson, TimetablePlan, WeekPlans, LessonsByPeriod, adjacentSchoolWeek,
   dateFromKey, dateIso, detailSignature, entriesOfWeek, formatDate, formatTime,
   formatTimestamp, formatTuple, getAbWeekLabel, hasValue, isCancelled,
   latestTimestampText, naturalCompare, normalizeTeacherLesson, renderDayInfoMarker,
-  renderLessonCell, renderLessonDetails, renderWeekNavigation as scheduleNavigation,
+  parseTimestamp, renderLessonCell, renderLessonDetails, renderPopupPositioningScript,
+  renderWeekNavigation as scheduleNavigation,
   weekTitle, weekVersion,
 } from './schedule-utils.ts';
 
@@ -27,12 +27,15 @@ export interface TeacherPageOptions {
   logoutCsrfToken?: string | null;
   canChangePin?: boolean;
   forcePinChange?: boolean;
+  isAdmin?: boolean;
+  adminMode?: boolean;
+  adminModeExpiresAt?: number | null;
   pinModalError?: string | null;
   pinModalChanged?: boolean;
   sessionUsername?: string | null;
   blockMode?: boolean;
   pageTitle?: string;
-  pageActive?: string;
+  pageActive?: 'classes' | 'teachers' | 'rooms' | 'notifications';
   pageContent?: string | null;
   pageNavigation?: string | null;
   nonce?: string;
@@ -198,6 +201,7 @@ export function renderTeacherWeekTable(
   showEmpty = false,
   showTeachers = false,
   normalWeekFor?: TeacherPageData['normalWeekFor'],
+  roomPerspective = false,
 ): string {
   const lessons = collectTeacherLessons(weekPlans, selectedTeacher, normalWeekFor);
   const values = entriesOfWeek(weekPlans);
@@ -211,9 +215,8 @@ export function renderTeacherWeekTable(
     const dayNames = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
     const todayClass = new Date().getDay() % 6 > 0 && dateIso(new Date()) === key ? ' class="day-head--today"' : '';
     const dayStatus = plan?.unterrichtsfrei ? '<small class="day-free-label">Unterrichtsfrei</small>' : '';
-    const stamp = plan?.zeitstempel
-      ? `<small>Planstand: ${escapeHtml(formatTimestamp(plan.zeitstempel))}</small>`
-      : '<small class="plan-placeholder--hidden" aria-hidden="true">Planstand: 00.00.0000 00:00</small>';
+    const planTimestamp = parseTimestamp(plan?.zeitstempel);
+    const stamp = planTimestamp ? `<small>Planstand: ${escapeHtml(formatTimestamp(planTimestamp))}</small>` : '';
     return `<th${todayClass} data-plan-date="${key}">${renderDayInfoMarker(plan)}<div class="day-head-marker"><span>${dayNames[date.getDay()]}</span><small>${formatDate(date)} </small>${dayStatus}${stamp}</div></th>`;
   }).join('');
   const periods = Array.from({ length: maxPeriod }, (_, index) => index + 1).filter(period => !blockMode || period % 2 === 1);
@@ -230,7 +233,7 @@ export function renderTeacherWeekTable(
           dayLessons = dayLessons.concat(second);
         }
       }
-      return `<td>${renderLessonCell(dayLessons, labels, showTeachers)}</td>`;
+      return `<td>${renderLessonCell(dayLessons, labels, showTeachers, roomPerspective)}</td>`;
     }).join('');
     return `<tr><th class="period-head">${blockMode ? (period + 1) / 2 : period}</th>${cells}</tr>`;
   }).join('');
@@ -289,25 +292,548 @@ export function renderTeacherPage(selectedDate: Date, selectedTeacher: string | 
   const version = weekVersion(week);
   const safeVersion = JSON.stringify(version).replace(/</g, '\\u003c');
   const versionScript = version ? `<script nonce="${escapeHtml(nonce)}">(() => {const initialVersion=${safeVersion};const checkUrl="/api/plan-version?woche=${formatWeekValue(selectedDate)}";setInterval(()=>fetch(checkUrl,{cache:"no-store"}).then(response=>response.json()).then(data=>{if(data.version!==initialVersion)location.reload()}).catch(()=>{}),5000);})();</script>` : '';
-  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icons/favicon.png" type="image/png"><title>${escapeHtml(pageTitle)}</title><style>${COMMON_CSS}.class-message{justify-content:space-between}.block-switch{display:inline-flex;align-items:center;gap:8px}.block-switch input{position:absolute;opacity:0}.block-switch-track{width:40px;height:22px;border:1px solid var(--border);border-radius:999px}.week-table thead th{position:relative}.day-info-marker{position:absolute}</style></head><body><main><header class="topbar"><div class="brand"><h1>${escapeHtml(pageTitle)}</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(pageActive, options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(title || `${formatDate(selectedDate, true)} ${getAbWeekLabel(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-teacher-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));document.querySelector('[data-teacher-block]')?.addEventListener('change',event=>{const target=new URLSearchParams({woche:event.currentTarget.dataset.date||'',lehrer:event.currentTarget.dataset.teacher||'',block:event.currentTarget.checked?'1':'0'});location.assign('/lehrer?'+target.toString())});document.querySelector('[data-room-block-url]')?.addEventListener('change',event=>location.assign(event.currentTarget.dataset.roomBlockUrl||'/raeume'));</script>${versionScript}</body></html>`;
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icons/favicon.png" type="image/png"><title>${escapeHtml(pageTitle)}</title><style>${COMMON_CSS}
+
+        main {
+            width: min(1320px, calc(100% - 24px));
+        }
+
+        .class-message {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .button-secondary {
+            background: var(--surface-muted);
+            color: var(--text);
+            border: 1px solid var(--border);
+        }
+
+        .block-switch { display:inline-flex; align-items:center; gap:8px; min-height:36px; margin-left:auto; color:var(--text); font-size:.82rem; font-weight:700; cursor:pointer; user-select:none; }
+        .block-switch input { position:absolute; opacity:0; width:1px; height:1px; }
+        .block-switch-track { width:40px; height:22px; padding:2px; border:1px solid var(--border); border-radius:999px; background:var(--surface-muted); transition:background .15s,border-color .15s; }
+        .block-switch-track span { display:block; width:16px; height:16px; border-radius:50%; background:var(--muted); transition:transform .15s,background .15s; }
+        .block-switch input:checked + .block-switch-track { background:var(--primary); border-color:var(--primary); }
+        .block-switch input:checked + .block-switch-track span { transform:translateX(18px); background:#fff; }
+        .block-switch input:focus-visible + .block-switch-track { outline:3px solid color-mix(in srgb, var(--primary) 35%, transparent); outline-offset:2px; }
+
+        .week-navigation {
+            display: grid;
+            grid-template-columns: minmax(190px, 1fr) minmax(240px, 1.25fr) minmax(190px, 1fr);
+            gap: 14px;
+            align-items: center;
+            width: 100%;
+        }
+
+        .week-nav-button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            min-height: 46px;
+            padding: 6px 10px;
+            border: 1px solid var(--border);
+            border-radius: 7px;
+            background: var(--surface-muted);
+            color: var(--text);
+            text-decoration: none;
+            font-weight: 900;
+        }
+
+        .week-nav-button--current {
+            background: var(--primary);
+            border-color: var(--primary);
+            color: white;
+        }
+
+        .week-nav-button--current:hover {
+            background: var(--primary-dark);
+            border-color: var(--primary-dark);
+        }
+
+        .week-nav-button:hover {
+            background: var(--surface);
+            border-color: var(--primary);
+        }
+
+        .week-nav-button small {
+            font-size: 0.85rem;
+        }
+
+        .week-table-wrap {
+            overflow-x: auto;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+
+        .week-table {
+            width: 100%;
+            min-width: 760px;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        .week-table th,
+        .week-table td {
+            border-bottom: 1px solid var(--border);
+            border-right: 1px solid var(--border);
+            padding: 6px;
+            vertical-align: top;
+        }
+
+        .week-table th:last-child,
+        .week-table td:last-child {
+            border-right: 0;
+        }
+
+        .week-table tr:last-child th,
+        .week-table tr:last-child td {
+            border-bottom: 0;
+        }
+
+        .week-table thead th {
+            background: var(--surface-muted);
+            font-size: 0.9rem;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .week-table thead th[data-plan-date] > *:not(.day-info-marker) {
+            position: relative;
+            z-index: 1;
+        }
+
+        .day-head-marker {
+            position: relative;
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            width: fit-content;
+            max-width: calc(100% - 4px);
+            margin: 0 auto;
+            padding: 0.22rem 0.88rem 0.26rem;
+            box-sizing: border-box;
+            line-height: 1.15;
+            overflow-wrap: anywhere;
+        }
+
+        .day-head-marker > * {
+            position: relative;
+            z-index: 1;
+        }
+
+        .week-table thead th.day-head--today::after {
+            content: "";
+            position: absolute;
+            right: 0;
+            top: 0;
+            left: 0;
+            height: 2px;
+            opacity: .72;
+            background: var(--primary);
+            pointer-events: none;
+        }
+
+        .week-table thead span,
+        .week-table thead small {
+            display: block;
+        }
+
+        .week-table thead small {
+            color: var(--muted);
+            font-weight: 700;
+            max-width: 100%;
+            overflow-wrap: anywhere;
+        }
+
+        .week-table thead .day-free-label {
+            color: var(--primary);
+        }
+
+        .period-head {
+            width: 44px;
+            background: var(--surface-muted);
+            text-align: center;
+            font-weight: 900;
+        }
+
+        .week-empty {
+            min-height: 58px;
+            display: grid;
+            place-items: center;
+            color: var(--muted);
+            font-weight: 700;
+        }
+
+        .week-lesson {
+            position: relative;
+            margin-bottom: 6px;
+        }
+
+        .week-lesson:last-child {
+            margin-bottom: 0;
+        }
+
+        .week-lesson summary {
+            display: grid;
+            gap: 2px;
+            min-height: 58px;
+            padding: 7px;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            background: transparent;
+            list-style: none;
+            cursor: pointer;
+        }
+
+        .week-lesson summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .week-lesson--changed summary {
+            background: var(--changed-bg);
+            border-color: var(--changed-border);
+        }
+
+        .week-lesson--partial summary {
+            background: var(--medium-bg);
+            border-color: var(--medium-border);
+        }
+
+        .week-lesson .changed-field,
+        .popup-row .changed-field {
+            color: var(--bad-text);
+        }
+
+        .week-lesson.popup-fixed {
+            z-index: 60;
+        }
+
+        .week-lesson strong,
+        .week-lesson span {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .week-lesson strong {
+            font-size: 0.88rem;
+        }
+
+        .week-lesson span {
+            color: var(--muted);
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+
+        .popup-content {
+            position: absolute;
+            z-index: 20;
+            left: 0;
+            top: calc(100% + 6px);
+            width: min(310px, calc(100vw - 32px));
+            padding: 14px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+        }
+
+        .week-lesson.popup-open-up .popup-content {
+            top: auto;
+            bottom: calc(100% + 6px);
+        }
+
+        .week-lesson.popup-open-left .popup-content {
+            right: 0;
+            left: auto;
+        }
+
+        .week-lesson.popup-fixed .popup-content {
+            position: fixed;
+            z-index: 61;
+            top: var(--popup-top);
+            right: auto;
+            bottom: auto;
+            left: var(--popup-left);
+            transform: none;
+            max-height: calc(100vh - 24px);
+            overflow-y: auto;
+        }
+
+        .popup-row {
+            display: grid;
+            grid-template-columns: 78px 1fr;
+            gap: 10px;
+            padding: 7px 0;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .popup-row:last-child {
+            border-bottom: 0;
+        }
+
+        .popup-row span {
+            color: var(--muted);
+            font-size: 0.82rem;
+            font-weight: 800;
+        }
+
+        .popup-row strong {
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+
+        .day-info-marker {
+            position: absolute;
+            top: 4px;
+            right: 4px;
+            z-index: 3;
+            margin: 0;
+        }
+
+        .day-info-marker summary {
+            display: grid;
+            place-items: center;
+            width: 16px;
+            height: 16px;
+            min-height: 0;
+            min-width: 0;
+            flex: none;
+            box-sizing: border-box;
+            padding: 0;
+            border: 1px solid var(--border);
+            border-radius: 50%;
+            background: var(--surface-muted);
+            color: var(--primary);
+            font-size: 0.68rem;
+            font-weight: 900;
+            font-style: italic;
+            line-height: 1;
+            cursor: pointer;
+            list-style: none;
+        }
+
+        .day-info-marker summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .day-info-popup {
+            left: 50%;
+            transform: translateX(-50%);
+            max-height: min(320px, calc(100vh - 24px));
+            overflow-y: auto;
+            text-align: left;
+            white-space: normal;
+        }
+
+        .week-lesson.day-info-marker.popup-open-left .popup-content {
+            right: auto;
+        }
+
+        .day-info-popup p {
+            margin: 0 0 8px;
+            font-size: 0.82rem;
+            line-height: 1.4;
+        }
+
+        .day-info-popup p:last-child {
+            margin-bottom: 0;
+        }
+
+        @media (max-width: 900px) {
+            main {
+                width: min(100% - 14px, 900px);
+            }
+
+            .week-table {
+                min-width: 0;
+            }
+
+            .week-table th,
+            .week-table td {
+                padding: 4px;
+            }
+
+            .period-head {
+                width: 32px;
+                font-size: 0.78rem;
+            }
+
+            .week-table thead th {
+                font-size: 0.74rem;
+            }
+
+            .day-head-marker {
+                max-width: calc(100% - 2px);
+                padding: 0.16rem 0.44rem 0.18rem;
+            }
+
+            .week-table thead small {
+                font-size: 0.66rem;
+            }
+
+            .week-lesson summary {
+                min-height: 48px;
+                padding: 5px;
+            }
+
+            .day-info-marker summary {
+                width: 16px;
+                height: 16px;
+                min-height: 0;
+                padding: 0;
+                border-radius: 50%;
+            }
+
+            .week-lesson strong {
+                font-size: 0.72rem;
+            }
+
+            .week-lesson span {
+                font-size: 0.62rem;
+            }
+
+            .week-empty {
+                min-height: 48px;
+                font-size: 0.7rem;
+            }
+        }
+
+        @media (max-width: 620px) {
+            main {
+                width: calc(100% - 8px);
+                padding: 10px 0;
+            }
+
+            .brand h1 {
+                font-size: 1.55rem;
+            }
+
+            .brand p,
+            .meta {
+                font-size: 0.82rem;
+            }
+
+            .panel,
+            .message {
+                padding: 12px;
+                border-radius: 14px;
+            }
+
+            .class-message {
+                display: grid;
+                grid-template-columns: 1fr auto;
+                align-items: center;
+            }
+
+            .class-message .block-switch { justify-self: end; margin-left: 0; }
+
+            .class-message .class-select {
+                grid-column: 1 / -1;
+                width: 100%;
+            }
+
+            .week-navigation {
+                grid-template-columns: 1fr 1.25fr 1fr;
+                gap: 10px;
+            }
+
+            .week-nav-button {
+                min-height: 48px;
+                padding: 6px 8px;
+                gap: 4px;
+            }
+
+            .week-nav-button small {
+                font-size: 0.72rem;
+            }
+
+            .week-table-wrap {
+                border-radius: 12px;
+            }
+
+            .week-table th,
+            .week-table td {
+                padding: 3px;
+            }
+
+            .period-head {
+                width: 26px;
+                font-size: 0.68rem;
+            }
+
+            .week-table thead th {
+                font-size: 0.66rem;
+            }
+
+            .day-head-marker {
+                display: flex;
+                width: 100%;
+                max-width: 100%;
+                padding: 0.1rem 0.08rem 0.12rem;
+            }
+
+            .week-table thead small {
+                font-size: 0.58rem;
+            }
+
+            .week-lesson summary {
+                min-height: 42px;
+                padding: 4px;
+            }
+
+            .day-info-marker summary {
+                width: 16px;
+                height: 16px;
+                min-height: 0;
+                padding: 0;
+                border-radius: 50%;
+            }
+
+            .week-lesson strong {
+                font-size: 0.64rem;
+            }
+
+            .week-lesson span {
+                font-size: 0.56rem;
+            }
+
+            .week-empty {
+                min-height: 42px;
+                font-size: 0.62rem;
+            }
+
+            .popup-content {
+                width: min(340px, calc(100vw - 24px));
+            }
+        }
+    </style></head><body><main><header class="topbar"><div class="brand"><h1>${escapeHtml(pageTitle)}</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(pageActive, options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(title || `${formatDate(selectedDate, true)} ${getAbWeekLabel(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}${renderPopupPositioningScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-teacher-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));document.querySelector('[data-teacher-block]')?.addEventListener('change',event=>{const target=new URLSearchParams({woche:event.currentTarget.dataset.date||'',lehrer:event.currentTarget.dataset.teacher||'',block:event.currentTarget.checked?'1':'0'});location.assign('/lehrer?'+target.toString())});document.querySelector('[data-room-block-url]')?.addEventListener('change',event=>location.assign(event.currentTarget.dataset.roomBlockUrl||'/raeume'));</script>${versionScript}</body></html>`;
 }
 
 function renderIdentity(username?: string | null): string {
   return username ? `<div class="session-user-identity" title="Aktuell angemeldet"><span>${escapeHtml(username)}</span></div>` : '';
 }
 
-function renderNavigation(active: string, options: TeacherPageOptions, nonce: string): string {
+function renderNavigation(active: 'classes' | 'teachers' | 'rooms' | 'notifications', options: TeacherPageOptions, nonce: string): string {
   const csrf = options.logoutCsrfToken;
-  const names: Array<[string, string, string]> = [
-    ['classes', '/', 'Klassen'], ['teachers', '/lehrer', 'Lehrer'], ['rooms', '/raeume', 'Räume'], ['notifications', '/abos', 'Ankündigungen'],
-  ];
-  const links = names.map(([key, href, label]) => `<a${active === key ? ' class="active"' : ''} href="${href}">${label}</a>`).join('');
-  const logout = csrf ? `<form method="post" action="/logout"><input type="hidden" name="csrf_token" value="${escapeHtml(csrf)}"><button type="submit">Abmelden</button></form>` : '';
   const canChangePin = Boolean(options.canChangePin && csrf);
   const pin = canChangePin ? renderPinModal(csrf!, options, nonce) : '';
-  const accountAction = canChangePin ? '<button type="button" data-pin-modal-open>PIN ändern</button>'
-    : `<a class="nav-link nav-link--calendar" href="${escapeHtml(safeHttpUrl(CALENDAR_PUBLIC_URL))}">Kalender</a>`;
-  return `<nav class="nav" data-session-user="${escapeHtml(options.sessionUsername ?? '')}"><div class="nav-group">${links}</div><div class="nav-group">${accountAction}${logout}${renderThemeToggleButton()}</div></nav>${pin}`;
+  return renderVpNavigation({
+    active,
+    sessionUsername: options.sessionUsername,
+    csrfToken: csrf,
+    canChangePin,
+    isAdmin: options.isAdmin,
+    adminMode: options.adminMode,
+    adminModeExpiresAt: options.adminModeExpiresAt,
+    pinModal: pin,
+  });
 }
 
 function renderPinModal(csrf: string, options: TeacherPageOptions, nonce: string): string {

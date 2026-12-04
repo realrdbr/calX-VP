@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  isSharedVpBootstrapRoute,
+  isVpReactPageRequest,
+  isVpReactPageRoute,
+  normalizeNtfyRoute,
+  normalizeUsernameRoute,
+  prefixRootRelativeUrls,
+} from '../server/usernameRoute.ts';
+
+test('username routes preserve query strings while stripping only the service prefix', () => {
+  assert.deepEqual(normalizeUsernameRoute('/Student/calendar/api/events?week=1', 'calendar'), {
+    username: 'Student',
+    prefix: '/Student/calendar',
+    rewrittenUrl: '/api/events?week=1',
+  });
+
+  test('named VP React pages bypass the backend proxy only for page requests', () => {
+    assert.equal(isVpReactPageRoute('/alice/vp/abos'), true);
+    assert.equal(isVpReactPageRoute('/alice/vp/api/react/abos'), false);
+    assert.equal(isVpReactPageRoute('/invalid%2Fuser/vp/'), false);
+    assert.equal(isVpReactPageRequest('GET', '/alice/vp/lehrer?woche=2026-W01'), true);
+    assert.equal(isVpReactPageRequest('POST', '/alice/vp/lehrer'), false);
+  });
+  assert.deepEqual(normalizeUsernameRoute('/alice/vp', 'vp'), {
+    username: 'alice',
+    prefix: '/alice/vp',
+    rewrittenUrl: '/',
+  });
+  assert.equal(normalizeUsernameRoute('/alice/calendarish', 'calendar'), null);
+  assert.equal(normalizeUsernameRoute('/alice%2Fadmin/calendar', 'calendar'), null);
+});
+
+test('ntfy routes strip only the optional user and notify prefixes', () => {
+  assert.equal(normalizeNtfyRoute('/alice/notify/topic/messages?poll=1'), '/topic/messages?poll=1');
+  assert.equal(normalizeNtfyRoute('/notify/topic'), '/topic');
+  assert.equal(normalizeNtfyRoute('/alice/notify'), '/');
+  assert.equal(normalizeNtfyRoute('/alice%2Fadmin/notify/topic'), null);
+  assert.equal(normalizeNtfyRoute('/notification/topic'), null);
+});
+
+test('VP page URLs are prefixed without changing external URLs or cookie paths', () => {
+  const html = `<a href="/lehrer">Lehrer</a><script>fetch('/api/session-status');</script><code>Path=/</code><a href="https://example.test/">Extern</a>`;
+  const prefixed = prefixRootRelativeUrls(html, '/alice/vp');
+  assert.match(prefixed, /href="\/alice\/vp\/lehrer"/);
+  assert.match(prefixed, /fetch\('\/alice\/vp\/api\/session-status'\)/);
+  assert.match(prefixed, /Path=\/</);
+  assert.match(prefixed, /href="https:\/\/example\.test\/"/);
+});
+
+test('VP-only mode keeps only shared login, account-check, and legal bootstrap routes available', () => {
+  assert.equal(isSharedVpBootstrapRoute('GET', '/login'), true);
+  assert.equal(isSharedVpBootstrapRoute('GET', '/api/check'), true);
+  assert.equal(isSharedVpBootstrapRoute('GET', '/api/session'), true);
+  assert.equal(isSharedVpBootstrapRoute('GET', '/datenschutz'), true);
+  assert.equal(isSharedVpBootstrapRoute('POST', '/api/login'), false);
+  assert.equal(isSharedVpBootstrapRoute('GET', '/api/events'), false);
+  assert.equal(isSharedVpBootstrapRoute('GET', '/alice/calendar'), false);
+});

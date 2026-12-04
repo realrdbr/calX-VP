@@ -1,39 +1,51 @@
-# Reverse-proxy templates
+# Gemeinsamer Reverse-Proxy-Einstieg
 
-These templates expose the application and notification service:
+Der Proxy stellt Kalender, Vertretungsplan und ntfy über einen öffentlichen
+Host und Port bereit:
 
-- `cal11.de` -> Kalender (Node/React) on `app:3000`
-- `notify.cal11.de` -> ntfy on `ntfy:80`
+- `https://cal11.de/<username>/calendar`
+- `https://cal11.de/<username>/vp/` (Klassen)
+- `https://cal11.de/<username>/vp/lehrer`
+- `https://cal11.de/<username>/vp/raeume`
+- `https://cal11.de/<username>/vp/abos`
+- `https://cal11.de/<username>/notify/<topic>`
 
-The Vertretungsplan is served directly by the calendar application at `/vp/`.
-The former `vp.cal11.de` hostname redirects to that route.
+Kalender, VP und ntfy bleiben interne Dienste. Sämtliche Web-Routen durchlaufen
+den Kalender-Einstieg; der VP- und Kalender-Login teilt Sessions, während
+VP-only-Konten weiterhin auf den Vertretungsplan beschränkt bleiben.
 
-Replace the example hostnames and certificate settings first. Set these values in `.env`:
+## Konfiguration
+
+In `.env` dieselbe öffentliche Origin für Kalender und VP sowie den
+ntfy-Basispfad setzen:
 
 ```dotenv
 CALENDAR_PUBLIC_URL=https://cal11.de
-VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de/vp
-NTFY_PUBLIC_URL=https://notify.cal11.de
+VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de
+NTFY_PUBLIC_URL=https://cal11.de/notify
 NTFY_BEHIND_PROXY=true
 APP_BIND_HOST=127.0.0.1
-NTFY_BIND_HOST=127.0.0.1
 COOKIE_SECURE=true
+COOKIE_DOMAIN=
 ```
 
-Die Anwendung und der Vertretungsplan teilen dieselbe Herkunft und Session.
-`COOKIE_DOMAIN` ist bei einem gemeinsamen Host normalerweise nicht erforderlich.
+`COOKIE_DOMAIN` bleibt leer: alle Anwendungen laufen auf demselben Host.
+Setze `TLS_EMAIL` für Caddy. Die
+mitgelieferten Proxydateien verwenden `cal11.de` als Beispielhostname; bei
+einem anderen Host müssen sie entsprechend angepasst und die TLS-Zertifikate
+für genau diesen Host eingerichtet werden.
 
-Compose fixes server-side delivery to `http://ntfy-delivery` on the separate internal network; do not replace it with the public domain. Client subscriptions continue to use `https://notify.cal11.de`. Set `NTFY_BEHIND_PROXY=true` in `.env` when the proxy is the public entry point. The proxy must pass WebSocket upgrades and must not buffer ntfy streaming responses. Do not expose port 8090 publicly; the Compose template binds it to localhost.
+Der Proxy reicht `/<username>/vp/...` unverändert an den VP-Dienst weiter.
+Für ntfy entfernt er den Benutzerpräfix sowie `/notify`; ntfy selbst verwendet
+`/notify` als Basispfad. Die ntfy-ACLs und Topic-Zugangsdaten bleiben aktiv.
+Die ntfy-App benötigt weiterhin die eigenen Zugangsdaten des Nutzers.
 
-For nginx, the calendar vhost in [nginx.conf](/home/rdbr/PycharmProjects/jahrgangskalender/proxy/nginx.conf) already includes upload-safe settings for `/api/upload` (`client_max_body_size 15m`, `proxy_request_buffering off`). Keep this when adjusting templates, otherwise uploads can fail with HTTP 413.
+## Ports und Start
 
-Kalender und VP lesen `TRUSTED_PROXIES`. Compose übergibt die Einstellung an beide
-Dienste und aktiviert `TRUST_DOCKER_GATEWAY`: Innerhalb der Container wird ausschließlich
-die konkrete IPv4-Standardgateway-Adresse aus der Routingtabelle vertraut. Damit
-funktioniert ein Host-nginx über die an Loopback gebundenen Docker-Ports, ohne pauschal
-private Netze freizugeben. Der optionale Caddy wird über `TRUSTED_PROXY_HOSTS=proxy`
-aufgelöst; seine konkreten Adressen werden regelmäßig aktualisiert. Für externe
-Proxycontainer eigene kontrollierte DNS-Namen oder exakte IPs eintragen.
+Die öffentlichen Hostports 80/443 gehören ausschließlich dem Reverse Proxy.
+Alle Webpfade werden an denselben App-Einstieg auf `CAL11_PORT` weitergereicht.
+Die App proxyt VP und ntfy im internen Docker-Netz; Compose veröffentlicht
+keine direkten Host-Ports für diese Backends.
 
 Alle Backend-Ports müssen von außen unzugänglich sein (`APP_BIND_HOST` und
 `NTFY_BIND_HOST` jeweils `127.0.0.1`). Andernfalls kann bei Docker-Portweiterleitung
@@ -44,36 +56,41 @@ betrieben werden; `insecure` bleibt `false`, ohne pauschale `trustedIPs`. Bei ei
 zusätzlichen vorgeschalteten CDN sind dessen konkrete Vertrauensgrenzen gesondert
 zu konfigurieren; die Beispiele behandeln den direkt erreichbaren Edge-Proxy.
 
-Nach Änderungen Container neu erstellen und den tatsächlich installierten Hostproxy
-prüfen und neu laden. `.env` und Repositoryvorlagen aktualisieren keine außerhalb
-des Projekts liegende nginx-Konfiguration automatisch.
+Mit dem mitgelieferten Caddy:
 
-The ntfy iOS flow still requires `upstream-base-url: "https://ntfy.sh"` in `ntfy/server.yml`, plus the user's ntfy credentials in the mobile app. The topic link opens the web view, but it does not carry authentication.
+```sh
+./start-all.sh docker-proxy
+```
 
-Sources:
+Für einen Host-nginx `./start-all.sh docker` verwenden und die
+`proxy/nginx.conf`-Regeln in die bestehende HTTPS-Site übernehmen. Dabei die
+TLS-Zertifikate, Upload-Grenze und `proxy_request_buffering off` für
+Kalender-Uploads sowie WebSocket- und Streaming-Einstellungen beibehalten.
+Vor dem Reload `nginx -t` ausführen. `.env.example` und
+Repositoryvorlagen ändern keine außerhalb des Projekts installierte
+nginx-Konfiguration automatisch.
 
-- https://docs.ntfy.sh/config/#behind-a-proxy-tls-etc
-- https://docs.ntfy.sh/config/#ios-instant-notifications
-- https://nginx.org/en/docs/http/websocket.html
-- https://httpd.apache.org/docs/2.4/mod/mod_proxy.html
-- https://caddyserver.com/docs/caddyfile/directives/reverse_proxy
+Der interne VP-Versand muss in Compose weiterhin `http://ntfy-delivery` über
+das separate interne Docker-Netz verwenden. Er darf nicht auf die öffentliche
+ntfy-URL umgestellt werden.
 
-For production with nginx running on the Docker host, use `./start-all.sh docker`
-(the `docker-proxy` mode starts the optional Caddy service and would compete for
-ports 80/443). Keep the existing production TLS certificate directives when
-applying the proxy template. Validate the installed configuration with `nginx -t`
-before reloading nginx. The internal publisher URL is independent of nginx and
-must remain `http://ntfy-delivery` in Compose.
+Kalender und VP vertrauen weitergeleiteten Client-Adressen nur über die
+konfigurierten Proxy-Adressen. Caddy wird über `TRUSTED_PROXY_HOSTS=proxy`
+aufgelöst; für Host-nginx bleibt die konkrete Docker-Gateway-Adresse
+freigegeben. Proxy und CDN müssen eingehende Forwarding-Header überschreiben;
+keine ganzen privaten Netze pauschal als vertrauenswürdig konfigurieren.
 
-Automatisierte TypeScript-Tests prüfen die Proxy-Vertrauenskette, Login-Sperren,
-ntfy-ACLs und die sichere Routingkonfiguration:
+Die bisherigen öffentlichen Hosts `vp.cal11.de` und `notify.cal11.de` sind
+nicht mehr Teil der Proxyvorlagen. Alte URLs werden gemäß Migrationsvorgabe
+nicht weitergeleitet.
+
+Automatisierte Tests prüfen Proxy-Vertrauen, Sitzungsschutz und
+Anwendungsrouten:
 
 ```sh
 npm test
 ```
 
-Diese Tests ersetzen keinen vollständigen Live-Test der installierten
-Proxykonfiguration. Vor dem Produktivbetrieb müssen die aktuelle Anwendung und
-Compose-Einstellungen übernommen, die tatsächlich installierte nginx-Konfiguration
-mit `nginx -t` geprüft und nginx anschließend neu geladen werden. Ein zusätzlich
-vorgeschalteter Proxy oder CDN muss separat konfiguriert und geprüft werden.
+Tests ersetzen keinen Live-Test der installierten Proxykonfiguration. Vor
+Produktivbetrieb die aktualisierten Container übernehmen, die installierte
+Konfiguration testen und anschließend den Proxy neu laden.

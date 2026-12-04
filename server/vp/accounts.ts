@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import mysql from 'mysql2/promise';
 import argon2 from 'argon2';
+import type { SavedPlanFilter } from './types.ts';
 
 export const LOGIN_WINDOW_MS = 15 * 60_000;
 export const LOGIN_LOCK_BASE_MS = 5 * 60_000;
@@ -542,6 +543,7 @@ export class AccountStore {
       );
       CREATE TABLE IF NOT EXISTS user_selected_classes(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,class_name TEXT NOT NULL,PRIMARY KEY(user_id,class_name));
       CREATE TABLE IF NOT EXISTS user_subject_selections(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,class_name TEXT NOT NULL,subject_key TEXT NOT NULL,PRIMARY KEY(user_id,class_name,subject_key));
+      CREATE TABLE IF NOT EXISTS user_named_plan_filters(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 32),class_name TEXT NOT NULL,subject_keys_json TEXT NOT NULL,PRIMARY KEY(user_id,name));
       CREATE TABLE IF NOT EXISTS user_selected_teachers(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,teacher_name TEXT NOT NULL,PRIMARY KEY(user_id,teacher_name));
       CREATE TABLE IF NOT EXISTS user_notification_settings(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,settings_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,csrf_token TEXT NOT NULL,expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
@@ -573,6 +575,12 @@ export class AccountStore {
       this.addSqliteColumn(db, 'notification_deliveries', 'deleted_at', 'TEXT DEFAULT NULL');
       this.addSqliteColumn(db, 'vp_only_users', 'must_change_pin', 'INTEGER NOT NULL DEFAULT 1');
       this.addSqliteColumn(db, 'vp_only_users', 'info_acknowledged', 'INTEGER NOT NULL DEFAULT 0');
+      const oldFilterSlots = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='user_saved_plan_filters'").get();
+      if (oldFilterSlots) {
+        db.exec(`INSERT OR IGNORE INTO user_named_plan_filters(user_id,name,class_name,subject_keys_json)
+          SELECT user_id,'Preset '||slot,class_name,subject_keys_json FROM user_saved_plan_filters WHERE slot BETWEEN 1 AND 3;
+          DROP TABLE user_saved_plan_filters;`);
+      }
       const legacy = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='user_subjects'").get();
       if (legacy) {
         db.exec('INSERT OR IGNORE INTO user_subject_selections(user_id,class_name,subject_key) SELECT s.user_id,u.class_name,s.subject_key FROM user_subjects s JOIN users u ON u.id=s.user_id; DROP TABLE user_subjects;');
@@ -593,6 +601,7 @@ export class AccountStore {
       `CREATE TABLE IF NOT EXISTS vp_users(id BIGINT AUTO_INCREMENT PRIMARY KEY,username VARCHAR(64) NOT NULL UNIQUE,pin_hash VARCHAR(255) NOT NULL DEFAULT '',class_name VARCHAR(64) NOT NULL,active TINYINT(1) NOT NULL DEFAULT 1,ntfy_topic VARCHAR(255) NOT NULL UNIQUE,ntfy_username VARCHAR(255) NOT NULL UNIQUE,ntfy_password_encrypted LONGBLOB NOT NULL,info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,created_at VARCHAR(40) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS vp_user_selected_classes(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,class_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_user_subject_selections(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,subject_key VARCHAR(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,PRIMARY KEY(user_id,class_name,subject_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS vp_user_named_plan_filters(user_id BIGINT NOT NULL,name VARCHAR(32) NOT NULL,class_name VARCHAR(64) NOT NULL,subject_keys_json LONGTEXT NOT NULL,PRIMARY KEY(user_id,name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_user_teacher_selections(user_id BIGINT NOT NULL,teacher_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,teacher_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_user_notification_settings(user_id BIGINT PRIMARY KEY,settings_json LONGTEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS app_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_app_sessions_user(username),INDEX idx_app_sessions_expiry(expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -602,6 +611,12 @@ export class AccountStore {
       `CREATE TABLE IF NOT EXISTS vp_notification_deliveries(user_id BIGINT NOT NULL,event_key VARCHAR(255) NOT NULL,delivered_at VARCHAR(40) NOT NULL,deleted_at VARCHAR(40) DEFAULT NULL,PRIMARY KEY(user_id,event_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     ];
     for (const statement of statements) await connection.exec(statement);
+    const oldFilterSlots = await connection.query("SHOW TABLES LIKE 'vp_user_saved_plan_filters'");
+    if (oldFilterSlots.rows.length) {
+      await connection.query(`INSERT IGNORE INTO vp_user_named_plan_filters(user_id,name,class_name,subject_keys_json)
+        SELECT user_id,CONCAT('Preset ',slot),class_name,subject_keys_json FROM vp_user_saved_plan_filters WHERE slot BETWEEN 1 AND 3`);
+      await connection.query('DROP TABLE vp_user_saved_plan_filters');
+    }
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_users ADD COLUMN pin_hash VARCHAR(255) NOT NULL DEFAULT ''"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_users ADD COLUMN info_acknowledged TINYINT(1) NOT NULL DEFAULT 0"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN must_change_pin TINYINT(1) NOT NULL DEFAULT 1"));
@@ -1328,6 +1343,61 @@ export class AccountStore {
         (result[className] ??= new Set()).add(asString(row.subject_key));
       }
       return [result, rows.length > 0];
+    });
+  }
+
+  async getSavedPlanFilters(userId: number): Promise<SavedPlanFilter[]> {
+    return this.withConnection(async db => {
+      const rows = (await db.query(
+        `SELECT name,class_name,subject_keys_json FROM ${this.backend.kind === 'sqlite' ? 'user_named_plan_filters' : 'vp_user_named_plan_filters'} WHERE user_id=? ORDER BY name`,
+        [userId],
+      )).rows;
+      const filters: SavedPlanFilter[] = [];
+      for (const row of rows) {
+        const name = asString(row.name).trim();
+        const className = asString(row.class_name).trim();
+        let subjectKeys: unknown;
+        try {
+          subjectKeys = JSON.parse(asString(row.subject_keys_json));
+        } catch (error) {
+          throw new Error('Gespeicherte VP-Filterdaten sind beschädigt.', { cause: error });
+        }
+        if (!name || name.length > 32 || !className || className.length > 64 || !Array.isArray(subjectKeys)
+          || subjectKeys.some(value => typeof value !== 'string' || !value.startsWith('subject:') || value.length > 160)) {
+          throw new Error('Gespeicherte VP-Filterdaten sind ungültig.');
+        }
+        filters.push({ name, class_name: className, subject_keys: [...new Set(subjectKeys)] as string[] });
+      }
+      return filters;
+    });
+  }
+
+  async savePlanFilter(userId: number, filter: SavedPlanFilter): Promise<void> {
+    const name = filter.name.trim();
+    const className = filter.class_name.trim();
+    const subjectKeys = [...new Set(filter.subject_keys)];
+    if (!name || name.length > 32 || !className || className.length > 64
+      || subjectKeys.length > 128
+      || subjectKeys.some(value => typeof value !== 'string' || !value.startsWith('subject:') || value.length > 160)) {
+      throw new ValueError('Der gespeicherte Filter ist ungültig.');
+    }
+    await this.withConnection(async db => {
+      const table = this.backend.kind === 'sqlite' ? 'user_named_plan_filters' : 'vp_user_named_plan_filters';
+      const sql = this.backend.kind === 'sqlite'
+        ? `INSERT INTO ${table}(user_id,name,class_name,subject_keys_json) VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET class_name=excluded.class_name,subject_keys_json=excluded.subject_keys_json`
+        : `INSERT INTO ${table}(user_id,name,class_name,subject_keys_json) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE class_name=VALUES(class_name),subject_keys_json=VALUES(subject_keys_json)`;
+      await db.query(sql, [userId, name, className, JSON.stringify(subjectKeys)]);
+    });
+  }
+
+  async deletePlanFilter(userId: number, name: string): Promise<void> {
+    const normalizedName = name.trim();
+    if (!normalizedName || normalizedName.length > 32) throw new ValueError('Das Preset ist ungültig.');
+    await this.withConnection(async db => {
+      await db.query(
+        `DELETE FROM ${this.backend.kind === 'sqlite' ? 'user_named_plan_filters' : 'vp_user_named_plan_filters'} WHERE user_id=? AND name=?`,
+        [userId, normalizedName],
+      );
     });
   }
 

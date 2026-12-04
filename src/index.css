@@ -2,6 +2,12 @@
 @import "../public/legal-ui.css";
 @import "./calle.css";
 
+@view-transition { navigation: auto; }
+::view-transition-old(page-dock) { animation: dock-page-exit .18s ease both; }
+::view-transition-new(page-dock) { animation: dock-page-enter .34s cubic-bezier(.22, 1, .36, 1) both; }
+@keyframes dock-page-exit { to { opacity: .7; transform: scale(.97); } }
+@keyframes dock-page-enter { from { opacity: .65; transform: scale(.94); } to { opacity: 1; transform: scale(1); } }
+
 @layer base {
   html,
   body,

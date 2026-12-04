@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import info from '../../public/info.json';
+import { API_URL } from '../lib/api';
 
 interface Props {
   isOpen: boolean;
@@ -17,7 +18,7 @@ export default function InfoModal({ isOpen, onClose, themeMode = 'system', requi
   useEffect(() => {
     if (isOpen) {
       if (dialog.current && !dialog.current.open) dialog.current.showModal();
-      fetch('/api/legal').then(r => { if (!r.ok) throw new Error(); return r.json(); })
+      fetch(`${API_URL}/api/legal`).then(r => { if (!r.ok) throw new Error(); return r.json(); })
         .then(data => setSupportMail(data.supportMail)).catch(() => setSupportMail('Kontakt derzeit nicht verfügbar'));
     } else if (dialog.current?.open) dialog.current.close();
   }, [isOpen]);

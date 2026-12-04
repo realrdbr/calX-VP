@@ -6,11 +6,13 @@ import { X, ShieldCheck, Search, ShieldAlert, KeyRound, Check, Trash2, Plus, Gri
 interface Props {
   isOpen: boolean;
   onClose: () => void;
+  isAdminMode?: boolean;
   username: string;
   preferences: UserPreferences;
+  onAdminModeEnabled?: (expiresAt: number) => void;
 }
 
-export default function AdminModal({ isOpen, onClose, username, preferences }: Props) {
+export default function AdminModal({ isOpen, onClose, isAdminMode = false, username, preferences, onAdminModeEnabled }: Props) {
   const [activeTab, setActiveTab] = useState<'users' | 'categories' | 'courses'>('users');
   const [users, setUsers] = useState<{ username: string; status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'ADMIN' | 'VP_ONLY', isAdmin?: boolean, vpOnly?: boolean }[]>([]);
   const [categories, setCategories] = useState<EventCategory[]>([]);
@@ -41,6 +43,10 @@ export default function AdminModal({ isOpen, onClose, username, preferences }: P
       loadData(adminToken);
     }
   }, [isOpen, isAuthenticated, adminToken]);
+
+  useEffect(() => {
+    if (isOpen && isAdminMode && !isAuthenticated) setIsAuthenticated(true);
+  }, [isOpen, isAdminMode, isAuthenticated]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -101,6 +107,7 @@ export default function AdminModal({ isOpen, onClose, username, preferences }: P
       const token = elevated.adminToken;
       setAdminToken(token);
       setIsAuthenticated(true);
+      onAdminModeEnabled?.(elevated.expiresAt);
       setAuthError('');
       await loadData(token);
     } catch (err) {

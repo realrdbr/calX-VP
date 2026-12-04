@@ -9,8 +9,11 @@ import { addDays, dateIso, renderVpHtmlResponse } from './pages/web-utils.ts';
 import { renderLogin, renderRequiredPin, renderSubscriptions } from './pages/account-page.ts';
 import { renderPlanPage } from './pages/plan-page.ts';
 import { renderTeacherPage } from './pages/teacher-page.ts';
-import { renderRoomsPage, describeRoomPlan, getRoomPlanVersion, warmFreeRoomResultsFromCache } from './pages/rooms-page.ts';
-import { renderRoomSchedulePage } from './pages/room-schedule-page.ts';
+import {
+  renderRoomsPage, describeRoomPlan, getFreeRoomsForPage, getRoomPlanVersion, parseRoomQualityList,
+  warmFreeRoomResultsFromCache,
+} from './pages/rooms-page.ts';
+import { loadRoomScheduleData, renderRoomSchedulePage } from './pages/room-schedule-page.ts';
 import { renderLegalPage } from './pages/legal.ts';
 import { getWeekVersion } from './pages/plan-page.ts';
 import { refresh_school_weeks, school_week, adjacent_school_week, is_instructional_week } from './schoolCalendar.ts';
@@ -83,6 +86,7 @@ function asDate(value: string): Date {
 function createStoreAdapter(accountStore: AccountStore): VPStore {
   const recordToMap = (values: Record<string, Set<string>>) => new Map(Object.entries(values));
   return {
+    isAdmin: username => accountStore.isAdmin(username),
     getSession: token => accountStore.getSession(token),
     ipLockRemainingSeconds: ip => accountStore.ipLockRemainingSeconds(ip),
     async getLoginIdentity(username) {
@@ -101,6 +105,9 @@ function createStoreAdapter(accountStore: AccountStore): VPStore {
     getSelectedClasses: (userId, defaultClass) => accountStore.getSelectedClasses(userId, defaultClass),
     getSelectedTeachers: userId => accountStore.getSelectedTeachers(userId),
     getSubjectSelections: userId => accountStore.getSubjectSelections(userId),
+    getSavedPlanFilters: userId => accountStore.getSavedPlanFilters(userId),
+    savePlanFilter: (userId, filter) => accountStore.savePlanFilter(userId, filter),
+    deletePlanFilter: (userId, name) => accountStore.deletePlanFilter(userId, name),
     getCalendarCourseIds: username => accountStore.getCalendarCourseIds(username),
     loadNotifySettings: userId => accountStore.loadNotifySettings(userId),
     infoAcknowledged: username => accountStore.infoAcknowledged(username),
@@ -118,12 +125,18 @@ function validRoomList(value: unknown): number[] {
   return value;
 }
 
-function createPageRenderers(basePath = ''): VPPageRenderers {
+function createPageRenderers(env: NodeJS.ProcessEnv, basePath = ''): VPPageRenderers {
+  const roomQuality = {
+    goodRooms: parseRoomQualityList(env.GOOD_ROOMS),
+    mediumRooms: parseRoomQualityList(env.MEDIUM_ROOMS),
+    badRooms: parseRoomQualityList(env.BAD_ROOMS),
+  };
   return {
     renderLogin: options => renderLogin(options.error, {
       username: options.username,
       pinStep: options.pin_step,
       lockedSeconds: options.locked_seconds,
+      showCalendarLink: env.CALENDAR_APP_ENABLED !== 'false',
     }),
     renderSubscriptions: options => renderSubscriptions(
       options.user,
@@ -143,7 +156,11 @@ function createPageRenderers(basePath = ''): VPPageRenderers {
         selectedTeachers: options.selected_teachers,
         canChangePin: options.can_change_pin,
         forcePinChange: options.force_pin_change,
+        isAdmin: options.is_admin,
+        adminMode: options.admin_mode,
+        adminModeExpiresAt: options.admin_mode_expires_at,
         sessionUsername: options.session_username,
+        showCalendarLink: env.CALENDAR_APP_ENABLED !== 'false',
       },
     ),
     renderRequiredPin: (session, error) => renderRequiredPin(session, error),
@@ -155,13 +172,26 @@ function createPageRenderers(basePath = ''): VPPageRenderers {
       logoutCsrfToken: options.logout_csrf_token,
       canChangePin: options.can_change_pin,
       forcePinChange: options.force_pin_change,
+      isAdmin: options.is_admin,
+      adminMode: options.admin_mode,
+      adminModeExpiresAt: options.admin_mode_expires_at,
       sessionUsername: options.session_username,
       errorMessage: options.error_message,
       pinModalError: options.pin_modal_error,
       pinModalChanged: options.pin_modal_changed,
+      selectedSubjectKeys: options.selected_subject_keys,
+      savedFilters: options.saved_filters,
+      activeFilterName: options.active_filter_name,
+      showFilterPresets: options.show_filter_presets,
       data: options.data ? {
         weekPlans: weekPlans(options.data.weekPlans),
         cataloguePlans: options.data.cataloguePlans as Array<TimetablePlan | null> | undefined,
+        normalWeekFor: options.data.normalWeekFor
+          ? date => {
+            const normalWeek = options.data!.normalWeekFor!(date);
+            return normalWeek == null ? undefined : weekPlans(normalWeek);
+          }
+          : undefined,
       } : undefined,
     }),
     renderTeacherPage: (week, teacher, options) => renderTeacherPage(week, teacher, {
@@ -169,6 +199,9 @@ function createPageRenderers(basePath = ''): VPPageRenderers {
       logoutCsrfToken: options.logout_csrf_token,
       canChangePin: options.can_change_pin,
       forcePinChange: options.force_pin_change,
+      isAdmin: options.is_admin,
+      adminMode: options.admin_mode,
+      adminModeExpiresAt: options.admin_mode_expires_at,
       sessionUsername: options.session_username,
       errorMessage: options.error_message,
       data: options.data ? {
@@ -191,14 +224,21 @@ function createPageRenderers(basePath = ''): VPPageRenderers {
       logoutCsrfToken: options.logout_csrf_token,
       canChangePin: options.can_change_pin,
       forcePinChange: options.force_pin_change,
+      isAdmin: options.is_admin,
+      adminMode: options.admin_mode,
+      adminModeExpiresAt: options.admin_mode_expires_at,
       sessionUsername: options.session_username,
       errorMessage: options.error_message,
+      ...roomQuality,
     }),
     renderRoomSchedulePage: (week, room, options) => renderRoomSchedulePage(week, room, {
       blockMode: options.block_mode,
       logoutCsrfToken: options.logout_csrf_token,
       canChangePin: options.can_change_pin,
       forcePinChange: options.force_pin_change,
+      isAdmin: options.is_admin,
+      adminMode: options.admin_mode,
+      adminModeExpiresAt: options.admin_mode_expires_at,
       sessionUsername: options.session_username,
       errorMessage: options.error_message,
       data: {
@@ -214,7 +254,8 @@ function createPageRenderers(basePath = ''): VPPageRenderers {
       infoAckRequired: options.info_ack_required,
       infoCsrfToken: options.info_csrf_token,
     }),
-    renderHtmlResponse: (html, options) => renderVpHtmlResponse(options.path, html, { nonce: options.nonce, basePath }).body,
+    renderHtmlResponse: (html, options) =>
+      renderVpHtmlResponse(options.path, html, { nonce: options.nonce, basePath: options.basePath ?? basePath }).body,
   };
 }
 
@@ -230,6 +271,11 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
   const getCatalog = () => service.get_subject_catalog_plans();
   const getCatalogCache = () => service.get_subject_catalog_plans_for_page();
   const normalWeekFor = (date: Date) => service.get_normal_week_for(dateIso(date));
+  const roomPlanDependencies = {
+    findFreeRoomsInPlan: (plan: PageCompatiblePlan, hour: number) => service.find_free_rooms_in_plan(plan, hour),
+    findOccupiedRoomsInPlan: (plan: PageCompatiblePlan, period: number) =>
+      find_occupied_rooms_in_plan(plan, period, ALL_ROOMS),
+  };
   return {
     refreshSchoolWeeks: backgroundSchoolRefresh,
     schoolWeek: date => asDate(school_week(dateIso(date))),
@@ -238,14 +284,14 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
     getSubjectCatalogPlans: getCatalog,
     getSubjectCatalogPlansForPage: getCatalogCache,
     getNormalWeekFor: normalWeekFor,
-    loadPlanPageData: async week => ({ weekPlans: await getWeek(week) }),
+    loadPlanPageData: async week => ({ weekPlans: await getWeek(week), normalWeekFor }),
     async loadTeacherPageData(week) {
       const current = asDate(school_week(dateIso(week)));
       const next = asDate(adjacent_school_week(dateIso(current), 1));
       const [currentPlans, nextPlans, catalog] = await Promise.all([
         getWeek(current),
         getWeek(next),
-        getCatalog(),
+        getCatalogCache(),
       ]);
       return {
         weekPlans: currentPlans,
@@ -256,21 +302,11 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
     },
     async loadRoomSchedulePageData(week) {
       const current = asDate(school_week(dateIso(week)));
-      const next = asDate(adjacent_school_week(dateIso(current), 1));
-      const [currentPlans, nextPlans, currentOfficial, nextOfficial, catalog] = await Promise.all([
-        getWeek(current),
-        getWeek(next),
-        service.get_cached_official_weekly_plans_for_page(dateIso(current)),
-        service.get_cached_official_weekly_plans_for_page(dateIso(next)),
-        getCatalog(),
-      ]);
-      return {
-        weekPlans: currentPlans,
-        nextWeekPlans: nextPlans,
-        officialWeeklyPlans: [currentOfficial ?? new Map(), nextOfficial ?? new Map()],
-        subjectCatalogPlans: catalog,
-        missingWeekData: currentOfficial === null || nextOfficial === null,
-      };
+      return loadRoomScheduleData(current, {
+        getWeekPlans: getWeek,
+        getOfficialWeeklyPlans: async date => await service.get_cached_official_weekly_plans_for_page(dateIso(date)) ?? null,
+        getSubjectCatalogPlans: getCatalogCache,
+      });
     },
     availableClasses: plans => availableClassNamesFromPlans(planList(plans)),
     availableTeachers: plans => availableTeacherNamesFromPlans(planList(plans)),
@@ -282,9 +318,9 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
       date,
       (value, period) => find_occupied_rooms_in_plan(value, period, ALL_ROOMS),
     ),
-    getFreeRooms: (plan, _date, hour) => {
+    getFreeRooms: (plan, date, hour) => {
       if (!plan || typeof plan !== 'object') throw new TypeError('A room plan is required to calculate free rooms.');
-      return service.find_free_rooms_in_plan(plan as PageCompatiblePlan, hour);
+      return getFreeRoomsForPage(plan as PageCompatiblePlan, date, hour, roomPlanDependencies);
     },
     describeRoomPlan: plan => describeRoomPlan(plan as PageCompatiblePlan | null),
     getCachedPlanForWorker: date => service.get_cached_plan_for_worker(dateIso(date)),
@@ -439,7 +475,7 @@ export async function createVpDependencies(
   };
   const dependencies: VPDependencies = {
     store: createStoreAdapter(store),
-    pages: createPageRenderers(options.basePath),
+    pages: createPageRenderers(env, options.basePath),
     data: createDataAdapter(planData, env),
     notifier,
     lifecycle,

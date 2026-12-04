@@ -13,9 +13,10 @@ export default function App() {
         <Route path="/datenschutz" element={<Legal />} />
         <Route path="/impressum" element={<Legal imprint />} />
         <Route path="/info" element={<Navigate to="/" replace />} />
-        <Route path="/vertretungsplan/*" element={<Suspense fallback={<div className="vp-loading-inline">Vertretungsplan wird geladen …</div>}><VpApp /></Suspense>} />
+        <Route path="/login" element={<Home />} />
         <Route path="/" element={<Home />} />
-        <Route path="/:username" element={<UserDashboard />} />
+        <Route path="/:username/calendar" element={<UserDashboard />} />
+        <Route path="/:username/vp/*" element={<Suspense fallback={<div className="vp-loading-inline">Vertretungsplan wird geladen …</div>}><VpApp /></Suspense>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

@@ -16,6 +16,10 @@ export type TimetableLesson = Lesson & {
   ausfall?: boolean;
   info?: string | null;
   kursnummer?: string | number | null;
+  fachänderung?: boolean;
+  klassenänderung?: boolean;
+  lehreränderung?: boolean;
+  raumänderung?: boolean;
 };
 
 export type TimetableClass = PlanClass & {
@@ -157,29 +161,68 @@ export function renderWeekNavigation(
 }
 
 export function renderLessonDetails(lesson: TimetableLesson, includeClass = false): string {
-  const rows: Array<[string, string]> = [
-    ['Zeit', `${formatTime(lesson.beginn)} - ${formatTime(lesson.ende)}`],
+  const cancelled = isCancelled(lesson);
+  const fieldChanges = {
+    fach: Boolean(lesson.fachänderung),
+    klassen: Boolean(lesson.klassenänderung),
+    lehrer: Boolean(lesson.lehreränderung),
+    räume: Boolean(lesson.raumänderung),
+  };
+  const changedFieldCount = Object.values(fieldChanges).filter(Boolean).length;
+  const partialChange = !cancelled && changedFieldCount > 0 && changedFieldCount < Object.keys(fieldChanges).length;
+  const rows: Array<[string, string, boolean]> = [
+    ['Zeit', `${formatTime(lesson.beginn)} - ${formatTime(lesson.ende)}`, false],
   ];
-  if (includeClass) rows.push(['Klasse', formatTuple(lesson.klassen)]);
-  rows.push(['Fach', lesson.fach || '-'], ['Lehrer', formatTuple(lesson.lehrer)],
-    ['Raum', formatTuple(lesson.räume)], ['Status', lessonStatusText(lesson)],
-    ['Info', lesson.info || '-']);
-  return rows.map(([label, value]) => `<div class="popup-row"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
+  if (includeClass) rows.push(['Klasse', formatTuple(lesson.klassen), fieldChanges.klassen]);
+  rows.push(
+    ['Fach', lesson.fach || '-', fieldChanges.fach],
+    ['Lehrer', formatTuple(lesson.lehrer), fieldChanges.lehrer],
+    ['Raum', formatTuple(lesson.räume), fieldChanges.räume],
+    ['Status', lessonStatusText(lesson), false],
+    ['Info', lesson.info || '-', false],
+  );
+  return rows.map(([label, value, changed]) => {
+    const changedClass = partialChange && changed ? ' class="changed-field"' : '';
+    return `<div class="popup-row"><span${changedClass}>${escapeHtml(label)}</span><strong${changedClass}>${escapeHtml(value)}</strong></div>`;
+  }).join('');
 }
 
 export function renderLessonCell(
   lessons: readonly TimetableLesson[],
   periodLabels?: readonly number[],
   showTeachers = false,
+  roomPerspective = false,
 ): string {
   if (!lessons.length) return '<div class="week-empty">-</div>';
   return lessons.map((lesson, index) => {
-    const changed = lesson.änderung || isCancelled(lesson) ? 'week-lesson--changed' : '';
+    const fieldChanges = {
+      fach: Boolean(lesson.fachänderung),
+      klassen: Boolean(lesson.klassenänderung),
+      lehrer: Boolean(lesson.lehreränderung),
+      räume: Boolean(lesson.raumänderung),
+    };
+    const changedFieldCount = Object.values(fieldChanges).filter(Boolean).length;
+    const cancelled = isCancelled(lesson);
+    const unexpectedRoomChange = roomPerspective && Boolean(lesson.raumänderung);
+    const sameRoomAssignmentIdentity = !fieldChanges.klassen || !fieldChanges.lehrer;
+    const changedSubjectOutsideRoomView = !roomPerspective && fieldChanges.fach;
+    const partialChange = !unexpectedRoomChange && !changedSubjectOutsideRoomView && !cancelled
+      && (!roomPerspective || sameRoomAssignmentIdentity)
+      && changedFieldCount > 0 && changedFieldCount < Object.keys(fieldChanges).length;
+    const changed = cancelled || lesson.änderung || changedFieldCount > 0;
+    const stateClass = partialChange ? 'week-lesson--partial' : changed ? 'week-lesson--changed' : '';
+    const changedFieldClass = (fieldChanged: boolean): string =>
+      partialChange && fieldChanged ? ' class="changed-field"' : '';
     const label = periodLabels && index < periodLabels.length
       ? `<span class="lesson-period-label">${periodLabels[index]}. Stunde</span>` : '';
     const third = showTeachers ? formatTuple(lesson.lehrer) : formatTuple(lesson.räume);
-    return `<details class="week-lesson ${changed}"><summary><strong>${escapeHtml(isCancelled(lesson) ? '-' : lesson.fach || '-')}</strong>${label}<span>${escapeHtml(formatTuple(lesson.klassen))}</span><span>${escapeHtml(third)}</span></summary><div class="popup-content">${renderLessonDetails(lesson, true)}</div></details>`;
+    const thirdChanged = showTeachers ? fieldChanges.lehrer : fieldChanges.räume;
+    return `<details class="week-lesson ${stateClass}"><summary><strong${changedFieldClass(fieldChanges.fach)}>${escapeHtml(cancelled ? '-' : lesson.fach || '-')}</strong>${label}<span${changedFieldClass(fieldChanges.klassen)}>${escapeHtml(formatTuple(lesson.klassen))}</span><span${changedFieldClass(thirdChanged)}>${escapeHtml(third)}</span></summary><div class="popup-content">${renderLessonDetails(lesson, true)}</div></details>`;
   }).join('');
+}
+
+export function renderPopupPositioningScript(nonce: string): string {
+  return `<script nonce="${escapeHtml(nonce)}">(()=>{const margin=12,gap=8;document.addEventListener('click',event=>{const target=event.target;const clicked=target instanceof Element?target.closest('details.week-lesson'):null;document.querySelectorAll('details.week-lesson[open]').forEach(item=>{if(item!==clicked)item.open=false})});document.querySelectorAll('details.week-lesson').forEach(item=>{const popup=item.querySelector('.popup-content'),summary=item.querySelector('summary');if(!popup||!summary)return;const removePositioning=()=>{item.classList.remove('popup-fixed','popup-open-up','popup-open-left');item.style.removeProperty('--popup-top');item.style.removeProperty('--popup-left');popup.style.removeProperty('width');popup.style.removeProperty('max-height');popup.style.removeProperty('overflow-y');window.removeEventListener('resize',position);window.removeEventListener('scroll',position,true)};const position=()=>{if(!item.open)return;const viewportWidth=document.documentElement.clientWidth||window.innerWidth,viewportHeight=window.innerHeight,widthLimit=viewportWidth<=620?340:310;popup.style.width=Math.max(1,Math.min(widthLimit,viewportWidth-margin*2))+'px';popup.style.maxHeight=Math.max(1,viewportHeight-margin*2)+'px';popup.style.overflowY='auto';const anchor=summary.getBoundingClientRect(),box=popup.getBoundingClientRect(),width=Math.min(box.width,viewportWidth-margin*2),height=Math.min(box.height,viewportHeight-margin*2);const left=Math.max(margin,Math.min(anchor.left,viewportWidth-margin-width));let top=anchor.bottom+gap;if(top+height>viewportHeight-margin&&anchor.top-height-gap>=margin)top=anchor.top-height-gap;top=Math.max(margin,Math.min(top,viewportHeight-margin-height));item.style.setProperty('--popup-top',top+'px');item.style.setProperty('--popup-left',left+'px');item.classList.add('popup-fixed')};summary.addEventListener('click',()=>window.requestAnimationFrame(position));item.addEventListener('toggle',()=>{if(item.open){window.addEventListener('resize',position);window.addEventListener('scroll',position,true);position()}else removePositioning()})})})();</script>`;
 }
 
 export function getPeriodEntries(plan: TimetablePlan | null): Array<[number, readonly TimetableLesson[]]> {

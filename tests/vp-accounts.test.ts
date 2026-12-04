@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { rmSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
   AccountStore,
@@ -126,6 +127,68 @@ test('SQLite account CRUD, Argon2id login, sessions, CSRF, subscriptions, and lo
     assert.deepEqual(await store.deliveryDeletionCandidates(new Date(Date.now() + 60_000)), []);
     await store.deleteUser('gustav');
     assert.equal(await store.usernameExists('gustav'), false);
+  } finally {
+    await store.close();
+    removeDatabase(path);
+  }
+});
+
+test('named VP filter presets persist per user, overwrite by name, and delete independently', async () => {
+  const path = databasePath();
+  const store = new AccountStore(path, fernetKey);
+  try {
+    const first = await store.createUser('first', '1234', '11a', {
+      ntfy_topic: 'first-topic', ntfy_username: 'first', ntfy_password: 'secret',
+    });
+
+    test('legacy VP filter slots migrate once into deletable named presets', async () => {
+      const path = databasePath();
+      let store = new AccountStore(path, fernetKey);
+      try {
+        const user = await store.createUser('legacy', '1234', '11a', {
+          ntfy_topic: 'legacy-topic', ntfy_username: 'legacy', ntfy_password: 'secret',
+        });
+        await store.close();
+
+        const database = new DatabaseSync(path);
+        database.exec(`CREATE TABLE user_saved_plan_filters(
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          slot INTEGER NOT NULL,
+          class_name TEXT NOT NULL,
+          subject_keys_json TEXT NOT NULL,
+          PRIMARY KEY(user_id,slot)
+        )`);
+        database.prepare('INSERT INTO user_saved_plan_filters(user_id,slot,class_name,subject_keys_json) VALUES(?,?,?,?)')
+          .run(user.id, 2, '11a', '["subject:MA"]');
+        database.close();
+
+        store = new AccountStore(path, fernetKey);
+        assert.deepEqual(await store.getSavedPlanFilters(user.id), [
+          { name: 'Preset 2', class_name: '11a', subject_keys: ['subject:MA'] },
+        ]);
+        await store.deletePlanFilter(user.id, 'Preset 2');
+        await store.close();
+
+        store = new AccountStore(path, fernetKey);
+        assert.deepEqual(await store.getSavedPlanFilters(user.id), []);
+      } finally {
+        await store.close();
+        removeDatabase(path);
+      }
+    });
+    const second = await store.createUser('second', '1234', '11b', {
+      ntfy_topic: 'second-topic', ntfy_username: 'second', ntfy_password: 'secret',
+    });
+    const filter = { name: 'Mathe und Deutsch', class_name: '11a', subject_keys: ['subject:MA', 'subject:DE'] };
+
+    await store.savePlanFilter(first.id, filter);
+    assert.deepEqual(await store.getSavedPlanFilters(first.id), [filter]);
+    assert.deepEqual(await store.getSavedPlanFilters(second.id), []);
+    await store.savePlanFilter(first.id, { ...filter, subject_keys: ['subject:MA'] });
+    assert.deepEqual((await store.getSavedPlanFilters(first.id))[0]?.subject_keys, ['subject:MA']);
+    await assert.rejects(store.savePlanFilter(first.id, { ...filter, name: 'x'.repeat(33) }), /Filter ist ungültig/);
+    await store.deletePlanFilter(first.id, filter.name);
+    assert.deepEqual(await store.getSavedPlanFilters(first.id), []);
   } finally {
     await store.close();
     removeDatabase(path);

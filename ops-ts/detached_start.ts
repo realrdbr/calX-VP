@@ -16,7 +16,7 @@ const LOG = join(STATE, "start-all.log");
 const SCRIPT = fileURLToPath(import.meta.url);
 
 export interface StartOptions {
-  mode: "docker" | "docker-proxy";
+  mode: "docker" | "docker-proxy" | "calendar-only" | "vp-only";
   backups: boolean;
 }
 
@@ -139,7 +139,13 @@ async function removeStaleSocket(): Promise<void> {
 }
 
 function compose(mode: StartOptions["mode"]): string[] {
-  return ["compose", ...(mode === "docker-proxy" ? ["--profile", "proxy"] : [])];
+  const profiles: Record<StartOptions["mode"], string[]> = {
+    docker: ["--profile", "full"],
+    "docker-proxy": ["--profile", "full", "--profile", "proxy"],
+    "calendar-only": ["--profile", "calendar-only"],
+    "vp-only": ["--profile", "vp-only"],
+  };
+  return ["compose", ...profiles[mode]];
 }
 
 export async function serve(options: StartOptions, readyFd?: number): Promise<number> {
@@ -266,22 +272,24 @@ export function parseArgs(args: string[]): CliOptions {
       action = arg.slice(2) as CliOptions["action"];
     } else if (arg === "--mode") {
       const value = args[++index];
-      if (value !== "docker" && value !== "docker-proxy") throw new Error("Invalid --mode.");
+      if (value !== "docker" && value !== "docker-proxy" && value !== "calendar-only" && value !== "vp-only") {
+        throw new Error("Invalid --mode.");
+      }
       mode = value;
     } else if (arg === "--backups") backups = true;
     else if (arg === "--ready-fd") {
       const value = Number(args[++index]);
       if (!Number.isInteger(value) || value < 0) throw new Error("Invalid --ready-fd.");
       readyFd = value;
-    } else throw new Error("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy] [--backups]");
+    } else throw new Error("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy|calendar-only|vp-only] [--backups]");
   }
-  if (!action) throw new Error("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy] [--backups]");
+  if (!action) throw new Error("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy|calendar-only|vp-only] [--backups]");
   return { action, mode, backups, readyFd };
 }
 
 export async function main(args = process.argv.slice(2)): Promise<void> {
   if (args.includes("--help") || args.includes("-h")) {
-    console.log("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy] [--backups] [--ready-fd FD]");
+    console.log("Usage: detached_start.ts (--launch|--serve|--stop) [--mode docker|docker-proxy|calendar-only|vp-only] [--backups] [--ready-fd FD]");
     return;
   }
   const options = parseArgs(args);

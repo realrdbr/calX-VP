@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { ChevronLeft, ChevronRight, Menu, Moon, Sun, X } from 'lucide-react';
@@ -124,14 +124,10 @@ interface SubscriptionPayload extends JsonRecord {
   test_sent?: boolean;
 }
 
-const APP_PATH = '/vertretungsplan';
-const API_PATH = '/vp/api/react';
-const PAGE_PATHS: Record<string, string> = {
-  plan: `${APP_PATH}/`,
-  teacher: `${APP_PATH}/lehrer`,
-  rooms: `${APP_PATH}/raeume`,
-  subscriptions: `${APP_PATH}/abos`,
-};
+function vpBasePath(pathname: string): string {
+  const match = pathname.match(/^\/([^/]+)\/vp(?:\/|$)/);
+  return match ? `/${match[1]}/vp` : '/vp';
+}
 
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -257,6 +253,9 @@ function allRooms(...plans: Array<Record<string, VpPlan | null> | VpPlan[] | und
 function AuthPage({ onLogin }: {
   onLogin: (body: URLSearchParams) => Promise<{ needsPin: boolean; username?: string } | void>;
 }) {
+  const location = useLocation();
+  const { username: routeUsername } = useParams();
+  const apiPath = `${vpBasePath(location.pathname)}/api/react`;
   const [username, setUsername] = useState('');
   const [pinStep, setPinStep] = useState(false);
   const [pin, setPin] = useState('');
@@ -267,7 +266,7 @@ function AuthPage({ onLogin }: {
 
   useEffect(() => {
     let active = true;
-    void requestJson<{ retryAfter: number }>(`${API_PATH}/login-lock`)
+    void requestJson<{ retryAfter: number }>(`${apiPath}/login-lock`)
       .then(value => { if (active) setLockSeconds(Math.max(0, value.retryAfter || 0)); })
       .catch(() => undefined);
     return () => { active = false; };
@@ -308,7 +307,7 @@ function AuthPage({ onLogin }: {
   const switchUser = async () => {
     setError('');
     try {
-      await requestJson(`${API_PATH}/login`, {
+      await requestJson(`${apiPath}/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ stage: 'restart', username }),
@@ -389,7 +388,7 @@ function AuthPage({ onLogin }: {
         <nav className="legal-links vp-auth-links" aria-label="Rechtliches">
           <Link to="/datenschutz">Datenschutz</Link>
           <Link to="/impressum">Impressum</Link>
-          <a href="/">Zum Kalender</a>
+          <a href={routeUsername ? `/${encodeURIComponent(routeUsername)}/calendar` : '/'}>Zum Kalender</a>
         </nav>
       </section>
     </div>
@@ -530,6 +529,16 @@ function WeekControls({
 export default function VpApp() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { username: routeUsername } = useParams();
+  const APP_PATH = vpBasePath(location.pathname);
+  const API_PATH = `${APP_PATH}/api/react`;
+  const PAGE_PATHS: Record<string, string> = {
+    plan: `${APP_PATH}/`,
+    teacher: `${APP_PATH}/lehrer`,
+    rooms: `${APP_PATH}/raeume`,
+    subscriptions: `${APP_PATH}/abos`,
+  };
+  const calendarPath = routeUsername ? `/${encodeURIComponent(routeUsername)}/calendar` : '/';
   const path = location.pathname.replace(/\/+$/, '');
   const page = path === APP_PATH || path === '' ? 'plan'
     : path.endsWith('/login') ? 'login'
@@ -792,11 +801,11 @@ export default function VpApp() {
       {mobileMenuOpen && <button className="vp-menu-scrim" type="button" aria-label="Menü schließen" onClick={() => setMobileMenuOpen(false)} />}
       <aside className={`vp-sidebar${mobileMenuOpen ? ' is-open' : ''}`}>
         <div className="vp-brand">
-          <Link to="/" aria-label="Zum Kalender"><CalleLogo className="vp-logo" /></Link>
+          <Link to={`${APP_PATH}/`} aria-label="Zum Vertretungsplan"><CalleLogo className="vp-logo" /></Link>
           <button type="button" className="vp-mobile-close" onClick={() => setMobileMenuOpen(false)} aria-label="Menü schließen"><X /></button>
         </div>
         <nav className="vp-side-nav" aria-label="Hauptnavigation">
-          <Link to="/" className="vp-nav-item"><CalleIcon name="calendar" />Kalender</Link>
+          {!session.user.vpOnly && <Link to={calendarPath} className="vp-nav-item"><CalleIcon name="calendar" />Kalender</Link>}
           <Link to={PAGE_PATHS.plan} className={`vp-nav-item${selectedPage === 'plan' ? ' is-active' : ''}`} onClick={() => setMobileMenuOpen(false)}><CalleIcon name="plan" />Vertretungsplan</Link>
           <Link to={PAGE_PATHS.teacher} className={`vp-nav-item${selectedPage === 'teacher' ? ' is-active' : ''}`} onClick={() => setMobileMenuOpen(false)}><CalleIcon name="user" />Lehrkräfte</Link>
           <Link to={PAGE_PATHS.rooms} className={`vp-nav-item${selectedPage === 'rooms' ? ' is-active' : ''}`} onClick={() => setMobileMenuOpen(false)}><CalleIcon name="settings" />Räume</Link>
@@ -887,7 +896,7 @@ export default function VpApp() {
         )}
       </main>
       <nav className="vp-mobile-dock" aria-label="Schnellnavigation">
-        <Link to="/"><CalleIcon name="calendar" /><span>Kalender</span></Link>
+        {!session.user.vpOnly && <Link to={calendarPath}><CalleIcon name="calendar" /><span>Kalender</span></Link>}
         <Link to={PAGE_PATHS.plan} aria-current={selectedPage === 'plan' ? 'page' : undefined}><CalleIcon name="plan" /><span>Plan</span></Link>
         <Link to={PAGE_PATHS.subscriptions} aria-current={selectedPage === 'subscriptions' ? 'page' : undefined}><CalleIcon name="notifications" /><span>Mitteilungen</span></Link>
         <button type="button" onClick={() => setMobileMenuOpen(true)}><CalleIcon name="settings" /><span>Menü</span></button>

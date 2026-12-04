@@ -12,10 +12,23 @@ import express, {
 } from 'express';
 import { collectTeacherLessons, getAvailableTeachers } from './pages/teacher-page.ts';
 import type { TimetablePlan, WeekPlans } from './pages/schedule-utils.ts';
+import { normalizeUsernameRoute } from '../usernameRoute.ts';
+import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from '../sessionCookies.ts';
+import {
+  ADMIN_MODE_DURATION_MS,
+  adminModeCookie,
+  adminModeTokenFromCookie,
+  adminPasswordMatches,
+  clearAdminModeCookie,
+  createAdminModeToken,
+  verifyAdminModeToken,
+} from '../adminMode.ts';
+import type { SavedPlanFilter } from './types.ts';
 
-export const SESSION_COOKIE = 'cal11_session';
+export const SESSION_COOKIE = VP_SESSION_COOKIE;
 export const SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
 const FORM_BODY_LIMIT = 16_384;
+const DEFAULT_FREE_ROOM_HOUR_ENDS = ['08:30', '09:15', '10:20', '11:05', '12:35', '13:20', '14:30', '15:15'];
 const VP_ASSETS = new Set([
   '/icons/favicon.png',
 ]);
@@ -32,6 +45,8 @@ export interface VPUser {
   must_change_pin: boolean;
   info_acknowledged?: boolean;
 }
+
+type VPRequest = Request & { vpPathUsername?: string };
 
 export interface VPSession {
   user: VPUser;
@@ -67,6 +82,7 @@ export interface LoginLockError extends Error {
 }
 
 export interface VPStore {
+  isAdmin?(username: string): boolean | Promise<boolean>;
   getSession(token: string): VPSession | null | Promise<VPSession | null>;
   ipLockRemainingSeconds(ip: string): number | Promise<number>;
   getLoginIdentity(username: string): Promise<[resolvedUsername: string, requiresPin: boolean]>;
@@ -86,6 +102,9 @@ export interface VPStore {
   loadNotifySettings(userId: number): Promise<[NotifySettings, boolean]>;
   infoAcknowledged(username: string): boolean | Promise<boolean>;
   replaceSubjects(userId: number, subjectsByClass: Record<string, Set<string>>): void | Promise<void>;
+  getSavedPlanFilters(userId: number): Promise<SavedPlanFilter[]>;
+  savePlanFilter(userId: number, filter: SavedPlanFilter): void | Promise<void>;
+  deletePlanFilter(userId: number, name: string): void | Promise<void>;
   replaceCalendarCourseIds(username: string, courseIds: Set<string>): void | Promise<void>;
   saveSubscriptionPreferences(
     userId: number,
@@ -125,9 +144,78 @@ export interface VPData {
   isInstructionalWeek?(date: Date): boolean | null;
 }
 
+export interface FreeRoomSelection {
+  date: Date;
+  hour: number;
+}
+
+export function parseFreeRoomHourEnds(value?: string): number[] {
+  const entries = value === undefined || value.trim() === ''
+    ? DEFAULT_FREE_ROOM_HOUR_ENDS
+    : value.split(',').map((entry) => entry.trim());
+  if (entries.length !== 8) throw new RangeError('FREE_ROOM_HOUR_ENDS must contain eight HH:MM times.');
+  const minutes = entries.map((entry) => {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(entry);
+    if (!match) throw new RangeError(`Invalid time in FREE_ROOM_HOUR_ENDS: ${entry}`);
+    return Number(match[1]) * 60 + Number(match[2]);
+  });
+  if (minutes.some((minute, index) => index > 0 && minute <= minutes[index - 1]!)) {
+    throw new RangeError('FREE_ROOM_HOUR_ENDS must be in strictly increasing order.');
+  }
+  return minutes;
+}
+
+export function defaultFreeRoomSelection(
+  now: Date,
+  data: VPData,
+  hourEnds: readonly number[],
+  timeZone = 'Europe/Berlin',
+): FreeRoomSelection {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes): number => {
+    const value = parts.find((entry) => entry.type === type)?.value;
+    if (!value) throw new RangeError(`Unable to resolve ${type} in timezone ${timeZone}.`);
+    return Number(value);
+  };
+  const date = new Date(part('year'), part('month') - 1, part('day'));
+  const minuteOfDay = part('hour') * 60 + part('minute');
+  const hourIndex = hourEnds.findIndex((end) => minuteOfDay < end);
+  if (hourIndex >= 0 && isInstructionalDate(date, data)) return { date, hour: hourIndex + 1 };
+
+  const nextDate = new Date(date);
+  nextDate.setDate(nextDate.getDate() + 1);
+  for (let offset = 0; offset < 370; offset += 1) {
+    if (isInstructionalDate(nextDate, data)) return { date: nextDate, hour: 1 };
+    nextDate.setDate(nextDate.getDate() + 1);
+  }
+  throw new RangeError('No instructional day was found in the next 370 days.');
+}
+
+function isInstructionalDate(date: Date, data: VPData): boolean {
+  if (date.getDay() === 0 || date.getDay() === 6 || data.isInstructionalWeek?.(date) === false) return false;
+  const dateKey = formatLocalDate(date);
+  const freeDates = data.getKnownFreeSchoolDates?.();
+  if (freeDates instanceof Set && freeDates.has(dateKey)) return false;
+  if (Array.isArray(freeDates) && freeDates.includes(dateKey)) return false;
+  const plan = data.getCachedPlanForWorker?.(date);
+  if (!plan || typeof plan !== 'object') return true;
+  const record = plan as { unterrichtsfrei?: unknown; freieTage?: unknown };
+  if (record.unterrichtsfrei === true) return false;
+  return !Array.isArray(record.freieTage) || !record.freieTage.includes(dateKey);
+}
+
 export interface VPPlanPageData {
   weekPlans: unknown;
   cataloguePlans?: readonly unknown[];
+  normalWeekFor?: (date: Date) => unknown;
 }
 
 export interface VPTeacherPageData {
@@ -154,9 +242,16 @@ export interface PlanPageOptions {
   can_change_pin?: boolean;
   force_pin_change?: boolean;
   session_username?: string;
+  is_admin?: boolean;
+  admin_mode?: boolean;
+  admin_mode_expires_at?: number | null;
   error_message?: string;
   pin_modal_error?: string;
   pin_modal_changed?: boolean;
+  selected_subject_keys?: readonly string[];
+  saved_filters?: readonly SavedPlanFilter[];
+  active_filter_name?: string | null;
+  show_filter_presets?: boolean;
   data: VPPlanPageData;
 }
 
@@ -185,6 +280,9 @@ export interface VPPageRenderers {
     can_change_pin?: boolean;
     force_pin_change?: boolean;
     session_username?: string;
+    is_admin?: boolean;
+    admin_mode?: boolean;
+    admin_mode_expires_at?: number | null;
   }): RenderedHtml;
   renderRequiredPin(session: VPSession, error?: string): RenderedHtml;
   renderPlanPage(
@@ -202,6 +300,9 @@ export interface VPPageRenderers {
       can_change_pin?: boolean;
       force_pin_change?: boolean;
       session_username?: string;
+      is_admin?: boolean;
+      admin_mode?: boolean;
+      admin_mode_expires_at?: number | null;
       error_message?: string;
       data: VPTeacherPageData;
     },
@@ -218,6 +319,9 @@ export interface VPPageRenderers {
       can_change_pin?: boolean;
       force_pin_change?: boolean;
       session_username?: string;
+      is_admin?: boolean;
+      admin_mode?: boolean;
+      admin_mode_expires_at?: number | null;
       error_message?: string;
     },
   ): RenderedHtml;
@@ -230,13 +334,16 @@ export interface VPPageRenderers {
       can_change_pin?: boolean;
       force_pin_change?: boolean;
       session_username?: string;
+      is_admin?: boolean;
+      admin_mode?: boolean;
+      admin_mode_expires_at?: number | null;
       error_message?: string;
       data: VPRoomSchedulePageData;
     },
   ): RenderedHtml;
   renderLegalPage(options: { imprint?: boolean; info_ack_required?: boolean; info_csrf_token?: string }): RenderedHtml;
   // Adds the shared CSS, legal/info chrome, and session-watch script; app.ts applies CSP nonces.
-  renderHtmlResponse(html: string, options: { path: string; nonce: string }): RenderedHtml;
+  renderHtmlResponse(html: string, options: { path: string; nonce: string; basePath?: string }): RenderedHtml;
 }
 
 export interface VPNotifier {
@@ -393,6 +500,10 @@ function formatWeek(date: Date): string {
   return `${year}-W${String(week).padStart(2, '0')}`;
 }
 
+function formatLocalDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 function parseHour(value: string | undefined): number {
   const cleaned = value?.trim() || '1';
   if (!/^[+-]?\d+$/.test(cleaned)) return 1;
@@ -463,23 +574,13 @@ function sessionCookieHeaders(token: string, maxAge: number, env: NodeJS.Process
   const domain = resolveCookieDomain(env);
   const secure = cookieSecure(env);
   const shared = makeCookie(SESSION_COOKIE, token, { maxAge, httpOnly: true, secure, domain });
-  if (!domain) return [shared];
-  return [
+  const headers = domain ? [
     makeCookie(SESSION_COOKIE, '', { maxAge: 0, httpOnly: true, secure }),
     shared,
-  ];
-}
-
-function rawCookieValues(header: string | undefined, name: string): string[] {
-  const values: string[] = [];
-  for (const part of (header ?? '').split(';')) {
-    const index = part.indexOf('=');
-    if (index < 0 || part.slice(0, index).trim() !== name) continue;
-    let value: string;
-    try { value = decodeURIComponent(part.slice(index + 1).trim()); } catch { value = part.slice(index + 1).trim(); }
-    if (value && !values.includes(value)) values.push(value);
-  }
-  return values;
+  ] : [shared];
+  headers.push(clearCookieFor(CALENDAR_SESSION_COOKIE, secure));
+  if (domain) headers.push(clearCookieFor(CALENDAR_SESSION_COOKIE, secure, domain));
+  return headers;
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -577,6 +678,12 @@ function userNavFlags(session: VPSession): Pick<PlanPageOptions, 'can_change_pin
   };
 }
 
+function userNtfyUrl(env: NodeJS.ProcessEnv, username: string): string {
+  const configured = new URL(env.NTFY_PUBLIC_URL ?? 'http://127.0.0.1:8090');
+  if (configured.pathname.replace(/\/+$/, '') !== '/notify') return configured.toString().replace(/\/+$/, '');
+  return `${configured.origin}/${encodeURIComponent(username)}/notify`;
+}
+
 function splitTimeList(value: string): string[] {
   return value.replace(/\n/g, ',').split(',').map((part) => part.trim()).filter(Boolean);
 }
@@ -647,9 +754,10 @@ async function htmlResponse(
   requestPath: string,
   html: string,
   cookies: readonly string[] = [],
+  pathPrefix?: string,
 ): Promise<void> {
   const nonce = randomBytes(16).toString('base64url');
-  let content = await pages.renderHtmlResponse(html, { path: requestPath, nonce });
+  let content = await pages.renderHtmlResponse(html, { path: requestPath, nonce, basePath: pathPrefix });
   content = content.replace(/<(script|style)\b([^>]*)>/gi, (_tag, name: string, attributes: string) => {
     const withoutNonce = attributes.replace(/\s+nonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
     return `<${name}${withoutNonce} nonce="${nonce}">`;
@@ -668,7 +776,8 @@ async function htmlResponse(
 }
 
 function redirect(response: Response, location: string, cookies: readonly string[] = []): void {
-  response.status(303).set('Location', location);
+  const prefix = response.locals.vpPathPrefix as string | undefined;
+  response.status(303).set('Location', prefix && location.startsWith('/') ? `${prefix}${location}` : location);
   for (const cookie of cookies) response.append('Set-Cookie', cookie);
   response.end();
 }
@@ -679,13 +788,26 @@ function prefixBasePath(location: string, basePath: string): string {
   return `${basePath}${location}`;
 }
 
-function jsonResponse(response: Response, payload: unknown, status = 200, cookies: readonly string[] = []): void {
+function redirectToSharedLogin(response: Response, username?: string, cookies: readonly string[] = []): void {
+  const query = new URLSearchParams({ target: 'vp' });
+  if (username) query.set('username', username);
+  response.status(303).set('Location', `/login?${query.toString()}`);
+  for (const cookie of cookies) response.append('Set-Cookie', cookie);
+  response.end();
+}
+
+function jsonResponse(
+  response: Response,
+  payload: unknown,
+  status = 200,
+  cookies: readonly string[] = [],
+): void {
   response.status(status).set({
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
   });
-  if (cookies.length) response.setHeader('Set-Cookie', cookies);
+  for (const cookie of cookies) response.append('Set-Cookie', cookie);
   response.send(JSON.stringify(payload));
 }
 
@@ -712,6 +834,32 @@ function sendUnauthorized(response: Response): void {
   }).end();
 }
 
+function sendLoginApiError(response: Response, status: number, message: string, retryAfter?: number): void {
+  response.status(status).set({
+    'Cache-Control': 'no-store',
+    'Content-Type': 'application/json; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff',
+    ...(retryAfter ? { 'Retry-After': String(retryAfter) } : {}),
+  }).json({ error: message, ...(retryAfter ? { retryAfter } : {}) });
+}
+
+function isSameOriginLoginRequest(request: Request, env: NodeJS.ProcessEnv): boolean {
+  const origin = request.get('Origin');
+  if (!origin) return true;
+  try {
+    const parsedOrigin = new URL(origin);
+    if (!['http:', 'https:'].includes(parsedOrigin.protocol)) return false;
+    const configuredOrigins = ['CALENDAR_PUBLIC_URL', 'VERTRETUNGSPLAN_PUBLIC_URL']
+      .flatMap((key) => {
+        try { return [new URL(env[key] ?? '').origin]; } catch { return []; }
+      });
+    return configuredOrigins.includes(parsedOrigin.origin)
+      || parsedOrigin.host.toLowerCase() === (request.get('host') ?? '').toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 function errorStatus(error: unknown): number | undefined {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === 'number' ? status : undefined;
@@ -730,6 +878,7 @@ function sensitivePath(pathname: string): boolean {
 export function createVpApp(dependencies: VPDependencies): Express {
   const { store, pages, data, notifier } = dependencies;
   const env = dependencies.env ?? process.env;
+  const freeRoomHourEnds = parseFreeRoomHourEnds(env.FREE_ROOM_HOUR_ENDS);
   const rootDir = dependencies.rootDir ?? process.cwd();
   const basePath = dependencies.basePath?.replace(/\/+$/, '') ?? '';
   const app = express();
@@ -738,16 +887,38 @@ export function createVpApp(dependencies: VPDependencies): Express {
   const getClientIp = dependencies.clientIp ?? ((request: Request) =>
     clientIpFromRequest(request, env, dependencies.trustedProxyAddresses ?? new Set<string>()));
 
+  app.use((request, response, next) => {
+    const route = normalizeUsernameRoute(request.url, 'vp');
+    if (route) {
+      (request as VPRequest).vpPathUsername = route.username;
+      response.locals.vpPathPrefix = route.prefix;
+      request.url = route.rewrittenUrl;
+    }
+    next();
+  });
+
   const getSession = async (request: Request): Promise<VPSession | null> => {
-    for (const token of rawCookieValues(request.headers.cookie, SESSION_COOKIE)) {
+    const pathUsername = (request as VPRequest).vpPathUsername;
+    for (const token of sessionTokensFromCookieHeader(request.headers.cookie)) {
       const session = await store.getSession(token);
-      if (session) return session;
+      if (session && (!pathUsername || session.user.username.toLowerCase() === pathUsername.toLowerCase())) return session;
     }
     return null;
   };
 
+  const failedAdminUnlocks = new Map<string, { failures: number; lastFailure: number; lockedUntil: number }>();
+  const getAdminFlags = async (request: Request, session: VPSession) => {
+    const isAdmin = await store.isAdmin?.(session.user.username) ?? false;
+    if (!isAdmin) return { is_admin: false, admin_mode: false, admin_mode_expires_at: null };
+    const token = adminModeTokenFromCookie(request.headers.cookie);
+    const expiresAt = token
+      ? verifyAdminModeToken(token, session.user.username, env.APP_ENCRYPTION_KEY ?? '')
+      : null;
+    return { is_admin: true, admin_mode: expiresAt !== null, admin_mode_expires_at: expiresAt };
+  };
+
   const sendHtml = async (response: Response, request: Request, html: RenderedHtml, cookies: readonly string[] = []) =>
-    htmlResponse(response, pages, request.url, await html, cookies);
+    htmlResponse(response, pages, request.path, await html, cookies, response.locals.vpPathPrefix as string | undefined);
   const sendRedirect = (response: Response, location: string, cookies: readonly string[] = []) =>
     redirect(response, prefixBasePath(location, basePath), cookies);
 
@@ -770,6 +941,16 @@ export function createVpApp(dependencies: VPDependencies): Express {
     } catch (error) {
       pageDataError = error;
     }
+    let catalogPlans: unknown = pageData.cataloguePlans ?? [];
+    if (pageData.cataloguePlans === undefined) {
+      try {
+        catalogPlans = await data.getSubjectCatalogPlansForPage?.() ?? await data.getSubjectCatalogPlans();
+      } catch (error) {
+        pageDataError ??= error;
+      }
+    }
+    const catalogueClasses = data.availableClasses(catalogPlans);
+    const availableClassNames = [...new Set([...data.availableClasses(pageData.weekPlans), ...catalogueClasses])];
     const classCookie = session
       ? `selected_class_${session.user.username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user'}`
       : 'selected_class';
@@ -778,7 +959,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     let initialClassResolved = false;
     if (!selectedClass && session) {
       try {
-        selectedClass = resolveInitialClass(session.user.class_name, data.availableClasses(pageData.weekPlans));
+        selectedClass = resolveInitialClass(session.user.class_name, availableClassNames);
         initialClassResolved = selectedClass !== null;
       } catch { selectedClass = null; }
     }
@@ -798,15 +979,6 @@ export function createVpApp(dependencies: VPDependencies): Express {
     const subjectCookie = selectedClass
       ? `selected_subjects_${selectedClass.replace(/[^\p{L}\p{N}_-]/gu, '')}`
       : null;
-    let catalogPlans: unknown = pageData.cataloguePlans ?? [];
-    if (selectedClass && pageData.cataloguePlans === undefined) {
-      try {
-        const pageCatalogPlans = await data.getSubjectCatalogPlansForPage?.();
-        catalogPlans = pageCatalogPlans ?? await data.getSubjectCatalogPlans();
-      } catch (error) {
-        pageDataError ??= error;
-      }
-    }
     if (selectedClass && session && catalogPlans !== undefined) {
       const currentOptions = data.subjectOptions(catalogPlans, selectedClass);
       const allowedKeys = new Set(currentOptions.map((option) => option.key));
@@ -866,15 +1038,37 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
     }
 
+    const adminFlags = session ? await getAdminFlags(request, session) : { is_admin: false, admin_mode: false };
+    if (adminFlags.admin_mode) selectedSubjects.length = 0;
+    const selectedSubjectKeys = selectedClass
+      ? data.subjectOptions(catalogPlans, selectedClass)
+        .filter((option) => selectedSubjects.includes(option.label))
+        .map((option) => option.key)
+      : [];
+    const savedFilters = session && !adminFlags.admin_mode
+      ? await store.getSavedPlanFilters(session.user.id)
+      : [];
+    const selectedKeySet = new Set(selectedSubjectKeys);
+    const activeFilterName = selectedClass
+      ? savedFilters.find(filter => filter.class_name === selectedClass
+        && filter.subject_keys.length === selectedKeySet.size
+        && filter.subject_keys.every(key => selectedKeySet.has(key)))?.name ?? null
+      : null;
     const renderOptions: PlanPageOptions = {
-      filters_active: first(query, 'show_all') !== '1',
+      filters_active: adminFlags.admin_mode ? false : first(query, 'show_all') !== '1',
       block_mode: blockMode,
       logout_csrf_token: session?.csrf_token,
       ...(session ? userNavFlags(session) : {}),
+      ...adminFlags,
       ...extra,
+      selected_subject_keys: selectedSubjectKeys,
+      saved_filters: savedFilters,
+      active_filter_name: activeFilterName,
+      show_filter_presets: Boolean(session && !adminFlags.admin_mode),
       data: {
         weekPlans: pageData.weekPlans,
         cataloguePlans: Array.isArray(catalogPlans) ? catalogPlans : [],
+        normalWeekFor: pageData.normalWeekFor as ((date: Date) => unknown) | undefined,
       },
     };
     if (pageDataError && !renderOptions.error_message) {
@@ -1032,12 +1226,13 @@ export function createVpApp(dependencies: VPDependencies): Express {
       settings,
       event_type_options: eventTypeOptions,
       csrf_token: session.csrf_token,
-      ntfy_public_url: env.NTFY_PUBLIC_URL ?? 'http://127.0.0.1:8090',
+      ntfy_public_url: userNtfyUrl(env, session.user.username),
       ...result,
       error,
       teacher_options: teacherOptions,
       selected_teachers: selectedTeachers,
       ...userNavFlags(session),
+      ...await getAdminFlags(request, session),
     }));
   };
 
@@ -1079,6 +1274,11 @@ export function createVpApp(dependencies: VPDependencies): Express {
       return;
     }
     if (pathname === '/login') {
+      const pathUsername = (request as VPRequest).vpPathUsername;
+      if (response.locals.vpPathPrefix) {
+        redirectToSharedLogin(response, pathUsername);
+        return;
+      }
       const session = await getSession(request);
       if (session) sendRedirect(response, '/');
       else {
@@ -1094,7 +1294,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
         jsonResponse(response, { error: 'Anmeldung erforderlich.' }, 401);
         return;
       }
-      sendRedirect(response, '/login');
+      const pathUsername = (request as VPRequest).vpPathUsername;
+      if (pathUsername) {
+        redirectToSharedLogin(response, pathUsername);
+      } else {
+        sendRedirect(response, '/login');
+      }
       return;
     }
     if (session.user.must_change_pin) {
@@ -1148,13 +1353,23 @@ export function createVpApp(dependencies: VPDependencies): Express {
     if (['/', '/lehrer', '/raeume'].includes(pathname)) {
       await data.refreshSchoolWeeks?.();
       if (pathname === '/raeume' && (first(query, 'frei') === '1' || Object.hasOwn(query, 'datum'))) {
+        const automaticSelection = defaultFreeRoomSelection(
+          new Date(),
+          data,
+          freeRoomHourEnds,
+          env.APP_TIMEZONE || 'Europe/Berlin',
+        );
         const selectedDay = Object.hasOwn(query, 'datum')
           ? parseDate(first(query, 'datum'))
-          : parseDate(undefined);
+          : automaticSelection.date;
+        const requestedHour = first(query, 'stunde');
+        const selectedHour = requestedHour === undefined
+          ? formatLocalDate(selectedDay) === formatLocalDate(automaticSelection.date) ? automaticSelection.hour : 1
+          : parseHour(requestedHour);
         const canonical = queryString({
           frei: '1',
-          datum: selectedDay.toISOString().slice(0, 10),
-          stunde: String(parseHour(first(query, 'stunde'))),
+          datum: formatLocalDate(selectedDay),
+          stunde: String(selectedHour),
         });
         if (request.url.slice(request.url.indexOf('?') + 1) !== canonical) {
           sendRedirect(response, `/raeume?${canonical}`);
@@ -1214,15 +1429,17 @@ export function createVpApp(dependencies: VPDependencies): Express {
     query: QueryData,
     asJson = false,
   ) => {
+    const adminFlags = await getAdminFlags(request, session);
     if (first(query, 'frei') !== '1' && !Object.hasOwn(query, 'datum')) {
       const week = parseWeek(first(query, 'woche') || undefined);
       const cookies = parseCookies(request.headers.cookie);
-      const room = first(query, 'raum') || cookies.selected_room || null;
+      const requestedRoom = first(query, 'raum') || cookies.selected_room || null;
+      const room = adminFlags.admin_mode ? null : requestedRoom;
       const requestedBlock = first(query, 'block');
       const blockMode = Object.hasOwn(query, 'block') ? requestedBlock === '1' : cookies.room_block_mode === '1';
       const headers = room ? [makeCookie('selected_room', room)] : [];
       if (Object.hasOwn(query, 'block')) headers.push(makeCookie('room_block_mode', blockMode ? '1' : '0'));
-      const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, ...userNavFlags(session) };
+      const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, ...userNavFlags(session), ...adminFlags };
       let pageData: VPRoomSchedulePageData;
       try {
         pageData = data.loadRoomSchedulePageData
@@ -1307,6 +1524,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         plan_description: plan == null ? undefined : data.describeRoomPlan?.(plan),
         logout_csrf_token: session.csrf_token,
         ...userNavFlags(session),
+        ...adminFlags,
       });
       await sendHtml(response, request, html);
     } catch (cause) {
@@ -1327,6 +1545,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         plan_version: data.getRoomPlanVersion(null, date),
         logout_csrf_token: session.csrf_token,
         ...userNavFlags(session),
+        ...adminFlags,
       });
       await sendHtml(response, request, html);
     }
@@ -1339,9 +1558,11 @@ export function createVpApp(dependencies: VPDependencies): Express {
     query: QueryData,
     asJson = false,
   ): Promise<void> => {
+    const adminFlags = await getAdminFlags(request, session);
     const week = parseWeek(first(query, 'woche') || undefined);
     const cookies = parseCookies(request.headers.cookie);
     let teacher = first(query, 'lehrer') || cookies.selected_teacher || null;
+    if (adminFlags.admin_mode) teacher = null;
     const requestedBlock = first(query, 'block');
     const blockMode = Object.hasOwn(query, 'block') ? requestedBlock === '1' : cookies.teacher_block_mode === '1';
     const headers: string[] = [];
@@ -1384,6 +1605,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         block_mode: blockMode,
         logout_csrf_token: session.csrf_token,
         ...userNavFlags(session),
+        ...adminFlags,
         data: pageData,
         error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
       });
@@ -1418,10 +1640,11 @@ export function createVpApp(dependencies: VPDependencies): Express {
           : {},
         version: data.getWeekVersion(pageData.weekPlans),
         csrfToken: session.csrf_token,
+        ...adminFlags,
       }, 200, headers);
       return;
     }
-    const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, data: pageData, ...userNavFlags(session) };
+    const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, data: pageData, ...userNavFlags(session), ...adminFlags };
     try { await sendHtml(response, request, await pages.renderTeacherPage(week, teacher, options), headers); }
     catch (cause) {
       await sendHtml(response, request, pages.renderTeacherPage(week, teacher, {
@@ -1439,6 +1662,11 @@ export function createVpApp(dependencies: VPDependencies): Express {
     const stages = dataForm.stage ?? [];
     const stage = stages.includes('restart') ? 'restart' : first(dataForm, 'stage');
     const username = first(dataForm, 'username').trim();
+    const pathUsername = (request as VPRequest).vpPathUsername;
+    if (pathUsername && stage !== 'restart' && username.toLowerCase() !== pathUsername.toLowerCase()) {
+      errorResponse(response, 404, 'Not Found');
+      return;
+    }
     if (stage === 'restart') {
       const remaining = await store.ipLockRemainingSeconds(getClientIp(request));
       await sendHtml(response, request, pages.renderLogin({ username, locked_seconds: remaining }));
@@ -1517,7 +1745,16 @@ export function createVpApp(dependencies: VPDependencies): Express {
   ): Promise<void> => {
     const stage = first(dataForm, 'stage');
     const username = first(dataForm, 'username').trim();
+    const pathUsername = (request as VPRequest).vpPathUsername;
     const loginIp = getClientIp(request);
+    if (!isSameOriginLoginRequest(request, env)) {
+      jsonResponse(response, { error: 'Ungültige Herkunft der Anfrage.' }, 403);
+      return;
+    }
+    if (!pathUsername || username.toLowerCase() !== pathUsername.toLowerCase()) {
+      jsonResponse(response, { error: 'Not Found' }, 404);
+      return;
+    }
     if (stage === 'restart') {
       jsonResponse(response, { username, needsPin: false });
       return;
@@ -1544,6 +1781,10 @@ export function createVpApp(dependencies: VPDependencies): Express {
         await store.recordFailedLoginAttempt(username, loginIp);
         const remaining = await store.ipLockRemainingSeconds(loginIp);
         reject(remaining ? 'Zu viele Fehlversuche' : 'Dieser Benutzername existiert nicht.', remaining ? 429 : 404, remaining || undefined);
+        return;
+      }
+      if (resolvedUsername.toLowerCase() !== pathUsername.toLowerCase()) {
+        reject('Not Found', 404);
         return;
       }
       if (requiresPin) {
@@ -1606,6 +1847,69 @@ export function createVpApp(dependencies: VPDependencies): Express {
     }, 200, sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
   };
 
+  const handleApiLogin = async (request: Request, response: Response, dataForm: FormData): Promise<void> => {
+    const username = first(dataForm, 'username').trim();
+    const pin = first(dataForm, 'pin');
+    const pathUsername = (request as VPRequest).vpPathUsername;
+    if (!isSameOriginLoginRequest(request, env)) {
+      sendLoginApiError(response, 403, 'Ungültige Herkunft der Anfrage.');
+      return;
+    }
+    if (!pathUsername || username.toLowerCase() !== pathUsername.toLowerCase()) {
+      sendLoginApiError(response, 404, 'Not Found');
+      return;
+    }
+
+    const loginIp = getClientIp(request);
+    const lockedSeconds = await store.ipLockRemainingSeconds(loginIp);
+    if (lockedSeconds) {
+      sendLoginApiError(response, 429, 'Zu viele Fehlversuche', lockedSeconds);
+      return;
+    }
+
+    let resolvedUsername: string;
+    let requiresPin: boolean;
+    try {
+      [resolvedUsername, requiresPin] = await store.getLoginIdentity(username);
+    } catch (error) {
+      if (!isValueError(error)) throw error;
+      await store.recordFailedLoginAttempt(username, loginIp);
+      sendLoginApiError(response, 401, 'Benutzername oder PIN ungültig.');
+      return;
+    }
+    if (resolvedUsername.toLowerCase() !== pathUsername.toLowerCase()) {
+      sendLoginApiError(response, 404, 'Not Found');
+      return;
+    }
+    if ((requiresPin && !/^[0-9]{4}$/.test(pin)) || (!requiresPin && pin !== '' && !/^[0-9]{4}$/.test(pin))) {
+      await store.recordFailedLoginAttempt(resolvedUsername, loginIp);
+      sendLoginApiError(response, 401, 'Benutzername oder PIN ungültig.');
+      return;
+    }
+
+    let user: VPUser | null;
+    try {
+      user = await store.authenticate(resolvedUsername, pin, loginIp);
+    } catch (error) {
+      if (!lockError(error)) throw error;
+      sendLoginApiError(response, 429, error.message, error.remaining_seconds);
+      return;
+    }
+    if (!user) {
+      sendLoginApiError(response, 401, 'Benutzername oder PIN ungültig.');
+      return;
+    }
+
+    const [token] = await store.createSession(user.id);
+    for (const cookie of sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env)) {
+      response.append('Set-Cookie', cookie);
+    }
+    response.status(200).set({
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    }).json({ user: { username: user.username } });
+  };
+
   const handlePost = async (request: Request, response: Response, dataForm: FormData): Promise<void> => {
     const requestedPath = request.path;
     const reactApi = requestedPath.startsWith('/api/react/');
@@ -1633,10 +1937,19 @@ export function createVpApp(dependencies: VPDependencies): Express {
       await handleLoginPost(request, response, dataForm);
       return;
     }
+    if (pathname === '/api/login') {
+      await handleApiLogin(request, response, dataForm);
+      return;
+    }
     let session: VPSession | null = null;
-    for (const token of rawCookieValues(request.headers.cookie, SESSION_COOKIE)) {
+    for (const token of sessionTokensFromCookieHeader(request.headers.cookie)) {
       session = await store.getSession(token);
       if (session) break;
+    }
+    const pathUsername = (request as VPRequest).vpPathUsername;
+    if (session && pathUsername && session.user.username.toLowerCase() !== pathUsername.toLowerCase()) {
+      errorResponse(response, 404, 'Not Found');
+      return;
     }
     if (!session) {
       if (reactApi) {
@@ -1654,14 +1967,59 @@ export function createVpApp(dependencies: VPDependencies): Express {
       errorResponse(response, 403, 'Ungültige Sicherheitsprüfung');
       return;
     }
-    if (pathname === '/logout') {
-      for (const token of rawCookieValues(request.headers.cookie, SESSION_COOKIE)) await store.deleteSession(token);
-      await store.deleteUserSessions(session.user.username);
-      if (reactApi) {
-        jsonResponse(response, { ok: true }, 200, sessionCookieHeaders('', 0, env));
+    if (pathname === '/admin-mode/unlock') {
+      if (session.user.must_change_pin) {
+        errorResponse(response, 403, 'Bitte ändere zuerst deine PIN.');
         return;
       }
-      sendRedirect(response, '/login', sessionCookieHeaders('', 0, env));
+      if (!await store.isAdmin?.(session.user.username)) {
+        errorResponse(response, 403, 'Keine Administratorberechtigung.');
+        return;
+      }
+      const password = env.ADMIN_PANEL_PASSWORD ?? '';
+      if (password.length < 12 || !env.APP_ENCRYPTION_KEY) {
+        errorResponse(response, 503, 'Der Adminmodus ist nicht korrekt konfiguriert.');
+        return;
+      }
+      const ip = getClientIp(request);
+      const attemptKey = `${session.user.username.toLowerCase()}\u0000${ip}`;
+      const now = Date.now();
+      const attempt = failedAdminUnlocks.get(attemptKey);
+      if (attempt && attempt.lockedUntil > now) {
+        response.setHeader('Retry-After', String(Math.ceil((attempt.lockedUntil - now) / 1000)));
+        errorResponse(response, 429, 'Zu viele Fehlversuche. Bitte später erneut versuchen.');
+        return;
+      }
+      if (!adminPasswordMatches(first(dataForm, 'admin_password'), password)) {
+        const failures = attempt && now - attempt.lastFailure < ADMIN_MODE_DURATION_MS ? attempt.failures + 1 : 1;
+        failedAdminUnlocks.set(attemptKey, {
+          failures,
+          lastFailure: now,
+          lockedUntil: failures >= 5 ? now + ADMIN_MODE_DURATION_MS : 0,
+        });
+        errorResponse(response, 401, 'Admin-Passwort falsch.');
+        return;
+      }
+      failedAdminUnlocks.delete(attemptKey);
+      const { token } = createAdminModeToken(session.user.username, env.APP_ENCRYPTION_KEY);
+      redirect(response, '/', [adminModeCookie(token, cookieSecure(env))]);
+      return;
+    }
+    if (pathname === '/admin-mode/exit') {
+      redirect(response, '/', [clearAdminModeCookie(cookieSecure(env))]);
+      return;
+    }
+    if (pathname === '/logout') {
+      for (const token of sessionTokensFromCookieHeader(request.headers.cookie)) await store.deleteSession(token);
+      await store.deleteUserSessions(session.user.username);
+      if (reactApi) {
+        jsonResponse(response, { ok: true }, 200, [
+          ...sessionCookieHeaders('', 0, env),
+          clearAdminModeCookie(cookieSecure(env)),
+        ]);
+        return;
+      }
+      redirectToSharedLogin(response, undefined, [...sessionCookieHeaders('', 0, env), clearAdminModeCookie(cookieSecure(env))]);
       return;
     }
     if (pathname === '/info/gelesen') {
@@ -1707,6 +2065,73 @@ export function createVpApp(dependencies: VPDependencies): Express {
         return;
       }
       sendRedirect(response, '/');
+      return;
+    }
+    if (pathname === '/filter-preset') {
+      const week = parseWeek(first(dataForm, 'woche') || undefined);
+      const className = first(dataForm, 'class_name').trim();
+      const intent = first(dataForm, 'intent');
+      const presetName = first(dataForm, 'preset_name').trim();
+      const blockMode = first(dataForm, 'block_mode') === '1';
+      const catalog = await data.getSubjectCatalogPlans();
+      const availableClasses = new Set(data.availableClasses(catalog));
+      const target = new URLSearchParams({ woche: formatWeek(week) });
+      if (className) target.set('klasse', className);
+      if (blockMode) target.set('block', '1');
+
+      if (intent === 'save') {
+        if (!presetName || presetName.length > 32) {
+          errorResponse(response, 400, 'Der Preset-Name muss zwischen 1 und 32 Zeichen lang sein.');
+          return;
+        }
+        if (!availableClasses.has(className)) {
+          errorResponse(response, 400, 'Die ausgewählte Klasse ist im aktuellen Stundenplan nicht verfügbar.');
+          return;
+        }
+        const allowedKeys = new Set(data.subjectOptions(catalog, className).map((option) => option.key));
+        const subjectKeys = [...new Set(dataForm.subject_key ?? [])];
+        if (subjectKeys.length > 128 || subjectKeys.some((key) => !allowedKeys.has(key))) {
+          errorResponse(response, 400, 'Die Fachauswahl passt nicht zum aktuellen Stundenplan.');
+          return;
+        }
+        await store.savePlanFilter(session.user.id, { name: presetName, class_name: className, subject_keys: subjectKeys });
+        redirect(response, `/?${target.toString()}`);
+        return;
+      }
+
+      if (intent === 'delete') {
+        if (!presetName || presetName.length > 32) {
+          errorResponse(response, 400, 'Das Preset ist ungültig.');
+          return;
+        }
+        await store.deletePlanFilter(session.user.id, presetName);
+        redirect(response, `/?${target.toString()}`);
+        return;
+      }
+
+      if (intent !== 'apply' || !presetName || presetName.length > 32) {
+        errorResponse(response, 400, 'Ungültige Filteraktion.');
+        return;
+      }
+      const saved = (await store.getSavedPlanFilters(session.user.id))
+        .find(filter => filter.name.toLocaleLowerCase() === presetName.toLocaleLowerCase());
+      if (!saved) {
+        redirect(response, `/?${target.toString()}`);
+        return;
+      }
+      if (!availableClasses.has(saved.class_name)) {
+        errorResponse(response, 409, 'Die gespeicherte Klasse ist nicht mehr verfügbar. Bitte speichere den Filter erneut.');
+        return;
+      }
+      const subjectOptions = data.subjectOptions(catalog, saved.class_name);
+      const labelsByKey = new Map(subjectOptions.map((option) => [option.key, option.label]));
+      if (saved.subject_keys.some((key) => !labelsByKey.has(key))) {
+        errorResponse(response, 409, 'Gespeicherte Fächer sind nicht mehr verfügbar. Bitte speichere den Filter erneut.');
+        return;
+      }
+      target.set('klasse', saved.class_name);
+      for (const key of saved.subject_keys) target.append('fach', labelsByKey.get(key)!);
+      redirect(response, `/?${target.toString()}`);
       return;
     }
     if (pathname === '/abos/test') {

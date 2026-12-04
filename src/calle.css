@@ -473,7 +473,7 @@
 .desktop-calendar [class*="grid-cols-[40px"] > div { border-color: var(--cal-border); }
 .desktop-calendar .rounded-sm { border-radius: 9px; }
 .mobile-calendar,
-.mobile-dock { display: none; }
+.mobile-dock { display: none; view-transition-name: page-dock; }
 
 .cal-modal {
   font-family: 'Space Grotesk', system-ui, sans-serif;
