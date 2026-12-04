@@ -120,6 +120,129 @@ test('session status is private and reports unauthenticated requests without a b
   });
 });
 
+test('React VP API returns JSON auth errors and session metadata without exposing ntfy credentials', async () => {
+  await withServer(async (baseUrl) => {
+    const unauthenticated = await fetch(`${baseUrl}/api/react/plan`);
+    assert.equal(unauthenticated.status, 401);
+    assert.deepEqual(await unauthenticated.json(), { error: 'Anmeldung erforderlich.' });
+
+    const sessionResponse = await fetch(`${baseUrl}/api/react/session`, {
+      headers: { Cookie: 'cal11_session=valid-session' },
+    });
+    assert.equal(sessionResponse.status, 200);
+    assert.deepEqual(await sessionResponse.json(), {
+      user: { username: 'student', className: '10a', vpOnly: false },
+      csrfToken: 'csrf-token',
+      infoAcknowledged: true,
+    });
+  });
+});
+
+test('React plan API serializes Map and Date values and preserves selected class cookies', async () => {
+  const deps = dependencies();
+  deps.data.loadPlanPageData = async () => ({
+    weekPlans: new Map([['2026-01-05', { datum: new Date('2026-01-05T00:00:00.000Z') }]]),
+    cataloguePlans: [],
+  });
+  deps.data.availableClasses = () => ['10a'];
+  deps.data.subjectOptions = () => [];
+  deps.data.getWeekVersion = () => 'react-plan-version';
+
+  await withDependencies(deps, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/react/plan?woche=2026-W02`, {
+      headers: { Cookie: 'cal11_session=valid-session' },
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /application\/json/);
+    assert.match(response.headers.get('set-cookie') ?? '', /selected_class_student=10a/);
+    const payload = await response.json() as {
+      selectedClass: string;
+      version: string;
+      weekPlans: Record<string, { datum: string }>;
+    };
+    assert.equal(payload.selectedClass, '10a');
+    assert.equal(payload.version, 'react-plan-version');
+    assert.equal(payload.weekPlans['2026-01-05']?.datum, '2026-01-05T00:00:00.000Z');
+  });
+});
+
+test('React VP login keeps the username step, authenticates the PIN, and returns a session cookie', async () => {
+  const deps = dependencies();
+  deps.store.getLoginIdentity = async (username) => [username, true];
+  deps.store.authenticate = async () => user;
+  deps.store.createSession = async () => ['new-session', 'new-csrf'];
+
+  await withDependencies(deps, async (baseUrl) => {
+    const username = await fetch(`${baseUrl}/api/react/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'stage=username&username=student',
+    });
+    assert.equal(username.status, 200);
+    assert.deepEqual(await username.json(), { username: 'student', needsPin: true });
+
+    const login = await fetch(`${baseUrl}/api/react/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'stage=pin&username=student&pin=1234',
+    });
+    assert.equal(login.status, 200);
+    assert.match(login.headers.get('set-cookie') ?? '', /cal11_session=new-session/);
+    assert.deepEqual(await login.json(), {
+      user: { username: 'student', className: '10a', vpOnly: false, mustChangePin: false },
+      csrfToken: 'new-csrf',
+      infoAcknowledged: true,
+    });
+  });
+});
+
+test('React PIN setup receives the session CSRF token and acknowledgement still enforces CSRF', async () => {
+  const deps = dependencies();
+  const pinSession: VPSession = {
+    user: { ...user, must_change_pin: true },
+    csrf_token: 'setup-csrf',
+  };
+  deps.store.getSession = async token => token === 'valid-session' ? pinSession : null;
+  let acknowledged = false;
+  deps.store.acknowledgeInfo = () => { acknowledged = true; };
+
+  await withDependencies(deps, async (baseUrl) => {
+    const setup = await fetch(`${baseUrl}/api/react/session`, {
+      headers: { Cookie: 'cal11_session=valid-session' },
+    });
+    assert.equal(setup.status, 428);
+    assert.deepEqual(await setup.json(), {
+      error: 'Bitte ändere zuerst deine PIN.',
+      mustChangePin: true,
+      csrfToken: 'setup-csrf',
+      user: { username: 'student', className: '10a', vpOnly: false },
+    });
+
+    const rejected = await fetch(`${baseUrl}/api/react/info/acknowledge`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'cal11_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=wrong',
+    });
+    assert.equal(rejected.status, 403);
+    assert.equal(acknowledged, false);
+
+    const accepted = await fetch(`${baseUrl}/api/react/info/acknowledge`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'cal11_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=setup-csrf',
+    });
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), { ok: true });
+    assert.equal(acknowledged, true);
+  });
+});
+
 test('authenticated HTML uses strict nonce CSP and unknown paths return 404', async () => {
   await withServer(async (baseUrl) => {
     const response = await fetch(`${baseUrl}/`, { headers: { Cookie: 'cal11_session=valid-session' } });
@@ -301,12 +424,24 @@ test('async week and catalogue data is loaded before all page and version render
     assert.match(await rooms.text(), /async rooms/);
     const subscriptions = await fetch(`${baseUrl}/abos`, { headers: cookie });
     assert.match(await subscriptions.text(), /async subscriptions/);
+    const reactSubscriptions = await fetch(`${baseUrl}/api/react/subscriptions`, { headers: cookie });
+    assert.equal(reactSubscriptions.status, 200);
+    const reactSettings = await reactSubscriptions.json() as { classOptions: string[]; csrfToken: string };
+    assert.deepEqual(reactSettings.classOptions, ['10a']);
+    assert.equal(reactSettings.csrfToken, 'csrf-token');
     const saved = await fetch(`${baseUrl}/abos`, {
       method: 'POST',
       headers: { ...cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: 'csrf_token=csrf-token&class_name=10a&subject__10a=subject%3Amath&lesson_notification_time=07%3A00',
     });
     assert.match(await saved.text(), /async subscriptions/);
+    const reactSaved = await fetch(`${baseUrl}/api/react/subscriptions`, {
+      method: 'POST',
+      headers: { ...cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'csrf_token=csrf-token&class_name=10a&subject__10a=subject%3Amath&lesson_notification_time=07%3A00',
+    });
+    assert.equal(reactSaved.status, 200);
+    assert.deepEqual(await reactSaved.json(), { ok: true, saved: true });
   });
   assert.ok(seen.includes('version-data'));
   assert.ok(seen.includes('plan-render'));

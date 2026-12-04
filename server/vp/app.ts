@@ -10,15 +10,14 @@ import express, {
   type Request,
   type Response,
 } from 'express';
+import { collectTeacherLessons, getAvailableTeachers } from './pages/teacher-page.ts';
+import type { TimetablePlan, WeekPlans } from './pages/schedule-utils.ts';
 
 export const SESSION_COOKIE = 'cal11_session';
 export const SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
 const FORM_BODY_LIMIT = 16_384;
 const VP_ASSETS = new Set([
   '/icons/favicon.png',
-  '/icons/logo_cal11.webp',
-  '/icons/logo_white.webp',
-  '/icons/logo_dark.webp',
 ]);
 
 export interface VPUser {
@@ -363,6 +362,24 @@ function addDays(date: Date, days: number): Date {
   return result;
 }
 
+function requireWeekPlans(value: unknown): WeekPlans {
+  if (value instanceof Map || (value !== null && typeof value === 'object' && !Array.isArray(value))) return value as WeekPlans;
+  throw new TypeError('Expected a week-plan map or record.');
+}
+
+function plansInWeek(value: unknown): Array<TimetablePlan | null> {
+  const week = requireWeekPlans(value);
+  return week instanceof Map ? [...week.values()] : Object.values(week);
+}
+
+function planList(value: readonly unknown[]): Array<TimetablePlan | null> {
+  return value.map((plan) => {
+    if (plan === null) return null;
+    if (plan !== null && typeof plan === 'object' && !Array.isArray(plan)) return plan as TimetablePlan;
+    throw new TypeError('Expected catalogue plan data.');
+  });
+}
+
 function isoWeek(date: Date): { year: number; week: number } {
   const target = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
   target.setUTCDate(target.getUTCDate() + 4 - (target.getUTCDay() || 7));
@@ -662,12 +679,30 @@ function prefixBasePath(location: string, basePath: string): string {
   return `${basePath}${location}`;
 }
 
-function jsonResponse(response: Response, payload: Record<string, string>): void {
-  response.status(200).set({
+function jsonResponse(response: Response, payload: unknown, status = 200, cookies: readonly string[] = []): void {
+  response.status(status).set({
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-  }).send(JSON.stringify(payload));
+  });
+  if (cookies.length) response.setHeader('Set-Cookie', cookies);
+  response.send(JSON.stringify(payload));
+}
+
+function jsonSafe(value: unknown): unknown {
+  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Map) {
+    return Object.fromEntries([...value].map(([key, item]) => [
+      key instanceof Date ? key.toISOString().slice(0, 10) : String(key),
+      jsonSafe(item),
+    ]));
+  }
+  if (value instanceof Set) return [...value].map(jsonSafe);
+  if (Array.isArray(value)) return value.map(jsonSafe);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, jsonSafe(item)]));
+  }
+  return value;
 }
 
 function sendUnauthorized(response: Response): void {
@@ -722,6 +757,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     session: VPSession | null,
     query: QueryData,
     extra: Partial<PlanPageOptions> = {},
+    asJson = false,
   ): Promise<void> => {
     const selectedDate = parseWeek(first(query, 'woche') || undefined);
     const cookies = parseCookies(request.headers.cookie);
@@ -849,6 +885,30 @@ export function createVpApp(dependencies: VPDependencies): Express {
           ? 'Die Zugangsdaten sind ungültig oder haben keinen Zugriff auf diese Daten.'
           : `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(pageDataError)}`;
     }
+    if (asJson) {
+      const infoAcknowledged = session ? await store.infoAcknowledged(session.user.username) : true;
+      const availableClasses = data.availableClasses(pageData.weekPlans);
+      jsonResponse(response, {
+        selectedDate: formatWeek(selectedDate),
+        selectedClass,
+        selectedSubjects,
+        availableClasses,
+        subjectOptions: selectedClass ? data.subjectOptions(catalogPlans, selectedClass) : [],
+        weekPlans: jsonSafe(pageData.weekPlans),
+        version: data.getWeekVersion(pageData.weekPlans),
+        filtersActive: renderOptions.filters_active,
+        blockMode: renderOptions.block_mode,
+        errorMessage: renderOptions.error_message ?? null,
+        user: session ? {
+          username: session.user.username,
+          className: session.user.class_name,
+          vpOnly: Boolean(session.user.vp_only),
+        } : null,
+        csrfToken: session?.csrf_token ?? null,
+        infoAcknowledged,
+      }, 200, headers);
+      return;
+    }
     try {
       const html = await pages.renderPlanPage(selectedDate, selectedClass, selectedSubjects, renderOptions);
       const infoAcknowledged = session ? await store.infoAcknowledged(session.user.username) : true;
@@ -874,6 +934,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     request: Request,
     session: VPSession,
     result: { saved?: boolean; test_sent?: boolean; error?: string } = {},
+    asJson = false,
   ): Promise<void> => {
     const user = session.user;
     let error = result.error;
@@ -939,6 +1000,29 @@ export function createVpApp(dependencies: VPDependencies): Express {
       eventTypeOptions = [];
       error ??= `Kursliste konnte nicht geladen werden: ${exceptionText(cause)}`;
     }
+    if (asJson) {
+      jsonResponse(response, {
+        user: { username: user.username, className: user.class_name, vpOnly: user.vp_only },
+        classOptions,
+        selectedClasses,
+        subjectOptionsByClass,
+        selectedSubjectsByClass: jsonSafe(selectedSubjectsByClass),
+        teacherOptions,
+        selectedTeachers,
+        settings,
+        eventTypeOptions,
+        ntfy: {
+          publicUrl: env.NTFY_PUBLIC_URL ?? 'http://127.0.0.1:8090',
+          topic: user.ntfy_topic,
+          username: user.ntfy_username,
+          password: user.ntfy_password,
+        },
+        csrfToken: session.csrf_token,
+        ...result,
+        error: error ?? null,
+      });
+      return;
+    }
     await sendHtml(response, request, pages.renderSubscriptions({
       user,
       class_options: classOptions,
@@ -990,6 +1074,10 @@ export function createVpApp(dependencies: VPDependencies): Express {
       else sendUnauthorized(response);
       return;
     }
+    if (pathname === '/api/react/login-lock') {
+      jsonResponse(response, { retryAfter: await store.ipLockRemainingSeconds(getClientIp(request)) });
+      return;
+    }
     if (pathname === '/login') {
       const session = await getSession(request);
       if (session) sendRedirect(response, '/');
@@ -1002,11 +1090,59 @@ export function createVpApp(dependencies: VPDependencies): Express {
 
     const session = await getSession(request);
     if (!session) {
+      if (pathname.startsWith('/api/react/')) {
+        jsonResponse(response, { error: 'Anmeldung erforderlich.' }, 401);
+        return;
+      }
       sendRedirect(response, '/login');
       return;
     }
     if (session.user.must_change_pin) {
+      if (pathname.startsWith('/api/react/')) {
+        jsonResponse(response, {
+          error: 'Bitte ändere zuerst deine PIN.',
+          mustChangePin: true,
+          csrfToken: session.csrf_token,
+          user: { username: session.user.username, className: session.user.class_name, vpOnly: session.user.vp_only },
+        }, 428);
+        return;
+      }
       await sendHtml(response, request, pages.renderRequiredPin(session));
+      return;
+    }
+    if (['/api/react/plan', '/api/react/teacher', '/api/react/rooms'].includes(pathname)) {
+      const roomSchedule = pathname === '/api/react/rooms'
+        && first(query, 'frei') !== '1' && !Object.hasOwn(query, 'datum');
+      if (pathname !== '/api/react/rooms' || roomSchedule) {
+        await data.refreshSchoolWeeks?.();
+        if (data.schoolWeek) {
+          const requested = parseWeek(first(query, 'woche') || undefined);
+          query.woche = [formatWeek(await data.schoolWeek(requested))];
+        }
+      }
+    }
+    if (pathname === '/api/react/session') {
+      jsonResponse(response, {
+        user: { username: session.user.username, className: session.user.class_name, vpOnly: session.user.vp_only },
+        csrfToken: session.csrf_token,
+        infoAcknowledged: await store.infoAcknowledged(session.user.username),
+      });
+      return;
+    }
+    if (pathname === '/api/react/plan') {
+      await renderPlan(response, request, session, query, {}, true);
+      return;
+    }
+    if (pathname === '/api/react/teacher') {
+      await handleTeacher(request, response, session, query, true);
+      return;
+    }
+    if (pathname === '/api/react/rooms') {
+      await handleRooms(request, response, session, query, true);
+      return;
+    }
+    if (pathname === '/api/react/subscriptions') {
+      await renderSubscriptions(response, request, session, {}, true);
       return;
     }
     if (['/', '/lehrer', '/raeume'].includes(pathname)) {
@@ -1071,7 +1207,13 @@ export function createVpApp(dependencies: VPDependencies): Express {
     await renderPlan(response, request, session, query);
   };
 
-  const handleRooms = async (request: Request, response: Response, session: VPSession, query: QueryData) => {
+  const handleRooms = async (
+    request: Request,
+    response: Response,
+    session: VPSession,
+    query: QueryData,
+    asJson = false,
+  ) => {
     if (first(query, 'frei') !== '1' && !Object.hasOwn(query, 'datum')) {
       const week = parseWeek(first(query, 'woche') || undefined);
       const cookies = parseCookies(request.headers.cookie);
@@ -1093,12 +1235,39 @@ export function createVpApp(dependencies: VPDependencies): Express {
           };
       } catch (cause) {
         pageData = { weekPlans: new Map<string, null>(), nextWeekPlans: new Map<string, null>() };
+        if (asJson) {
+          jsonResponse(response, {
+            date: formatWeek(week),
+            room,
+            blockMode,
+            weekPlans: jsonSafe(pageData.weekPlans),
+            nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
+            version: data.getWeekVersion(pageData.weekPlans),
+            errorMessage: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
+          }, 200, headers);
+          return;
+        }
         const html = await pages.renderRoomSchedulePage(week, room, {
           ...options,
           data: pageData,
           error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
         });
         await sendHtml(response, request, html, headers);
+        return;
+      }
+      if (asJson) {
+        jsonResponse(response, {
+          date: formatWeek(week),
+          room,
+          blockMode,
+          weekPlans: jsonSafe(pageData.weekPlans),
+          nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
+          officialWeeklyPlans: jsonSafe(pageData.officialWeeklyPlans ?? []),
+          subjectCatalogPlans: jsonSafe(pageData.subjectCatalogPlans ?? []),
+          missingWeekData: pageData.missingWeekData ?? false,
+          planVersion: data.getWeekVersion(pageData.weekPlans),
+          csrfToken: session.csrf_token,
+        }, 200, headers);
         return;
       }
       let html: string;
@@ -1120,6 +1289,18 @@ export function createVpApp(dependencies: VPDependencies): Express {
     try {
       const plan = await data.getRoomPlanForPage(date);
       const freeRooms = plan == null ? null : await data.getFreeRooms(plan, date, hour);
+      if (asJson) {
+        jsonResponse(response, {
+          date: date.toISOString().slice(0, 10),
+          hour,
+          freeRooms: jsonSafe(freeRooms),
+          loading: plan == null,
+          planVersion: data.getRoomPlanVersion(plan, date),
+          planDescription: plan == null ? null : data.describeRoomPlan?.(plan) ?? null,
+          csrfToken: session.csrf_token,
+        });
+        return;
+      }
       const html = await pages.renderRoomsPage(date, hour, freeRooms, {
         loading: plan == null,
         plan_version: data.getRoomPlanVersion(plan, date),
@@ -1129,6 +1310,18 @@ export function createVpApp(dependencies: VPDependencies): Express {
       });
       await sendHtml(response, request, html);
     } catch (cause) {
+      if (asJson) {
+        jsonResponse(response, {
+          date: date.toISOString().slice(0, 10),
+          hour,
+          freeRooms: null,
+          loading: false,
+          planVersion: data.getRoomPlanVersion(null, date),
+          errorMessage: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
+          csrfToken: session.csrf_token,
+        });
+        return;
+      }
       const html = await pages.renderRoomsPage(date, hour, null, {
         error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
         plan_version: data.getRoomPlanVersion(null, date),
@@ -1139,7 +1332,13 @@ export function createVpApp(dependencies: VPDependencies): Express {
     }
   };
 
-  const handleTeacher = async (request: Request, response: Response, session: VPSession, query: QueryData): Promise<void> => {
+  const handleTeacher = async (
+    request: Request,
+    response: Response,
+    session: VPSession,
+    query: QueryData,
+    asJson = false,
+  ): Promise<void> => {
     const week = parseWeek(first(query, 'woche') || undefined);
     const cookies = parseCookies(request.headers.cookie);
     let teacher = first(query, 'lehrer') || cookies.selected_teacher || null;
@@ -1168,6 +1367,19 @@ export function createVpApp(dependencies: VPDependencies): Express {
         weekPlans: new Map<string, null>(),
         nextWeekPlans: new Map<string, null>(),
       };
+      if (asJson) {
+        jsonResponse(response, {
+          date: formatWeek(week),
+          teacher,
+          blockMode,
+          weekPlans: jsonSafe(pageData.weekPlans),
+          nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
+          availableTeachers: [],
+          errorMessage: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
+          csrfToken: session.csrf_token,
+        }, 200, headers);
+        return;
+      }
       const html = await pages.renderTeacherPage(week, teacher, {
         block_mode: blockMode,
         logout_csrf_token: session.csrf_token,
@@ -1176,6 +1388,37 @@ export function createVpApp(dependencies: VPDependencies): Express {
         error_message: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
       });
       await sendHtml(response, request, html, headers);
+      return;
+    }
+    if (asJson) {
+      const catalog = planList(pageData.cataloguePlans ?? []);
+      const normalWeekFor = (date: Date): WeekPlans | undefined => {
+        const normal = pageData.normalWeekFor?.(date) ?? data.getNormalWeekFor?.(date);
+        return normal == null ? undefined : requireWeekPlans(normal);
+      };
+      const availableTeachers = getAvailableTeachers(
+        requireWeekPlans(pageData.weekPlans),
+        [...plansInWeek(pageData.nextWeekPlans), ...catalog],
+        normalWeekFor,
+      );
+      jsonResponse(response, {
+        date: formatWeek(week),
+        teacher,
+        blockMode,
+        weekPlans: jsonSafe(pageData.weekPlans),
+        nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
+        cataloguePlans: jsonSafe(catalog),
+        availableTeachers,
+        teacherLessons: teacher
+          ? jsonSafe(collectTeacherLessons(
+            requireWeekPlans(pageData.weekPlans),
+            teacher,
+            normalWeekFor,
+          ))
+          : {},
+        version: data.getWeekVersion(pageData.weekPlans),
+        csrfToken: session.csrf_token,
+      }, 200, headers);
       return;
     }
     const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, data: pageData, ...userNavFlags(session) };
@@ -1267,13 +1510,126 @@ export function createVpApp(dependencies: VPDependencies): Express {
     sendRedirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
   };
 
+  const handleReactLoginPost = async (
+    request: Request,
+    response: Response,
+    dataForm: FormData,
+  ): Promise<void> => {
+    const stage = first(dataForm, 'stage');
+    const username = first(dataForm, 'username').trim();
+    const loginIp = getClientIp(request);
+    if (stage === 'restart') {
+      jsonResponse(response, { username, needsPin: false });
+      return;
+    }
+    const reject = (message: string, status: number, retryAfter?: number) => {
+      jsonResponse(response, { error: message, retryAfter }, status);
+    };
+    const retryAfter = await store.ipLockRemainingSeconds(loginIp);
+    if (retryAfter) {
+      reject('Zu viele Fehlversuche', 429, retryAfter);
+      return;
+    }
+    if (stage === 'username') {
+      if (!username) {
+        reject('Bitte gib deinen Benutzernamen ein.', 400);
+        return;
+      }
+      let resolvedUsername: string;
+      let requiresPin: boolean;
+      try {
+        [resolvedUsername, requiresPin] = await store.getLoginIdentity(username);
+      } catch (error) {
+        if (!isValueError(error)) throw error;
+        await store.recordFailedLoginAttempt(username, loginIp);
+        const remaining = await store.ipLockRemainingSeconds(loginIp);
+        reject(remaining ? 'Zu viele Fehlversuche' : 'Dieser Benutzername existiert nicht.', remaining ? 429 : 404, remaining || undefined);
+        return;
+      }
+      if (requiresPin) {
+        jsonResponse(response, { username: resolvedUsername, needsPin: true });
+        return;
+      }
+      const user = await store.authenticate(resolvedUsername, '', loginIp);
+      if (!user) {
+        reject('Anmeldung momentan nicht möglich.', 401);
+        return;
+      }
+      const [token, csrfToken] = await store.createSession(user.id);
+      const infoAcknowledged = await store.infoAcknowledged(user.username);
+      jsonResponse(response, {
+        user: {
+          username: user.username,
+          className: user.class_name,
+          vpOnly: user.vp_only,
+          mustChangePin: user.must_change_pin,
+        },
+        csrfToken,
+        infoAcknowledged,
+      }, 200, sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+      return;
+    }
+    if (stage !== 'pin') {
+      reject('Ungültiger Anmeldeschritt.', 400);
+      return;
+    }
+    const pin = first(dataForm, 'pin');
+    if (!/^[0-9]{4}$/.test(pin)) {
+      await store.recordFailedLoginAttempt(username, loginIp);
+      const remaining = await store.ipLockRemainingSeconds(loginIp);
+      reject(remaining ? 'Zu viele Fehlversuche' : 'Die PIN muss aus genau vier Ziffern bestehen.', remaining ? 429 : 400, remaining || undefined);
+      return;
+    }
+    let user: VPUser | null;
+    try {
+      user = await store.authenticate(username, pin, loginIp);
+    } catch (error) {
+      if (!lockError(error)) throw error;
+      reject(error.message, 429, error.remaining_seconds);
+      return;
+    }
+    if (!user) {
+      reject('PIN falsch.', 401);
+      return;
+    }
+    const [token, csrfToken] = await store.createSession(user.id);
+    const infoAcknowledged = await store.infoAcknowledged(user.username);
+    jsonResponse(response, {
+      user: {
+        username: user.username,
+        className: user.class_name,
+        vpOnly: user.vp_only,
+        mustChangePin: user.must_change_pin,
+      },
+      csrfToken,
+      infoAcknowledged,
+    }, 200, sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+  };
+
   const handlePost = async (request: Request, response: Response, dataForm: FormData): Promise<void> => {
-    const pathname = request.path;
+    const requestedPath = request.path;
+    const reactApi = requestedPath.startsWith('/api/react/');
+    const pathname = reactApi ? ({
+      '/api/react/login': '/login',
+      '/api/react/logout': '/logout',
+      '/api/react/info/acknowledge': '/info/gelesen',
+      '/api/react/pin': '/pin-aendern',
+      '/api/react/subscriptions': '/abos',
+      '/api/react/subscriptions/test': '/abos/test',
+    } as Record<string, string>)[requestedPath] : requestedPath;
+    if (!pathname) {
+      errorResponse(response, 404, 'Not Found');
+      return;
+    }
     if (sensitivePath(pathname)) {
       errorResponse(response, 404, 'Not Found');
       return;
     }
     if (pathname === '/login') {
+      if (reactApi) {
+        await handleReactLoginPost(request, response, dataForm);
+        return;
+      }
       await handleLoginPost(request, response, dataForm);
       return;
     }
@@ -1283,21 +1639,37 @@ export function createVpApp(dependencies: VPDependencies): Express {
       if (session) break;
     }
     if (!session) {
+      if (reactApi) {
+        jsonResponse(response, { error: 'Anmeldung erforderlich.' }, 401);
+        return;
+      }
       sendRedirect(response, '/login');
       return;
     }
     if (!csrfMatches(session.csrf_token, first(dataForm, 'csrf_token'))) {
+      if (reactApi) {
+        jsonResponse(response, { error: 'Ungültige Sicherheitsprüfung.' }, 403);
+        return;
+      }
       errorResponse(response, 403, 'Ungültige Sicherheitsprüfung');
       return;
     }
     if (pathname === '/logout') {
       for (const token of rawCookieValues(request.headers.cookie, SESSION_COOKIE)) await store.deleteSession(token);
       await store.deleteUserSessions(session.user.username);
+      if (reactApi) {
+        jsonResponse(response, { ok: true }, 200, sessionCookieHeaders('', 0, env));
+        return;
+      }
       sendRedirect(response, '/login', sessionCookieHeaders('', 0, env));
       return;
     }
     if (pathname === '/info/gelesen') {
       await store.acknowledgeInfo(session.user.username);
+      if (reactApi) {
+        jsonResponse(response, { ok: true });
+        return;
+      }
       sendRedirect(response, '/');
       return;
     }
@@ -1313,26 +1685,46 @@ export function createVpApp(dependencies: VPDependencies): Express {
         else await store.setRequiredCalendarPin(session.user.username, pin);
         await store.deleteUserSessions(session.user.username);
         const [token] = await store.createSession(session.user.id);
+        if (reactApi) {
+          jsonResponse(response, { ok: true }, 200, sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
+          return;
+        }
         sendRedirect(response, '/', sessionCookieHeaders(token, SESSION_MAX_AGE_SECONDS, env));
       } catch (error) {
         const message = isValueError(error) ? error.message : 'PIN konnte nicht gespeichert werden. Bitte versuche es erneut.';
+        if (reactApi) {
+          jsonResponse(response, { error: message }, isValueError(error) ? 400 : 500);
+          return;
+        }
         if (session.user.must_change_pin) await sendHtml(response, request, pages.renderRequiredPin(session, message));
         else await renderPlan(response, request, session, {}, { pin_modal_error: message });
       }
       return;
     }
     if (session.user.must_change_pin) {
+      if (reactApi) {
+        jsonResponse(response, { error: 'Bitte ändere zuerst deine PIN.', mustChangePin: true }, 428);
+        return;
+      }
       sendRedirect(response, '/');
       return;
     }
     if (pathname === '/abos/test') {
       try {
         await notifier.sendUserTest(session.user);
+        if (reactApi) {
+          jsonResponse(response, { ok: true, testSent: true });
+          return;
+        }
         await renderSubscriptions(response, request, session, { test_sent: true });
       } catch (error) {
         const message = errorStatus(error) === 429
           ? 'ntfy begrenzt gerade die Anfragen (HTTP 429). Bitte versuche es später erneut.'
           : 'Die Testbenachrichtigung konnte nicht gesendet werden. Prüfe die ntfy-Verbindung.';
+        if (reactApi) {
+          jsonResponse(response, { error: message }, 502);
+          return;
+        }
         await renderSubscriptions(response, request, session, { error: message });
       }
       return;
@@ -1398,8 +1790,16 @@ export function createVpApp(dependencies: VPDependencies): Express {
           throw new Error('Bitte wähle mindestens eine Kalender-Kategorie aus.');
         }
         await store.saveSubscriptionPreferences(session.user.id, selectedClasses, subjectSelections, settings, selectedTeachers);
+        if (reactApi) {
+          jsonResponse(response, { ok: true, saved: true });
+          return;
+        }
         await renderSubscriptions(response, request, session, { saved: true });
       } catch (error) {
+        if (reactApi) {
+          jsonResponse(response, { error: exceptionText(error) }, 400);
+          return;
+        }
         await renderSubscriptions(response, request, session, { error: exceptionText(error) });
       }
       return;

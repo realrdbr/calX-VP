@@ -166,7 +166,7 @@ export default function Home() {
     <div className="auth-page">
       <main className="auth-card">
         <header className="auth-heading">
-          <CalleLogo className="auth-logo" />
+          <CalleLogo className="auth-logo" animated />
           <h1>Jahrgangskalender</h1>
           <p>Dein Schulalltag auf einen Blick.</p>
         </header>
@@ -179,15 +179,22 @@ export default function Home() {
             </div>
           )}
 
-          {step === 1 ? (
-            <form onSubmit={handleNext} className="auth-form">
+          {step !== 3 ? (
+            <form onSubmit={step === 2 ? handleLoginWithPin : handleNext} className={`auth-form ${step === 2 ? 'is-validated' : ''}`}>
               <div className="auth-field">
                 <User aria-hidden="true" />
                 <input
                   type="text"
                   id="name"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (step === 2) {
+                      setStep(1);
+                      setPin('');
+                      setError('');
+                    }
+                  }}
                   placeholder="Benutzername"
                   aria-label="Dein Benutzername"
                   spellCheck={false}
@@ -196,49 +203,51 @@ export default function Home() {
                   autoFocus
                   disabled={lockSeconds > 0}
                 />
-                <button
-                  type="submit"
-                  disabled={loading || lockSeconds > 0 || !name.trim()}
-                  className="auth-submit"
-                >
-                  <span>{loading ? 'Wird geprüft …' : 'Weiter'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+                {step === 1 && (
+                  <button
+                    type="submit"
+                    disabled={loading || lockSeconds > 0 || !name.trim()}
+                    className="auth-submit"
+                  >
+                    <span>{loading ? 'Wird geprüft …' : 'Weiter'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
               </div>
               <LoginLockNotice seconds={lockSeconds} />
-            </form>
-          ) : step === 2 ? (
-            <form onSubmit={handleLoginWithPin} className="auth-form">
-              <div className="auth-field">
-                <Lock aria-hidden="true" />
-                <input
-                  type="password"
-                  id="pin"
-                  maxLength={4}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder={`PIN für ${name}`}
-                  aria-label="Dein 4-stelliger PIN"
-                  required
-                  autoFocus
-                  disabled={lockSeconds > 0}
-                />
-                <button
-                  type="submit"
-                  disabled={loading || lockSeconds > 0 || pin.length < 4}
-                  className="auth-submit"
-                >
-                  <span>{loading ? 'Wird geprüft …' : 'Anmelden'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-              <LoginLockNotice seconds={lockSeconds} />
-              <div className="auth-secondary">
-                <button type="button" onClick={() => { setStep(1); setPin(''); setError(''); }}>
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>Anderer Benutzer</span>
-                </button>
-              </div>
+              {step === 2 && (
+                <div className="pin-drawer">
+                  <div className="auth-field">
+                    <Lock aria-hidden="true" />
+                    <input
+                      type="password"
+                      id="pin"
+                      maxLength={4}
+                      value={pin}
+                      onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="Deine 4-stellige PIN"
+                      aria-label="Dein 4-stelliger PIN"
+                      required
+                      autoFocus
+                      disabled={lockSeconds > 0}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading || lockSeconds > 0 || pin.length < 4}
+                    className="auth-login-submit"
+                  >
+                    <span>{loading ? 'Wird geprüft …' : 'Anmelden'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <div className="auth-secondary">
+                    <button type="button" onClick={() => { setStep(1); setPin(''); setError(''); }}>
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Anderer Benutzer</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </form>
           ) : (
             <form onSubmit={handleRegister} className="auth-form">

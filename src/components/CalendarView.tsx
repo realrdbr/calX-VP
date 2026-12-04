@@ -8,10 +8,11 @@ import { AppEvent, Course, COURSES, User, EventCategory } from '../types';
 import EventModal from './EventModal';
 import SettingsModal from './SettingsModal';
 import AdminModal from './AdminModal';
-import { Menu, X, Settings, Shield, LogOut, ChevronLeft, ChevronRight, CalendarDays, Plus, LayoutGrid, Bell } from 'lucide-react';
+import { Menu, X, Shield, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { VERTRETUNGSPLAN_URL } from '../lib/externalLinks';
 import InfoModal from './InfoModal';
 import CalleLogo from './CalleLogo';
+import CalleIcon from './CalleIcon';
 
 interface Props {
   user: User;
@@ -550,14 +551,6 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
         <div className={`sidebar-brand px-4 py-3 border-b ${theme.border} ${theme.bgApp} flex justify-between items-center`}>
           <div>
             <CalleLogo className="sidebar-logo" />
-            <div className="text-sm font-medium flex items-center gap-1.5 flex-wrap">
-              <span>{user.username}</span>
-              {isReadOnly && (
-                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/15 px-1.5 py-0.5 rounded">
-                  Nur Lesen
-                </span>
-              )}
-            </div>
           </div>
           <button 
             className="md:hidden p-1 rounded-lg hover:opacity-75 transition-opacity" 
@@ -570,17 +563,28 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
 
         <nav className="side-nav" aria-label="Hauptnavigation">
           <button type="button" className="side-nav-item is-active" aria-current="page">
-            <CalendarDays aria-hidden="true" />
+            <CalleIcon name="calendar" />
             Kalender
           </button>
           <a className="side-nav-item" href={VERTRETUNGSPLAN_URL} onClick={() => setIsMobileMenuOpen(false)}>
-            <LayoutGrid aria-hidden="true" />
+            <CalleIcon name="plan" />
             Vertretungsplan
           </a>
           <a className="side-nav-item" href={`${VERTRETUNGSPLAN_URL}abos`} onClick={() => setIsMobileMenuOpen(false)}>
-            <Bell aria-hidden="true" />
+            <CalleIcon name="notifications" />
             Benachrichtigungen
           </a>
+          <button
+            type="button"
+            className="side-nav-item"
+            onClick={() => {
+              setIsMobileMenuOpen(false);
+              setIsSettingsOpen(true);
+            }}
+          >
+            <CalleIcon name="settings" />
+            Einstellungen
+          </button>
         </nav>
         
         <div className="p-3 flex-1 min-h-0 overflow-y-auto flex flex-col">
@@ -624,43 +628,50 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
           <section aria-label="Informationen" className={`mt-auto pt-4 pb-4 border-t border-b ${theme.border} ${theme.textMuted}`}>
             <LegalLinks themeMode={isDark ? 'dark' : 'light'} className="!flex-col !items-stretch !gap-1" />
           </section>
-          <div className="pt-4 flex flex-col items-stretch gap-2">
-            {isAdmin && (
-              <button 
+          <div className="sidebar-account">
+            <div className="user-bar">
+              <button
+                type="button"
+                className="user-btn"
+                title="Kontoeinstellungen"
                 onClick={() => {
                   setIsMobileMenuOpen(false);
-                  setIsAdminOpen(true);
+                  setIsSettingsOpen(true);
                 }}
-                className="text-sm font-semibold flex items-center gap-2 hover:opacity-80 transition-opacity cursor-pointer"
-                style={{ color: theme.accent }}
               >
-                <Shield className="w-4 h-4" />
-                <span>Admin Einstellungen</span>
+                <CalleIcon name="user" />
+                <span>{user.username}</span>
+                {isReadOnly && <span className="read-only-label">Nur Lesen</span>}
               </button>
-            )}
-            <button 
-              onClick={() => {
-                setIsMobileMenuOpen(false);
-                setIsSettingsOpen(true);
-              }}
-              className="text-sm font-semibold flex items-center gap-2 hover:opacity-80 transition-opacity cursor-pointer"
-              style={{ color: theme.accent }}
-            >
-              <Settings className="w-4 h-4" />
-              <span>Einstellungen</span>
-            </button>
-            {onLogout && (
-              <button 
-                onClick={() => {
-                  setIsMobileMenuOpen(false);
-                  onLogout();
-                }}
-                className="text-sm font-semibold flex items-center gap-2 hover:opacity-80 transition-opacity cursor-pointer text-red-500 hover:text-red-600"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Abmelden</span>
-              </button>
-            )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="account-icon-btn"
+                  title="Admin-Einstellungen"
+                  aria-label="Admin-Einstellungen"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsAdminOpen(true);
+                  }}
+                >
+                  <Shield aria-hidden="true" />
+                </button>
+              )}
+              {onLogout && (
+                <button
+                  type="button"
+                  className="logout-btn"
+                  title="Abmelden"
+                  aria-label="Abmelden"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    onLogout();
+                  }}
+                >
+                  <CalleIcon name="logout" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </aside>
@@ -1115,19 +1126,19 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
 
       <nav className="mobile-dock md:hidden" aria-label="Schnellnavigation">
         <button type="button" onClick={navigateToday} aria-current="page">
-          <CalendarDays aria-hidden="true" />
+          <CalleIcon name="calendar" />
           <span>Kalender</span>
         </button>
         <a href={VERTRETUNGSPLAN_URL}>
-          <LayoutGrid aria-hidden="true" />
+          <CalleIcon name="plan" />
           <span>Plan</span>
         </a>
         <a href={`${VERTRETUNGSPLAN_URL}abos`}>
-          <Bell aria-hidden="true" />
+          <CalleIcon name="notifications" />
           <span>Mitteilungen</span>
         </a>
         <button type="button" onClick={() => setIsSettingsOpen(true)}>
-          <Settings aria-hidden="true" />
+          <CalleIcon name="settings" />
           <span>Einstellungen</span>
         </button>
       </nav>

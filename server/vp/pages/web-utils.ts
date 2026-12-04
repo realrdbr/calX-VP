@@ -107,67 +107,93 @@ main{width:min(1380px,calc(100% - 32px));flex:1 0 auto;margin:0 auto;padding:20p
 `;
 
 const CALLE_SHELL_CSS = `
-.calle-app-shell{display:flex;min-height:100vh;background:#f4f4f6;color:#18181b;font-family:'Space Grotesk',system-ui,sans-serif}
-html[data-theme=dark] .calle-app-shell{background:#131317;color:#fff}
-.calle-sidebar{position:sticky;top:0;display:flex;flex:0 0 236px;flex-direction:column;gap:24px;height:100vh;padding:24px 16px;border-right:1px solid #dcdce3;background:#fff}
-html[data-theme=dark] .calle-sidebar{border-color:#2c2c35;background:#1d1d22}
-.calle-wordmark{display:flex;align-items:center;gap:9px;padding:4px 10px 12px;color:inherit;font-size:26px;font-weight:800;letter-spacing:-1.6px}
-.calle-wordmark svg{width:34px;height:34px;flex:none}
-.calle-sidebar nav{display:grid;gap:5px}
-.calle-nav-link{display:flex;min-height:44px;align-items:center;gap:12px;padding:0 12px;border-radius:12px;color:#555563;text-decoration:none;font-size:14px;font-weight:600}
-html[data-theme=dark] .calle-nav-link{color:#c1c1cb}
-.calle-nav-link svg{width:19px;height:19px;flex:none}
-.calle-nav-link:hover{background:#f0f0f3;color:#18181b}
-html[data-theme=dark] .calle-nav-link:hover{background:#2c2c35;color:#fff}
-.calle-nav-link[aria-current=page]{background:#f42b6a;color:#fff}
-.calle-subnav{margin:-18px 0 0 18px;padding-left:13px;border-left:1px solid #dcdce3}
-html[data-theme=dark] .calle-subnav{border-color:#2c2c35}
-.calle-subnav .calle-nav-link{min-height:36px;padding-left:12px;font-size:13px}
+.calle-app-shell{--shell-bg:#f4f4f6;--shell-surface:#fff;--shell-field:#f0f0f3;--shell-line:#dcdce3;--shell-text:#18181b;--shell-muted:#6b6b78;--shell-pink:#f42b6a;display:flex;width:100%;min-height:100vh;background:var(--shell-bg);color:var(--shell-text);font-family:'Space Grotesk',system-ui,sans-serif}
+html[data-theme=dark] .calle-app-shell{--shell-bg:#131317;--shell-surface:#1d1d22;--shell-field:#131317;--shell-line:#2c2c35;--shell-text:#fff;--shell-muted:#8a8a96;--shell-pink:#f42b6a}
+.calle-sidebar{position:sticky;top:0;display:flex;flex:0 0 236px;flex-direction:column;gap:24px;height:100vh;padding:18px 14px 16px;border-right:1px solid var(--shell-line);background:var(--shell-surface)}
+.calle-wordmark{display:flex;align-items:center;padding:2px 8px 20px}
+.calle-wordmark svg{width:104px;height:43px;overflow:visible}
+.calle-logo-ink{stroke:var(--shell-text)}
+.calle-logo-sheet{fill:var(--shell-text);stroke:var(--shell-bg)}
+.calle-logo-head{fill:var(--shell-pink);stroke:var(--shell-bg)}
+.calle-logo-back{fill:#c81e57;stroke:var(--shell-bg)}
+.calle-logo-fold{fill:#b4b4c2}
+.calle-logo-mark{stroke:var(--shell-bg)}
+.calle-sidebar nav{display:grid;gap:3px}
+.calle-nav-link{--cut-c:var(--shell-bg);display:flex;min-height:44px;align-items:center;gap:10px;padding:0 14px;border:0;border-radius:999px;background:transparent;color:var(--shell-muted);text-align:left;text-decoration:none;font:inherit;font-size:14px;font-weight:600;transition:background .15s,color .15s}
+.calle-nav-link:hover{--cut-c:var(--shell-field);background:var(--shell-field);color:var(--shell-text)}
+.calle-nav-link[aria-current=page]{--cut-c:var(--shell-pink);background:var(--shell-pink);color:#fff}
+.calle-nav-link svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.calle-nav-link .ink{stroke:currentColor;fill:none}
+.calle-nav-link .ink-f{fill:currentColor;stroke:none}
+.calle-nav-link .ac{stroke:var(--shell-pink);fill:none}
+.calle-nav-link .ac-f{fill:var(--shell-pink);stroke:none}
+.calle-nav-link .cut{stroke:var(--cut-c);fill:none}
+.calle-nav-link .cut-f{fill:var(--cut-c);stroke:none}
+.calle-nav-link[aria-current=page] .ac{stroke:#fff}
+.calle-nav-link[aria-current=page] .ac-f{fill:#fff;opacity:.92}
+.calle-sidebar .calle-user-bar{display:flex;align-items:center;gap:6px;margin-top:auto;padding:4px;border:1px solid var(--shell-line);border-radius:999px;background:var(--shell-surface)}
+.calle-user-name{min-width:0;flex:1;overflow:hidden;padding:7px 10px;color:var(--shell-text);font-size:13px;font-weight:700;text-overflow:ellipsis;white-space:nowrap}
+.calle-logout{width:34px;height:34px;display:grid;place-items:center;flex:none;border:0;border-radius:50%;background:var(--shell-field);color:var(--shell-muted);cursor:pointer}
+.calle-logout:hover{background:#fde4ec;color:#9d174d}
+.calle-logout svg{width:17px;height:17px}
 .calle-main{display:flex;min-width:0;flex:1;flex-direction:column}
 .calle-main>main{width:min(1380px,100%);min-width:0;margin:0 auto;padding:20px 24px 32px}
 .calle-main .topbar{position:static;margin-bottom:16px;padding:0;background:transparent}
 .calle-main .topbar .nav-group:first-child{display:none}
-.calle-main .topbar .nav-group:last-child>.nav-link--calendar{display:none}
+.calle-main .topbar .logout-form{display:none}
+.calle-main .topbar .nav-group:last-child>form{display:none}
 .calle-main .nav-wrap{margin-left:auto}
+.calle-section-nav{display:flex;gap:6px;overflow-x:auto;padding:12px 24px 0}
+.calle-section-nav .calle-nav-link{min-height:36px;padding:0 14px;font-size:13px}
 .calle-app-dock{display:none}
-.calle-mobile-subnav{display:none}
+@view-transition{navigation:auto}
+::view-transition-old(root){animation:calle-page-out .18s ease both}
+::view-transition-new(root){animation:calle-page-in .28s cubic-bezier(.22,1,.36,1) both}
+@keyframes calle-page-out{to{opacity:0;transform:translateY(-4px)}}
+@keyframes calle-page-in{from{opacity:0;transform:translateY(6px)}}
 @media(max-width:760px){
  .calle-sidebar{display:none}
  .calle-main{padding-bottom:86px}
  .calle-main>main{width:100%;padding:12px 10px 24px}
- .calle-mobile-subnav{display:flex;gap:8px;overflow-x:auto;padding:10px 12px 0}
- .calle-mobile-subnav a{flex:none;padding:8px 12px;border:1px solid #dcdce3;border-radius:999px;color:#555563;text-decoration:none;font-size:12px;font-weight:600}
- html[data-theme=dark] .calle-mobile-subnav a{border-color:#2c2c35;color:#c1c1cb}
- .calle-mobile-subnav a[aria-current=page]{border-color:#f42b6a;background:#f42b6a;color:#fff}
- .calle-app-dock{position:fixed;z-index:35;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));left:12px;display:flex;justify-content:space-around;gap:4px;padding:8px 6px;border:1px solid #dcdce3;border-radius:18px;background:#ffffffed;box-shadow:0 8px 28px #0002;backdrop-filter:blur(16px)}
- html[data-theme=dark] .calle-app-dock{border-color:#2c2c35;background:#1d1d22ed}
- .calle-app-dock .calle-nav-link{min-width:54px;min-height:50px;flex:1;flex-direction:column;justify-content:center;gap:4px;padding:3px;border-radius:12px;font-size:10px}
+ .calle-section-nav{gap:4px;padding:10px 12px 0}
+ .calle-section-nav .calle-nav-link{min-width:max-content;min-height:34px;padding:0 12px;font-size:12px}
+ .calle-app-dock{position:fixed;z-index:35;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));left:12px;display:flex;justify-content:space-around;gap:4px;padding:6px;border:1px solid var(--shell-line);border-radius:999px;background:color-mix(in srgb,var(--shell-surface) 94%,transparent);box-shadow:0 8px 28px #0002;backdrop-filter:blur(16px)}
+ .calle-app-dock .calle-nav-link{min-width:54px;min-height:50px;flex:1;flex-direction:column;justify-content:center;gap:4px;padding:3px;border-radius:14px;font-size:10px}
  .calle-app-dock .calle-nav-link svg{width:18px;height:18px}
+ .calle-app-dock .calle-nav-link[aria-current=page]{background:transparent;color:var(--shell-pink)}
+ .calle-app-dock .calle-nav-link[aria-current=page] .ac{stroke:var(--shell-pink)}
+ .calle-app-dock .calle-nav-link[aria-current=page] .ac-f{fill:var(--shell-pink)}
 }
 `;
 
-function renderCalleSidebar(path: string): string {
+export const CALLE_LOGO_SVG = '<svg viewBox="0 0 198 80" fill="none" aria-label="calle" role="img"><path class="calle-logo-ink" d="M44 40.5A13.25 13.25 0 1 0 44 57.5" stroke-width="7.5" stroke-linecap="round"/><circle class="calle-logo-ink" cx="70" cy="49" r="13.25" stroke-width="7.5"/><path class="calle-logo-ink" d="M83.25 35.75v26.5" stroke-width="7.5" stroke-linecap="round"/><rect class="calle-logo-back" x="101.5" y="17.5" width="40" height="53" rx="8.5" stroke-width="2"/><path class="calle-logo-sheet" d="M105.5 13h23a8.5 8.5 0 0 1 8.5 8.5V58l-8 8h-23.5a8.5 8.5 0 0 1-8.5-8.5v-36a8.5 8.5 0 0 1 8.5-8.5Z" stroke-width="2"/><path class="calle-logo-fold" d="M129 66v-5.5a2.5 2.5 0 0 1 2.5-2.5h5.5Z"/><path class="calle-logo-head" d="M97 21.5a8.5 8.5 0 0 1 8.5-8.5h23a8.5 8.5 0 0 1 8.5 8.5v3H97Z" stroke-width="2"/><rect class="calle-logo-sheet" x="105.5" y="7" width="4.8" height="9.5" rx="2.4" stroke-width="1.8"/><rect class="calle-logo-sheet" x="123.5" y="7" width="4.8" height="9.5" rx="2.4" stroke-width="1.8"/><path class="calle-logo-mark" d="M110.5 32.5V57M122.5 32.5V57" stroke-width="6.6" stroke-linecap="round"/><path class="calle-logo-ink" d="M149.5 49h25.75a13.25 13.25 0 1 0-3.25 9" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function renderCalleSidebar(path: string, html: string): string {
   const activeSection = path === '/abos' ? 'notifications'
     : ['/', '/lehrer', '/raeume'].includes(path) ? 'vp' : '';
   const pageLink = (href: string, label: string, icon: string, active = false) =>
     `<a class="calle-nav-link"${active ? ' aria-current="page"' : ''} href="${href}">${icon}<span>${label}</span></a>`;
-  const calendarIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"></rect><path d="M16 3v4M8 3v4M3 10h18"></path></svg>';
-  const planIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2"></rect><rect x="13" y="3" width="8" height="8" rx="2"></rect><rect x="3" y="13" width="8" height="8" rx="2"></rect><rect x="13" y="13" width="8" height="8" rx="2"></rect></svg>';
-  const bellIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path></svg>';
-  const settingsIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.5.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.5-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.8l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.5-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.5.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.7Z"></path></svg>';
+  const calendarIcon = '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><rect class="ink-f" x="3.5" y="4.5" width="17" height="16.5" rx="4"/><path class="ac-f" d="M3.5 8.5a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4V10h-17V8.5Z"/><path class="ink" d="M8.2 2.5v2.8M15.8 2.5v2.8" stroke-width="2.2"/><path class="cut" d="M9.5 13v4M14.5 13v4" stroke-width="2.4"/></svg>';
+  const planIcon = '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><rect class="ink-f" x="3" y="3" width="8" height="8" rx="2.2"/><rect class="ac-f" x="13" y="3" width="8" height="8" rx="2.2"/><rect class="ink-f" x="3" y="13" width="8" height="8" rx="2.2"/><rect class="ink-f" x="13" y="13" width="8" height="8" rx="2.2" opacity=".45"/></svg>';
+  const bellIcon = '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path class="ink-f" d="M18 10a6 6 0 0 0-12 0c0 5.5-2.5 7.5-2.5 7.5h17S18 15.5 18 10Z"/><path class="ink" d="M10 20.2a2.2 2.2 0 0 0 4 0" stroke-width="2.2"/><circle class="ac-f" cx="18.2" cy="5.8" r="3.4"/></svg>';
+  const settingsIcon = '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><rect class="ink-f" x="3" y="5" width="18" height="6" rx="3"/><circle class="cut-f" cx="8" cy="8" r="2"/><rect class="ac-f" x="3" y="13.5" width="18" height="6" rx="3"/><circle class="cut-f" cx="16" cy="16.5" r="2"/></svg>';
   const topLinks = [
     pageLink('../', 'Kalender', calendarIcon),
     pageLink('/', 'Vertretungsplan', planIcon, activeSection === 'vp'),
     pageLink('/abos', 'Benachrichtigungen', bellIcon, activeSection === 'notifications'),
     pageLink('../?settings=1', 'Einstellungen', settingsIcon),
   ].join('');
-  const subnav = activeSection === 'vp'
-    ? `<nav class="calle-subnav" aria-label="Vertretungsplan">${pageLink('/', 'Klassen', '', path === '/')}${pageLink('/lehrer', 'Lehrkräfte', '', path === '/lehrer')}${pageLink('/raeume', 'Räume', '', path === '/raeume')}</nav>`
+  const sectionNav = activeSection === 'vp'
+    ? `<nav class="calle-section-nav" aria-label="Vertretungsplan">${pageLink('/', 'Klassen', '', path === '/')}${pageLink('/lehrer', 'Lehrkräfte', '', path === '/lehrer')}${pageLink('/raeume', 'Räume', '', path === '/raeume')}</nav>`
     : '';
-  const mobileSubnav = activeSection === 'vp'
-    ? `<nav class="calle-mobile-subnav" aria-label="Vertretungsplan">${pageLink('/', 'Klassen', '', path === '/')}${pageLink('/lehrer', 'Lehrkräfte', '', path === '/lehrer')}${pageLink('/raeume', 'Räume', '', path === '/raeume')}</nav>`
+  const username = html.match(/data-session-user="([^"]*)"/)?.[1] ?? '';
+  const originalLogout = html.match(/<form\b[^>]*action="\/logout"[^>]*>[\s\S]*?<\/form>/i)?.[0] ?? '';
+  const logoutToken = originalLogout.match(/name="csrf_token"\s+value="([^"]*)"/i)?.[1];
+  const logout = logoutToken
+    ? `<form method="post" action="/logout"><input type="hidden" name="csrf_token" value="${logoutToken}"><button type="submit" class="calle-logout" aria-label="Abmelden" title="Abmelden"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect class="ink-f" x="3.5" y="3.5" width="10" height="17" rx="3"/><path class="ac" d="m16.5 16 4-4-4-4M20 12h-9.5" stroke-width="2.4"/></svg></button></form>`
     : '';
-  return `<div class="calle-app-shell"><aside class="calle-sidebar"><div class="calle-wordmark"><svg aria-hidden="true" viewBox="0 0 40 40"><path d="M6 9h28v26H6z" fill="#c81e57"/><path d="M6 14h28v21H6z" fill="#fff" stroke="#18181b" stroke-width="1.5"/><path d="M6 14h28v7H6z" fill="#f42b6a"/><path d="M13 5v8M27 5v8" stroke="#18181b" stroke-width="2.5" stroke-linecap="round"/><path d="m12 28 5-5 4 4 7-8" fill="none" stroke="#f42b6a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>calle</div><nav aria-label="Hauptnavigation">${topLinks}</nav>${subnav}</aside><div class="calle-main">${mobileSubnav}`;
+  const logo = CALLE_LOGO_SVG;
+  return `<div class="calle-app-shell"><aside class="calle-sidebar"><div class="calle-wordmark">${logo}</div><nav aria-label="Hauptnavigation">${topLinks}</nav><div class="calle-user-bar"><a class="calle-user-name" href="../?settings=1" title="Kontoeinstellungen">${username || 'Konto'}</a>${logout}</div></aside><div class="calle-main">${sectionNav}`;
 }
 
 function prefixVpUrls(html: string, basePath: string): string {
@@ -318,7 +344,7 @@ export function renderHtmlResponse(html: string, options: {
     body = body.replace('</head>', `<style>${legalUi}</style>${shellStyle}</head>`);
     const shellPaths = new Set(['/', '/abos', '/lehrer', '/raeume']);
     if (basePath && normalizedPath && shellPaths.has(normalizedPath) && body.includes('class="topbar"')) {
-      const shell = renderCalleSidebar(normalizedPath);
+      const shell = renderCalleSidebar(normalizedPath, body);
       body = body.replace(/<body([^>]*)>/i, `<body$1>${shell}`);
       body = body.replace(/<\/body>/i, '<nav class="calle-app-dock" aria-label="Schnellnavigation">' +
         `${shell.match(/<nav aria-label="Hauptnavigation">([\s\S]*?)<\/nav>/)?.[1] ?? ''}</nav></div></div></body>`);

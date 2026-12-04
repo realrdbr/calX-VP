@@ -175,6 +175,29 @@ async function startServer() {
   await dbCleanupExpiredEvents();
   await dbCleanupExpiredLoginAttempts();
   const vpRuntime = await prepareVpApp(await createVpDependencies(process.env, { basePath: '/vp' }));
+  const vpPageRoutes: Record<string, string> = {
+    '/': '/vertretungsplan/',
+    '/login': '/vertretungsplan/login',
+    '/lehrer': '/vertretungsplan/lehrer',
+    '/raeume': '/vertretungsplan/raeume',
+    '/abos': '/vertretungsplan/abos',
+    '/pin-aendern': '/vertretungsplan/pin-aendern',
+    '/datenschutz': '/datenschutz',
+    '/impressum': '/impressum',
+  };
+  app.get(['/vp', '/vp/'], (req, res) => {
+    const query = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+    res.redirect(302, `${vpPageRoutes['/']}${query}`);
+  });
+  app.get([
+    '/vp/login', '/vp/lehrer', '/vp/raeume', '/vp/abos', '/vp/pin-aendern',
+    '/vp/datenschutz', '/vp/impressum',
+  ], (req, res, next) => {
+    const target = vpPageRoutes[req.path.slice('/vp'.length)];
+    if (!target) return next();
+    const query = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+    res.redirect(302, `${target}${query}`);
+  });
   app.use('/vp', vpRuntime.app);
   setInterval(() => { void dbCleanupExpiredLoginAttempts().catch(error => console.error('[Cleanup] Anmeldeprotokolle:', error)); }, 3600000).unref();
   const scheduleCalendarCleanup = () => {
@@ -1056,7 +1079,8 @@ async function startServer() {
       if (sensitiveProbe || probePath.includes('..')) {
         return res.status(404).type('text/plain').send('Nicht gefunden');
       }
-      if (!['/', '/datenschutz', '/impressum', '/info'].includes(req.path)
+      const isVpReactRoute = /^\/vertretungsplan(?:\/(?:lehrer|raeume|abos|login|pin-aendern))?\/?$/.test(req.path);
+      if (!['/', '/datenschutz', '/impressum', '/info'].includes(req.path) && !isVpReactRoute
         && req.path.split('/').filter(Boolean).length > 1) {
         return res.status(404).type('text/plain').send('Nicht gefunden');
       }
@@ -1071,7 +1095,7 @@ async function startServer() {
       };
       const runtimeConfig = {
         kalenderUrl: resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback),
-        vertretungsplanUrl: `${resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback).replace(/\/+$/, '')}/vp/`,
+        vertretungsplanUrl: `${resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback).replace(/\/+$/, '')}/vertretungsplan/`,
       };
       const runtimeConfigJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
       const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CAL11_RUNTIME_CONFIG__=${runtimeConfigJson};</script>`;
