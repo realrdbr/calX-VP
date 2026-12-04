@@ -102,6 +102,10 @@ test('ntfy delivery and upload startup remain static safe configuration assertio
   assert.match(compose, /ntfy_delivery:/);
   assert.match(compose, /internal:\s*true/);
   assert.match(compose, /NTFY_VISITOR_REQUEST_LIMIT_EXEMPT_HOSTS:/);
+  assert.match(compose, /NTFY_DELIVERY_APP_IP:-172\.30\.251\.3/);
+  assert.match(compose, /NTFY_DELIVERY_VP_IP:-172\.30\.251\.4/);
+  assert.match(compose, /ipv4_address: \$\{NTFY_DELIVERY_APP_IP:-172\.30\.251\.3\}/);
+  assert.match(compose, /ipv4_address: \$\{NTFY_DELIVERY_VP_IP:-172\.30\.251\.4\}/);
   assert.match(compose, /NTFY_INTERNAL_URL:/);
   assert.match(compose, /- full/);
   assert.match(compose, /calendar-only/);

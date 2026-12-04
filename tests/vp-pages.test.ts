@@ -191,13 +191,19 @@ test('page renderers accept injected data and nonce every executable script', ()
   assert.match(planHtml, /Fächer filtern/);
   assert.ok([...planHtml.matchAll(/<script\b([^>]*)>/g)].every(match => /\bnonce=/.test(match[1])));
   for (const pageHtml of [html, planHtml]) {
-    assert.match(pageHtml, /class="calendar-bottom-nav vp-bottom-nav"/);
+    assert.match(pageHtml, /<nav class="nav"/);
     assert.doesNotMatch(pageHtml, /class="(?:desktop-nav|mobile-nav)"/);
-    assert.match(pageHtml, /getBoundingClientRect/);
+    assert.doesNotMatch(pageHtml, /<nav class="calendar-bottom-nav/);
   }
+
+  const shell = renderHtmlResponse(planHtml, { path: '/', basePath: '/alice/vp' }).body;
+  assert.match(shell, /class="calle-app-shell"/);
+  assert.match(shell, /class="calle-subnav"/);
+  assert.match(shell, /href="\/alice\/vp\/lehrer"/);
+  assert.match(shell, /\/alice\/calendar/);
 });
 
-test('VP navigation uses one fixed bottom bar and escapes session data', () => {
+test('VP header actions escape session data and leave page navigation to the shared shell', () => {
   const nav = renderVpNavigation({
     active: 'rooms',
     sessionUsername: '<alice>',
@@ -205,16 +211,11 @@ test('VP navigation uses one fixed bottom bar and escapes session data', () => {
     canChangePin: true,
     pinModal: '<dialog data-pin-modal></dialog>',
   });
-  assert.match(nav, /class="calendar-bottom-nav vp-bottom-nav" aria-label="Hauptnavigation" data-session-user="&lt;alice&gt;"/);
-  assert.equal((nav.match(/vp-nav-optional--rooms active(?: calendar-bottom-nav-highlight)?" href="\/raeume"/g) ?? []).length, 1);
-  assert.equal((nav.match(/href="\/raeume"/g) ?? []).length, 2);
+  assert.match(nav, /<nav class="nav" data-session-user="&lt;alice&gt;">/);
   assert.match(nav, /value="&lt;csrf&gt;"/);
   assert.match(nav, /<dialog data-pin-modal>/);
-  assert.match(nav, /<span>Notify<\/span>/);
-  assert.ok(nav.indexOf('title="Notify"') < nav.indexOf('title="Kalender"'));
-
-  const noCalendar = renderVpNavigation({ active: 'rooms', showCalendarLink: false });
-  assert.doesNotMatch(noCalendar, /title="Kalender"/);
+  assert.match(nav, /data-theme-toggle/);
+  assert.doesNotMatch(nav, /<nav class="calendar-bottom-nav/);
 });
 
 test('plan filter controls render named presets with active preset deletion', () => {
@@ -237,7 +238,7 @@ test('plan filter controls render named presets with active preset deletion', ()
   const clearFilterIndex = html.indexOf('class="filter-toggle-button"');
   assert.ok(filterLabelIndex < presetSelectIndex && presetSelectIndex < clearFilterIndex);
   assert.match(html, /form="plan-filter-preset-form"/);
-  assert.match(html, /\.vp-nav-item,\s*\.calendar-bottom-nav-item,\s*\.vp-nav-more > summary \{[^}]*border-radius: 999px !important;/);
+  assert.match(html, /class="nav-group nav-group--actions"/);
 });
 
 test('VP navigation exposes responsive admin actions and one shared unlock dialog', () => {
@@ -247,7 +248,7 @@ test('VP navigation exposes responsive admin actions and one shared unlock dialo
     csrfToken: 'csrf-token',
     isAdmin: true,
   });
-  assert.equal((locked.match(/data-admin-open/g) ?? []).length, 2);
+  assert.equal((locked.match(/data-admin-open/g) ?? []).length, 1);
   assert.equal((locked.match(/action="\/admin-mode\/unlock"/g) ?? []).length, 1);
   assert.equal((locked.match(/name="admin_password"/g) ?? []).length, 1);
   assert.match(locked, /class="admin-mode-dialog" data-admin-dialog/);
@@ -262,10 +263,11 @@ test('VP navigation exposes responsive admin actions and one shared unlock dialo
     adminMode: true,
     adminModeExpiresAt: 1_800_000_000_000,
   });
-  assert.equal((active.match(/action="\/admin-mode\/exit"/g) ?? []).length, 2);
-  assert.equal((active.match(/data-admin-countdown(?:="(?:true)?")? data-admin-expires-at="1800000000000">Admin: --:--/g) ?? []).length, 2);
-  assert.match(active, /class="calendar-bottom-nav-item vp-nav-item calendar-bottom-nav-admin nav-button--admin-active"/);
-  assert.doesNotMatch(active, /data-admin-open|name="admin_password"|data-calendar-exit-path/);
+  assert.equal((active.match(/action="\/admin-mode\/exit"/g) ?? []).length, 1);
+  assert.equal((active.match(/data-admin-countdown data-admin-expires-at="1800000000000">Admin: --:--/g) ?? []).length, 1);
+  assert.match(active, /class="nav-button nav-button--admin-active"/);
+  assert.doesNotMatch(active, /<button[^>]*data-admin-open|name="admin_password"|data-calendar-exit-path/);
+  assert.match(active, /href="http:\/\/127\.0\.0\.1:3000\/admin\/calendar\?admin=1"/);
   const prefixed = prefixRootRelativeUrls(active, '/admin/vp');
   assert.match(prefixed, /action="\/admin\/vp\/admin-mode\/exit"/);
 });
@@ -321,8 +323,7 @@ test('free-room view keeps the selected date/hour and never renders room cards o
   assert.match(html, /Grundlage: normaler Stundenplan/);
   assert.match(html, /room-card--good/);
   assert.match(html, /nonce="roomsnonce"/);
-  assert.match(html, /class="calendar-bottom-nav vp-bottom-nav"/);
-  assert.equal((html.match(/vp-nav-optional--rooms active(?: calendar-bottom-nav-highlight)?" href="\/raeume"/g) ?? []).length, 1);
+  assert.match(html, /<nav class="nav"/);
   const errorPage = renderRoomsPage(monday, 4, { errorMessage: 'Abruf fehlgeschlagen' });
   assert.match(errorPage, /Abruf fehlgeschlagen/);
   assert.doesNotMatch(errorPage, /class="room-card /);
@@ -352,8 +353,7 @@ test('account pages retain PIN and subscription forms while escaping dynamic val
   assert.match(subscriptions, /data-pin-modal/);
   assert.match(subscriptions, /class="stack subscriptions-form"/);
   assert.doesNotMatch(subscriptions, /<section class="panel">/);
-  assert.match(subscriptions, /class="calendar-bottom-nav vp-bottom-nav"/);
-  assert.equal((subscriptions.match(/vp-nav-optional--notifications active(?: calendar-bottom-nav-highlight)?" href="\/abos"/g) ?? []).length, 1);
+  assert.match(subscriptions, /<nav class="nav"/);
   assert.match(subscriptions, /<h1>Notify<\/h1>/);
   assert.doesNotMatch(subscriptions, /\son[a-z]+=/i);
   const calendarSubscriptions = renderSubscriptions(
@@ -386,7 +386,7 @@ test('mounted VP pages share app navigation and stay under the single /vp route'
   assert.match(response.body, /class="calle-app-shell"/);
   assert.match(response.body, /href="\/vp\/"/);
   assert.match(response.body, /href="\/vp\/abos"/);
-  assert.match(response.body, /href="\.\.\/\?settings=1"/);
+  assert.match(response.body, /href="http:\/\/127\.0\.0\.1:3000\/\?settings=1"/);
   assert.match(response.body, /action="\/vp\/login"/);
   assert.match(response.body, /fetch\('\/vp\/api\/session-status'/);
   assert.match(response.headers['Content-Security-Policy'] as string, /frame-ancestors 'none'/);

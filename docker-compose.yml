@@ -18,6 +18,12 @@ services:
       MYSQL_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
     volumes:
       - mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     ports:
       - "${HOST_DB_PORT:-127.0.0.1:3306}:3306"
     networks:
@@ -36,7 +42,7 @@ services:
     restart: unless-stopped
     depends_on:
       mariadb:
-        condition: service_started
+        condition: service_healthy
       ntfy:
         condition: service_healthy
       ntfy-provisioner:
@@ -124,8 +130,8 @@ services:
       NTFY_ENABLE_LOGIN: "true"
       NTFY_ENABLE_SIGNUP: "false"
       NTFY_BEHIND_PROXY: ${NTFY_BEHIND_PROXY:-false}
-      # Only the application address on the dedicated delivery network is exempt.
-      NTFY_VISITOR_REQUEST_LIMIT_EXEMPT_HOSTS: ${NTFY_DELIVERY_APP_IP:-172.30.251.3}
+      # Exempt only the app and VP addresses on the dedicated delivery network.
+      NTFY_VISITOR_REQUEST_LIMIT_EXEMPT_HOSTS: ${NTFY_DELIVERY_APP_IP:-172.30.251.3},${NTFY_DELIVERY_VP_IP:-172.30.251.4}
       NTFY_VISITOR_REQUEST_LIMIT_BURST: ${NTFY_VISITOR_REQUEST_LIMIT_BURST:-120}
       NTFY_VISITOR_REQUEST_LIMIT_REPLENISH: ${NTFY_VISITOR_REQUEST_LIMIT_REPLENISH:-5s}
       NTFY_VISITOR_SUBSCRIPTION_LIMIT: ${NTFY_VISITOR_SUBSCRIPTION_LIMIT:-250}
@@ -175,7 +181,7 @@ services:
     restart: unless-stopped
     depends_on:
       mariadb:
-        condition: service_started
+        condition: service_healthy
       ntfy:
         condition: service_healthy
       ntfy-provisioner:
@@ -236,7 +242,7 @@ services:
     networks:
       cal11_net:
       ntfy_delivery:
-        ipv4_address: ${NTFY_DELIVERY_VP_IP:-172.30.251.3}
+        ipv4_address: ${NTFY_DELIVERY_VP_IP:-172.30.251.4}
 
   proxy:
     logging: *retained-logging

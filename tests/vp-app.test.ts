@@ -71,12 +71,15 @@ function dependencies(lockSeconds = 0, env: NodeJS.ProcessEnv = { COOKIE_SECURE:
       renderLogin: (options) => `<!doctype html><html><head></head><body>${options.error ?? 'login'}</body></html>`,
       renderSubscriptions: () => '<!doctype html><html><head></head><body>subscriptions</body></html>',
       renderRequiredPin: () => '<!doctype html><html><head></head><body>pin</body></html>',
-      renderPlanPage: () => '<!doctype html><html><head><style nonce="renderer-nonce">.x{}</style></head><body><script nonce="renderer-nonce">1</script>plan</body></html>',
+      renderPlanPage: () => '<!doctype html><html><head><style nonce="renderer-nonce">.x{}</style></head><body><header class="topbar"></header><script nonce="renderer-nonce">1</script>plan</body></html>',
       renderTeacherPage: () => '<!doctype html><html><head></head><body>teacher</body></html>',
       renderRoomsPage: () => '<!doctype html><html><head></head><body>rooms</body></html>',
       renderRoomSchedulePage: () => '<!doctype html><html><head></head><body>room schedule</body></html>',
       renderLegalPage: () => '<!doctype html><html><head></head><body>legal</body></html>',
-      renderHtmlResponse: (html, options) => renderVpHtmlResponse(options.path, html, { nonce: options.nonce }).body,
+      renderHtmlResponse: (html, options) => renderVpHtmlResponse(options.path, html, {
+        nonce: options.nonce,
+        basePath: options.basePath,
+      }).body,
     },
     data: {
       getWeekPlansForPage: () => [],
