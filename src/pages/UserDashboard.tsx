@@ -1,6 +1,6 @@
 import RequiredPin from '../components/RequiredPin';
 import { useState, useEffect, FormEvent } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { checkUser, loginUser, loginWithSessionToken, fetchCurrentSession, fetchLoginLockSeconds, hasActiveSession, logoutSession, saveUserSettings } from '../lib/api';
 import { getStoredSession, saveStoredSession, clearStoredSession } from '../lib/auth';
 import CalendarView from '../components/CalendarView';
@@ -12,7 +12,6 @@ import { Lock, ArrowLeft, ArrowRight, AlertCircle } from 'lucide-react';
 
 export default function UserDashboard() {
   const { username } = useParams<{ username: string }>();
-  const navigate = useNavigate();
   const openSettings = new URLSearchParams(window.location.search).get('settings') === '1';
 
   const [loading, setLoading] = useState(true);
@@ -45,7 +44,7 @@ export default function UserDashboard() {
 
   useEffect(() => {
     if (!username) {
-      navigate('/');
+      window.location.replace('/');
       return;
     }
     verifyAndLoadUser();
@@ -63,7 +62,7 @@ export default function UserDashboard() {
         if (!active && !disposed) {
           clearStoredSession(username);
           setUser(null);
-          navigate('/', { replace: true });
+          window.location.replace('/');
         }
       } catch {
         // Temporäre Netzwerk-/Serverfehler sind kein Abmeldegrund.
@@ -84,7 +83,7 @@ export default function UserDashboard() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [user, username, navigate]);
+  }, [user, username]);
 
   useEffect(() => {
     if (user || !username || isBlocked) return;
@@ -146,7 +145,7 @@ export default function UserDashboard() {
       // 1. Check if user exists and whether PIN is required or if user is blocked
       const check = await checkUser(username);
       if (!check.exists) {
-        navigate('/', { replace: true });
+        window.location.replace('/');
         return;
       }
 
@@ -308,7 +307,7 @@ export default function UserDashboard() {
           </p>
           <button type="button" onClick={() => {
             if (username) clearStoredSession(username);
-            navigate('/');
+            window.location.replace('/');
           }}>Zurück zur Startseite</button>
         </div>
       </div>
@@ -360,7 +359,7 @@ export default function UserDashboard() {
               </div>
               <LoginLockNotice seconds={pinLockSeconds} />
               <div className="auth-secondary">
-                <button type="button" onClick={() => navigate('/')}>
+                <button type="button" onClick={() => window.location.replace('/')}>
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Anderer Account / Startseite</span>
                 </button>
@@ -379,7 +378,7 @@ export default function UserDashboard() {
       clearStoredSession(username);
     }
     setUser(null);
-    navigate('/', { replace: true });
+    window.location.replace('/');
   };
 
   if (!user) return null;

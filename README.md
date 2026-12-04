@@ -51,7 +51,11 @@ npm ci
 ./start-all.sh docker
 ```
 
-Kalender und Vertretungsplan laufen gemeinsam unter einer Adresse und einem Anwendungs-Port (`3000`): Der Vertretungsplan ist direkt unter `/vp/` erreichbar. Der Docker-Start startet die gemeinsame Datenbank und die benötigten Dienste.
+Die gemeinsamen URLs laufen über den Kalender-Einstieg:
+
+- Kalender: `http://localhost:${CAL11_PORT}/<username>/calendar`
+- Vertretungsplan: `http://localhost:${CAL11_PORT}/<username>/vp`
+- ntfy: `http://localhost:${CAL11_PORT}/<username>/notify`
 
 `DB_HOST=mariadb` ist nur innerhalb des Docker-Netzes erreichbar. Für den Host-Start müssen MariaDB bereits laufen und `DB_HOST=127.0.0.1` sowie `DB_PORT=3306` in `.env` gesetzt sein. Wenn MariaDB aus Compose verwendet werden soll:
 
@@ -62,11 +66,10 @@ docker compose up -d mariadb
 
 Compose überschreibt `DB_HOST` im Container automatisch mit `mariadb`. Stimmen `DB_USER`, `DB_PASSWORD` und `DB_NAME` nicht mit der MariaDB-Konfiguration überein, schlägt die Verbindung fehl.
 
-Für lokalen HTTP-Testbetrieb müssen außerdem `CALENDAR_PUBLIC_URL` und
-`VERTRETUNGSPLAN_PUBLIC_URL` auf `http://127.0.0.1:3000` beziehungsweise
-`http://127.0.0.1:3000/vp` zeigen und `COOKIE_SECURE=false` gesetzt sein.
-`COOKIE_DOMAIN` bleibt dabei leer. Für produktiven HTTPS-Betrieb
-`COOKIE_SECURE=true` verwenden.
+Für lokalen HTTP-Testbetrieb `CALENDAR_PUBLIC_URL` und
+`VERTRETUNGSPLAN_PUBLIC_URL` auf dieselbe Origin `http://localhost:3000`
+setzen und `COOKIE_SECURE=false` verwenden. `COOKIE_DOMAIN` bleibt dabei leer.
+Für produktiven HTTPS-Betrieb `COOKIE_SECURE=true` verwenden.
 
 Bei einer neu angelegten Datenbank zeigt das App-Log einmalig die Zugangsdaten des ersten Admins:
 
@@ -80,11 +83,13 @@ Suche nach `[Database] Erster Admin angelegt`. Bei einer bereits initialisierten
 docker compose ps
 docker compose logs --tail=100 mariadb app
 ```
-
 Hinweise:
 
 - Caddy startet dabei **nicht** automatisch.
-- Der Start innerhalb eines Containers überspringt die Host-Systemjournal-Konfiguration; sie wird nur auf einem passenden Linux-Host eingerichtet.
+- Kalender, VP und ntfy werden im Docker-Stack ausschließlich über `CAL11_PORT` veröffentlicht. VP- und ntfy-Backends bleiben im internen Docker-Netz; dieselbe Datenbank-Session ermöglicht den gemeinsamen Login.
+- `./start-all.sh calendar-only` startet nur den Kalender; `./start-all.sh vp-only` startet nur den Vertretungsplan. Beide Modi veröffentlichen denselben einzelnen `CAL11_PORT`.
+- Nach Codeänderungen den Stack mit `./start-all.sh docker` neu starten; das Skript baut die Container mit `--build` neu. Ein bereits laufender alter Prozess auf Port 3000 muss beendet werden, bevor der neue Stack denselben Port belegen kann.
+- Die Host-Systemjournal-Konfiguration wird auf einem passenden Linux-Host eingerichtet; in einer Container-Umgebung wird sie übersprungen.
 - `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`).
 - In Notify können Nutzer mehrere Klassen, individuelle Stunden-Uhrzeiten sowie Kalender-Erinnerungen pro Kategorie konfigurieren.
 
@@ -105,13 +110,9 @@ Bei Docker/MariaDB-Setup werden Admin-Aufrufe auf dem Host automatisch in den `a
 
 ### DNS vorbereiten
 
-Lege A/AAAA-Records auf deinen Server:
-
-- `cal11.de`
-- `notify.cal11.de`
-
-`vp.cal11.de` kann für alte Links bestehen bleiben und leitet auf
-`https://cal11.de/vp/` weiter.
+Lege einen A/AAAA-Record für `cal11.de` auf deinen Server. Kalender, VP und
+ntfy werden anschließend über denselben Host und Port erreicht:
+`/<username>/calendar`, `/<username>/vp/...` und `/<username>/notify/...`.
 
 ### Firewall/Ports
 
@@ -124,12 +125,13 @@ Mindestens:
 
 ```dotenv
 CALENDAR_PUBLIC_URL=https://cal11.de
-VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de/vp
-NTFY_PUBLIC_URL=https://notify.cal11.de
+VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de
+NTFY_PUBLIC_URL=https://cal11.de/notify
 NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
 TLS_EMAIL=deine-mail@beispiel.de
 COOKIE_SECURE=true
+COOKIE_DOMAIN=
 NTFY_BEHIND_PROXY=true
 ```
 
@@ -151,8 +153,9 @@ Prüfen:
 
 ```bash
 curl -I https://cal11.de
-curl -I https://cal11.de/vp/
-curl -I https://notify.cal11.de
+curl -I https://cal11.de/alice/calendar
+curl -I https://cal11.de/alice/vp/
+curl -I https://cal11.de/alice/notify/v1/health
 ```
 
 ## 7) Alternative Proxy-Templates
@@ -185,12 +188,10 @@ Für `./start-all.sh docker-proxy` (Caddy) beziehungsweise `./start-all.sh docke
 (mit eigenem Reverse Proxy) gehören diese Werte in die `.env` im Projektverzeichnis:
 
 ```dotenv
-NTFY_PUBLIC_URL=https://notify.cal11.de
+NTFY_PUBLIC_URL=https://cal11.de/notify
 NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_BEHIND_PROXY=true
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
-NTFY_BIND_HOST=127.0.0.1
-NTFY_PORT=8090
 APP_TIMEZONE=Europe/Berlin
 NOTIFICATION_INTERVAL_SECONDS=60
 NTFY_LOG_LEVEL=INFO
@@ -201,14 +202,14 @@ COOKIE_SECURE=true
 ```
 
 Die öffentliche URL muss vom Handy erreichbar sein und mit DNS, TLS und dem
-Reverse Proxy übereinstimmen. `proxy/Caddyfile` enthält fest die Domains
-`cal11.de`, `vp.cal11.de` (Weiterleitung auf `/vp/`) und `notify.cal11.de`; andere Domains dort ebenfalls
-anpassen. `TLS_EMAIL` für Caddy setzen. Ein Proxy auf dem Host leitet ntfy an
-`127.0.0.1:8090` weiter, der mitgelieferte Caddy an `ntfy:80`. Die Anwendung
+Reverse Proxy übereinstimmen. `proxy/Caddyfile` verwendet `cal11.de`; einen
+anderen gemeinsamen Host dort ebenfalls anpassen. `TLS_EMAIL` für Caddy setzen.
+Der Host-Reverse-Proxy leitet alle Webpfade an den Kalender-Einstieg auf
+`127.0.0.1:${CAL11_PORT}`; dieser proxyt VP und ntfy intern. Der VP-Container
 sendet über `http://ntfy-delivery` im dedizierten internen Netzwerk, unabhängig
 vom öffentlichen Port. Compose setzt diesen Versandweg fest; `NTFY_INTERNAL_URL`
-in der `.env` gilt nur für lokale Ausführung/Sonderinstallationen. Ohne Proxy
-`NTFY_BEHIND_PROXY=false` verwenden und die öffentliche URL entsprechend setzen.
+in der `.env` gilt nur für lokale Ausführung/Sonderinstallationen. Ohne externen
+Reverse-Proxy `NTFY_BEHIND_PROXY=false` verwenden und die öffentliche URL entsprechend setzen.
 
 `APP_ENCRYPTION_KEY` muss der bestehende gültige Fernet-Schlüssel sein; nicht bei
 jedem Start neu erzeugen, da damit gespeicherte Zugangsdaten entschlüsselt werden.
@@ -364,9 +365,10 @@ werden ntfy-Fehlercode und Proxy-/VP-Protokolle vom betroffenen Zeitpunkt benöt
 Ein DNS-Fehler beim Upstream `ntfy.sh` kann zusätzlich iOS-Push verhindern, obwohl
 der eigene ntfy-Server die Nachricht angenommen hat.
 
-Loopback-Portfreigaben beschränken nur direkte Zugriffe auf die Host-Ports.
-Der Caddy-Container erreicht die Dienste weiterhin über `cal11_net`; nginx auf
-demselben Host erreicht sie über `127.0.0.1`. Die Anmeldung, Schlüssel und
+Der öffentliche Web-Einstieg ist der einzige veröffentlichte App-Port.
+Der Caddy-Container erreicht den Kalender-Einstieg über `cal11_net`; Host-nginx
+erreicht ihn über `127.0.0.1`. VP und ntfy haben im Docker-Stack keine
+Host-Portfreigabe. Die Anmeldung, Schlüssel und
 persönlichen ntfy-Zugangsdaten werden durch diese Änderung nicht ersetzt.
 Öffentliche Health-/Login-Prüfungen beweisen keine interne Produktionsroute
 und keine Push-Anzeige auf einem bestimmten Endgerät.
@@ -384,7 +386,7 @@ Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Dat
 `./start-all` und `./start-all.sh` akzeptieren dieselben Optionen:
 
 ```sh
-./start-all [docker|docker-proxy|local] [-d] [--backups] [--restore DATEI]
+./start-all [docker|docker-proxy|calendar-only|vp-only|local] [-d] [--backups] [--restore DATEI]
 ./start-all --stop
 ```
 
@@ -392,6 +394,8 @@ Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Dat
 | --- | --- |
 | `docker` | Standard: Docker-Dienste ohne mitgelieferten Caddy-Proxy starten. Auch für nginx auf dem Host. |
 | `docker-proxy` | Docker-Dienste einschließlich Caddy starten. |
+| `calendar-only` | Nur den Kalender-Einstieg starten; VP-Routen sind nicht verfügbar. |
+| `vp-only` | Den VP-Einstieg starten; Kalender-Routen sind nicht verfügbar. |
 | `local` | VP und Kalender für die lokale Entwicklung starten; unterstützt weder `-d` noch Backups/Wiederherstellung. |
 | `-d`, `--detach` | Startmeldungen und die letzten 100 Logzeilen je Dienst anzeigen, dann das Terminal freigeben. Dienste und optionale Backups laufen unabhängig von der SSH-Verbindung weiter. |
 | `--backups` | Backups um 00:00 Uhr in `APP_TIMEZONE` und ein Abschlussbackup beim geordneten Stoppen aktivieren. Mit `-d` kombinierbar. |

@@ -4,11 +4,14 @@ import test from 'node:test';
 import type { AddressInfo } from 'node:net';
 import {
   createVpApp,
+  defaultFreeRoomSelection,
+  parseFreeRoomHourEnds,
   startVpServer,
   type VPDependencies,
   type VPSession,
   type VPUser,
 } from '../server/vp/app.ts';
+import { renderVpHtmlResponse } from '../server/vp/pages/web-utils.ts';
 
 const user: VPUser = {
   id: 7,
@@ -46,6 +49,9 @@ function dependencies(lockSeconds = 0, env: NodeJS.ProcessEnv = { COOKIE_SECURE:
       getSelectedClasses: async () => [[], false],
       getSelectedTeachers: async () => [],
       getSubjectSelections: async () => [{}, false],
+      getSavedPlanFilters: async () => [],
+      savePlanFilter: () => {},
+      deletePlanFilter: () => {},
       getCalendarCourseIds: async () => new Set(),
       loadNotifySettings: async () => [{
         lesson_notifications_enabled: true,
@@ -70,7 +76,7 @@ function dependencies(lockSeconds = 0, env: NodeJS.ProcessEnv = { COOKIE_SECURE:
       renderRoomsPage: () => '<!doctype html><html><head></head><body>rooms</body></html>',
       renderRoomSchedulePage: () => '<!doctype html><html><head></head><body>room schedule</body></html>',
       renderLegalPage: () => '<!doctype html><html><head></head><body>legal</body></html>',
-      renderHtmlResponse: (html) => html,
+      renderHtmlResponse: (html, options) => renderVpHtmlResponse(options.path, html, { nonce: options.nonce }).body,
     },
     data: {
       getWeekPlansForPage: () => [],
@@ -122,7 +128,7 @@ test('session status is private and reports unauthenticated requests without a b
 
 test('authenticated HTML uses strict nonce CSP and unknown paths return 404', async () => {
   await withServer(async (baseUrl) => {
-    const response = await fetch(`${baseUrl}/`, { headers: { Cookie: 'cal11_session=valid-session' } });
+    const response = await fetch(`${baseUrl}/`, { headers: { Cookie: 'cal11_vp_session=valid-session' } });
     assert.equal(response.status, 200);
     const csp = response.headers.get('content-security-policy') ?? '';
     assert.match(csp, /script-src 'self' 'nonce-[^']+'/);
@@ -135,10 +141,200 @@ test('authenticated HTML uses strict nonce CSP and unknown paths return 404', as
     assert.ok(html.includes(`<style nonce="${nonce}">`));
     assert.doesNotMatch(html, /nonce="renderer-nonce"/);
 
-    const unknown = await fetch(`${baseUrl}/missing`, { headers: { Cookie: 'cal11_session=valid-session' } });
+    const calendarSession = await fetch(`${baseUrl}/`, { headers: { Cookie: 'cal11_session=valid-session' } });
+    assert.equal(calendarSession.status, 200);
+
+    const unknown = await fetch(`${baseUrl}/missing`, { headers: { Cookie: 'cal11_vp_session=valid-session' } });
     assert.equal(unknown.status, 404);
     assert.doesNotMatch(await unknown.text(), /plan/);
   });
+});
+
+test('username-prefixed VP routes enforce the session identity and keep generated links prefixed', async () => {
+  const deps = dependencies();
+  deps.pages.renderPlanPage = () => '<!doctype html><html><head></head><body><a href="/lehrer">Lehrer</a><script>fetch(\'/api/session-status\')</script></body></html>';
+
+  await withDependencies(deps, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/student/vp`, {
+      headers: { Cookie: 'cal11_vp_session=valid-session' },
+      redirect: 'manual',
+    });
+
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, /href="\/student\/vp\/lehrer"/);
+    assert.match(html, /fetch\('\/student\/vp\/api\/session-status'\)/);
+
+    const mismatched = await fetch(`${baseUrl}/another-user/vp/logout`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'cal11_vp_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=csrf-token',
+      redirect: 'manual',
+    });
+    assert.equal(mismatched.status, 404);
+  });
+});
+
+test('VP login API binds the account to its username route and establishes the shared session cookie', async () => {
+  const deps = dependencies();
+  let observedCredentials: { username: string; pin: string } | null = null;
+  deps.store.authenticate = async (username, pin) => {
+    observedCredentials = { username, pin };
+    return user;
+  };
+
+  await withDependencies(deps, async (baseUrl) => {
+    const success = await fetch(`${baseUrl}/student/vp/api/login`, {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ username: 'student', pin: '1234' }),
+    });
+    assert.equal(success.status, 200);
+    assert.deepEqual(await success.json(), { user: { username: 'student' } });
+    assert.match(success.headers.get('set-cookie') ?? '', /cal11_vp_session=new-session/);
+    assert.match(success.headers.get('set-cookie') ?? '', /cal11_session=;.*Max-Age=0/);
+    assert.deepEqual(observedCredentials, { username: 'student', pin: '1234' });
+
+    const wrongOrigin = await fetch(`${baseUrl}/student/vp/api/login`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://attacker.example',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ username: 'student', pin: '1234' }),
+    });
+    assert.equal(wrongOrigin.status, 403);
+    assert.equal(wrongOrigin.headers.get('set-cookie'), null);
+
+    const mismatchedUsername = await fetch(`${baseUrl}/another-user/vp/api/login`, {
+      method: 'POST',
+      headers: {
+        Origin: baseUrl,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ username: 'student', pin: '1234' }),
+    });
+    assert.equal(mismatchedUsername.status, 404);
+  });
+});
+
+test('unauthenticated username-prefixed VP requests use the shared login page', async () => {
+  await withServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/student/vp`, { redirect: 'manual' });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), '/login?target=vp&username=student');
+  });
+});
+
+test('VP admin mode requires an administrator, CSRF token, and password and activates all-page flags', async () => {
+  const deps = dependencies(0, {
+    COOKIE_SECURE: 'false',
+    ADMIN_PANEL_PASSWORD: 'a-long-test-admin-password',
+    APP_ENCRYPTION_KEY: 'test-encryption-key',
+  });
+  let observedFlags: { is_admin?: boolean; admin_mode?: boolean; filters_active?: boolean } = {};
+  deps.store.isAdmin = username => username === 'student';
+  deps.pages.renderPlanPage = (_week, _className, subjects, options) => {
+    observedFlags = {
+      is_admin: options.is_admin,
+      admin_mode: options.admin_mode,
+      filters_active: options.filters_active,
+    };
+    assert.deepEqual(subjects, []);
+    return '<!doctype html><html><head></head><body>plan</body></html>';
+  };
+
+  await withDependencies(deps, async (baseUrl) => {
+    const invalidCsrf = await fetch(`${baseUrl}/student/vp/admin-mode/unlock`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'cal11_vp_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=wrong&admin_password=a-long-test-admin-password',
+    });
+    assert.equal(invalidCsrf.status, 403);
+
+    const unlocked = await fetch(`${baseUrl}/student/vp/admin-mode/unlock`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'cal11_vp_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=csrf-token&admin_password=a-long-test-admin-password',
+      redirect: 'manual',
+    });
+    assert.equal(unlocked.status, 303);
+    const setCookie = unlocked.headers.get('set-cookie') ?? '';
+    assert.match(setCookie, /cal11_admin_mode=/);
+    assert.match(setCookie, /HttpOnly/);
+
+    const signedCookie = setCookie.split(';')[0];
+    const activePage = await fetch(`${baseUrl}/student/vp`, {
+      headers: { Cookie: `cal11_vp_session=valid-session; ${signedCookie}` },
+    });
+    assert.equal(activePage.status, 200);
+    assert.deepEqual(observedFlags, { is_admin: true, admin_mode: true, filters_active: false });
+
+    const exited = await fetch(`${baseUrl}/student/vp/admin-mode/exit`, {
+      method: 'POST',
+      headers: {
+        Cookie: `cal11_vp_session=valid-session; ${signedCookie}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=csrf-token',
+      redirect: 'manual',
+    });
+    assert.equal(exited.status, 303);
+    assert.match(exited.headers.get('set-cookie') ?? '', /Max-Age=0/);
+  });
+
+  const nonAdminDeps = dependencies(0, {
+    COOKIE_SECURE: 'false',
+    ADMIN_PANEL_PASSWORD: 'a-long-test-admin-password',
+    APP_ENCRYPTION_KEY: 'test-encryption-key',
+  });
+  nonAdminDeps.store.isAdmin = () => false;
+  await withDependencies(nonAdminDeps, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/admin-mode/unlock`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'cal11_vp_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=csrf-token&admin_password=a-long-test-admin-password',
+    });
+    assert.equal(response.status, 403);
+    assert.doesNotMatch(response.headers.get('set-cookie') ?? '', /cal11_admin_mode=/);
+  });
+});
+
+test('notification server URLs support both shared proxy paths and local direct connections', async () => {
+  for (const [publicUrl, expected] of [
+    ['https://cal11.de/notify', 'https://cal11.de/student/notify'],
+    ['http://127.0.0.1:8090', 'http://127.0.0.1:8090'],
+  ]) {
+    const deps = dependencies();
+    deps.env = { ...deps.env, NTFY_PUBLIC_URL: publicUrl };
+    let renderedUrl = '';
+    deps.pages.renderSubscriptions = async (options) => {
+      renderedUrl = options.ntfy_public_url;
+      return '<!doctype html><html><head></head><body>subscriptions</body></html>';
+    };
+    await withDependencies(deps, async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/abos`, {
+        headers: { Cookie: 'cal11_vp_session=valid-session' },
+      });
+      assert.equal(response.status, 200);
+    });
+    assert.equal(renderedUrl, expected);
+  }
 });
 
 test('sensitive endpoints are denied and POST mutations require a matching CSRF token', async () => {
@@ -150,10 +346,78 @@ test('sensitive endpoints are denied and POST mutations require a matching CSRF 
     const response = await fetch(`${baseUrl}/logout`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_session=valid-session',
+        Cookie: 'cal11_vp_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=wrong',
+    });
+
+    test('named VP preset save, apply, and delete actions are authenticated and CSRF protected', async () => {
+      const deps = dependencies();
+      const presets: Array<{ name: string; class_name: string; subject_keys: string[] }> = [];
+      deps.store.getSavedPlanFilters = async () => presets;
+      deps.store.savePlanFilter = async (_userId, filter) => {
+        const index = presets.findIndex((saved) => saved.name === filter.name);
+        if (index >= 0) presets[index] = { ...filter, subject_keys: [...filter.subject_keys] };
+        else presets.push({ ...filter, subject_keys: [...filter.subject_keys] });
+      };
+      deps.store.deletePlanFilter = async (_userId, name) => {
+        const index = presets.findIndex((saved) => saved.name === name);
+        if (index >= 0) presets.splice(index, 1);
+      };
+      deps.data.availableClasses = () => ['10a'];
+      deps.data.subjectOptions = () => [{ key: 'subject:MA', label: 'Mathe' }];
+
+      await withDependencies(deps, async (baseUrl) => {
+        const post = (body: URLSearchParams) => fetch(`${baseUrl}/filter-preset`, {
+          method: 'POST',
+          headers: {
+            Cookie: 'cal11_vp_session=valid-session',
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body,
+          redirect: 'manual',
+        });
+        const save = await post(new URLSearchParams({
+          csrf_token: 'csrf-token',
+          intent: 'save',
+          preset_name: 'Mathe',
+          class_name: '10a',
+          woche: '2026-09-14',
+          subject_key: 'subject:MA',
+        }));
+        assert.equal(save.status, 303);
+        assert.deepEqual(presets, [{ name: 'Mathe', class_name: '10a', subject_keys: ['subject:MA'] }]);
+
+        const apply = await post(new URLSearchParams({
+          csrf_token: 'csrf-token',
+          intent: 'apply',
+          preset_name: 'Mathe',
+          class_name: '10a',
+          woche: '2026-09-14',
+        }));
+        assert.equal(apply.status, 303);
+        assert.match(apply.headers.get('location') ?? '', /klasse=10a.*fach=Mathe/);
+
+        const denied = await post(new URLSearchParams({
+          csrf_token: 'wrong',
+          intent: 'delete',
+          preset_name: 'Mathe',
+          class_name: '10a',
+        }));
+        assert.equal(denied.status, 403);
+        assert.equal(presets.length, 1);
+
+        const remove = await post(new URLSearchParams({
+          csrf_token: 'csrf-token',
+          intent: 'delete',
+          preset_name: 'Mathe',
+          class_name: '10a',
+          woche: '2026-09-14',
+        }));
+        assert.equal(remove.status, 303);
+        assert.deepEqual(presets, []);
+      });
     });
     assert.equal(response.status, 403);
     assert.match(await response.text(), /Ungültige Sicherheitsprüfung/);
@@ -177,7 +441,8 @@ test('login form validates request content type and returns a session cookie aft
     });
     assert.equal(response.status, 303);
     assert.equal(response.headers.get('location'), '/');
-    assert.match(response.headers.get('set-cookie') ?? '', /cal11_session=new-session/);
+    assert.match(response.headers.get('set-cookie') ?? '', /cal11_vp_session=new-session/);
+    assert.match(response.headers.get('set-cookie') ?? '', /cal11_session=/);
   });
 });
 
@@ -199,6 +464,86 @@ test('login lockout remains enforced and oversized forms are rejected', async ()
     assert.equal(oversized.status, 400);
     assert.match(await oversized.text(), /Ungültige Anfrage/);
   }, 30);
+});
+
+test('free-room route preserves the requested local date and hour in Berlin', async () => {
+  const previousTimezone = process.env.TZ;
+  process.env.TZ = 'Europe/Berlin';
+  const deps = dependencies();
+  let selectedDate: Date | undefined;
+  let selectedHour: number | undefined;
+  deps.data.getRoomPlanForPage = async () => ({});
+  deps.data.getRoomPlanVersion = () => 'room-version';
+  deps.data.getFreeRooms = (_plan, date, hour) => {
+    selectedDate = date;
+    selectedHour = hour;
+    return [101];
+  };
+  deps.pages.renderRoomsPage = () => '<!doctype html><html><head></head><body>free-room-page</body></html>';
+
+  try {
+    await withDependencies(deps, async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/raeume?frei=1&datum=2026-09-14&stunde=3`, {
+        headers: { Cookie: 'cal11_vp_session=valid-session' },
+        redirect: 'manual',
+      });
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /free-room-page/);
+      assert.equal(selectedDate?.getFullYear(), 2026);
+      assert.equal(selectedDate?.getMonth(), 8);
+      assert.equal(selectedDate?.getDate(), 14);
+      assert.equal(selectedHour, 3);
+    });
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
+});
+
+test('free-room hour defaults follow configured periods and skip weekends and known free days', () => {
+  const previousTimezone = process.env.TZ;
+  process.env.TZ = 'Europe/Berlin';
+  try {
+    const data = dependencies().data;
+    const hourEnds = parseFreeRoomHourEnds('08:30,09:15,10:20,11:05,12:35,13:20,14:30,15:15');
+    const atPeriodTwo = defaultFreeRoomSelection(new Date('2026-09-14T06:30:00Z'), data, hourEnds);
+    assert.equal(atPeriodTwo.date.getDate(), 14);
+    assert.equal(atPeriodTwo.hour, 2);
+
+    data.getKnownFreeSchoolDates = () => new Set(['2026-09-15']);
+    const afterLastPeriod = defaultFreeRoomSelection(new Date('2026-09-14T13:15:00Z'), data, hourEnds);
+    assert.equal(afterLastPeriod.date.getDate(), 16);
+    assert.equal(afterLastPeriod.hour, 1);
+
+    const weekend = defaultFreeRoomSelection(new Date('2026-09-19T07:00:00Z'), data, hourEnds);
+    assert.equal(weekend.date.getDate(), 21);
+    assert.equal(weekend.hour, 1);
+    assert.throws(() => parseFreeRoomHourEnds('08:30,09:15'), /eight HH:MM times/);
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
+});
+
+test('test notification POST renders the announcements page instead of a 404', async () => {
+  const deps = dependencies();
+  let sent = false;
+  deps.notifier.sendUserTest = () => { sent = true; };
+
+  await withDependencies(deps, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/abos/test`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'cal11_vp_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=csrf-token',
+      redirect: 'manual',
+    });
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /subscriptions/);
+    assert.equal(sent, true);
+  });
 });
 
 test('untrusted X-Forwarded-For cannot choose the login rate-limit identity', async () => {
@@ -290,7 +635,7 @@ test('async week and catalogue data is loaded before all page and version render
   };
 
   await withDependencies(deps, async (baseUrl) => {
-    const cookie = { Cookie: 'cal11_session=valid-session' };
+    const cookie = { Cookie: 'cal11_vp_session=valid-session' };
     const plan = await fetch(`${baseUrl}/`, { headers: cookie });
     assert.match(await plan.text(), /async plan/);
     const version = await fetch(`${baseUrl}/api/plan-version?woche=2026-W02`, { headers: cookie });

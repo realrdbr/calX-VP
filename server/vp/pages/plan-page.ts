@@ -1,19 +1,22 @@
 import {
   CALENDAR_PUBLIC_URL, COMMON_CSS, createScriptNonce, escapeHtml, formatWeekValue,
   joinCookieList, makeCookie, parseCookieHeader, renderLegalLinks, splitCookieList,
-  renderThemeScript, renderThemeToggleButton, renderTodayMarkerScript, safeHttpUrl,
+  renderThemeScript, renderTodayMarkerScript, renderVpNavigation,
 } from './web-utils.ts';
 import {
   LessonsByPeriod, TimetableClass, TimetableLesson, TimetablePlan, WeekPlans,
   dateFromKey, detailSignature, entriesOfWeek, formatDate, formatTimestamp,
   formatTuple, getAbWeekLabel as abWeek, hasValue, isCancelled, latestTimestampText,
-  naturalCompare, renderDayInfoMarker, renderLessonCell, renderWeekNavigation as scheduleNavigation,
+  naturalCompare, parseTimestamp, renderDayInfoMarker, renderLessonCell, renderLessonDetails,
+  renderPopupPositioningScript, renderWeekNavigation as scheduleNavigation,
   weekTitle, weekVersion,
 } from './schedule-utils.ts';
+import type { SavedPlanFilter } from '../types.ts';
 
 export interface PlanPageData {
   weekPlans: WeekPlans;
   cataloguePlans?: readonly (TimetablePlan | null)[];
+  normalWeekFor?: (date: Date) => WeekPlans | undefined;
 }
 
 export interface PlanPageOptions {
@@ -25,6 +28,13 @@ export interface PlanPageOptions {
   logoutCsrfToken?: string | null;
   canChangePin?: boolean;
   forcePinChange?: boolean;
+  isAdmin?: boolean;
+  adminMode?: boolean;
+  adminModeExpiresAt?: number | null;
+  selectedSubjectKeys?: readonly string[];
+  savedFilters?: readonly SavedPlanFilter[];
+  activeFilterName?: string | null;
+  showFilterPresets?: boolean;
   pinModalError?: string | null;
   pinModalChanged?: boolean;
   sessionUsername?: string | null;
@@ -173,18 +183,26 @@ export function lessonMatchesSubjectFilter(
 }
 
 export function collectWeekLessons(
-  weekPlans: WeekPlans, className: string, selectedSubjects: readonly string[],
+  weekPlans: WeekPlans,
+  className: string,
+  selectedSubjects: readonly string[],
+  normalWeekFor?: PlanPageData['normalWeekFor'],
 ): LessonsByPeriod {
   const result: LessonsByPeriod = {};
   for (const [day, plan] of entriesOfWeek(weekPlans)) {
-    const classItem = plan?.klassen?.[className];
+    let dayPlan = plan;
+    if (!dayPlan && normalWeekFor) {
+      const normalWeek = normalWeekFor(dateFromKey(day));
+      dayPlan = normalWeek ? entriesOfWeek(normalWeek).find(([key]) => key === day)?.[1] ?? null : null;
+    }
+    const classItem = dayPlan?.klassen?.[className];
     if (!classItem) continue;
     for (const [periodValue, lessons] of Object.entries(classItem.stunden ?? {})) for (const lesson of lessons) {
       if (!lessonMatchesSubjectFilter(lesson, selectedSubjects, classItem)) continue;
       const period = Number(periodValue);
       result[period] ??= {};
       result[period][day] ??= [];
-      result[period][day].push(lesson);
+      result[period][day].push(lesson.klassen?.length ? lesson : { ...lesson, klassen: [className] });
     }
   }
   return result;
@@ -209,16 +227,37 @@ export function renderSubjectFilter(
   cataloguePlans?: readonly (TimetablePlan | null)[],
   filtersActive = true,
   blockMode = false,
+  slotOptions: {
+    csrfToken?: string | null;
+    selectedSubjectKeys?: readonly string[];
+    savedFilters?: readonly SavedPlanFilter[];
+    activeFilterName?: string | null;
+    showFilterPresets?: boolean;
+  } = {},
 ): string {
   const subjects = getClassSubjectOptions(weekPlans, selectedClass, cataloguePlans);
-  if (!subjects.length) return '';
   const options = subjects.map(label => `<label class="subject-option"><input type="checkbox" name="fach" value="${escapeHtml(label)}"${selectedSubjects.includes(label) ? ' checked' : ''}><span>${escapeHtml(label)}</span></label>`).join('');
   const params = new URLSearchParams({ woche: formatWeekValue(selectedDate), klasse: selectedClass });
   if (!filtersActive) params.set('show_all', '1');
   if (blockMode) params.set('block', '1');
   const toggleLabel = filtersActive ? 'Ganzen Vertretungsplan anzeigen' : 'Gespeicherte Filter wieder aktivieren';
   const clear = new URLSearchParams({ woche: formatWeekValue(selectedDate), klasse: selectedClass, fach_clear: '1' });
-  return `<section class="filter-card"><div class="filter-card-header"><details><summary class="filter-summary">Fächer filtern</summary><form method="get" action="/" class="subject-form"><input type="hidden" name="woche" value="${formatWeekValue(selectedDate)}"><input type="hidden" name="klasse" value="${escapeHtml(selectedClass)}"><div class="subject-grid">${options}</div><div class="filter-actions"><button type="submit">Filter speichern</button><a class="button button-secondary" href="/?${escapeHtml(clear.toString())}">Filter löschen</a></div></form></details><a class="filter-toggle-button" href="/?${escapeHtml(params.toString())}" aria-label="${toggleLabel}" title="${toggleLabel}">${filtersActive ? '+' : '-'}</a></div></section>`;
+  const savedFilters = slotOptions.savedFilters ?? [];
+  const activeFilterName = slotOptions.activeFilterName ?? null;
+  const presetSelect = slotOptions.showFilterPresets && slotOptions.csrfToken
+    ? `<label class="sr-only" for="plan-filter-preset">Filter-Preset</label><select class="filter-preset-select" id="plan-filter-preset" name="preset_select" form="plan-filter-preset-form" data-preset-select aria-label="Filter-Preset auswählen"><option value="">Aktuelle Konfiguration</option>${savedFilters.map(filter => `<option value="${escapeHtml(filter.name)}"${filter.name === activeFilterName ? ' selected' : ''}>${escapeHtml(filter.name)}</option>`).join('')}</select>`
+    : '';
+  const presetControls = slotOptions.showFilterPresets && slotOptions.csrfToken
+    ? `<form id="plan-filter-preset-form" class="filter-preset-controls" method="post" action="/filter-preset" data-filter-preset-form><input type="hidden" name="csrf_token" value="${escapeHtml(slotOptions.csrfToken)}"><input type="hidden" name="intent" value="apply" data-preset-intent><input type="hidden" name="preset_name" value="${escapeHtml(activeFilterName ?? '')}" data-preset-name><input type="hidden" name="class_name" value="${escapeHtml(selectedClass)}"><input type="hidden" name="woche" value="${formatWeekValue(selectedDate)}"><input type="hidden" name="block_mode" value="${blockMode ? '1' : '0'}">${(slotOptions.selectedSubjectKeys ?? []).map(key => `<input type="hidden" name="subject_key" value="${escapeHtml(key)}">`).join('')}${activeFilterName ? '<button class="filter-preset-action is-delete" type="button" data-preset-delete-open>Preset löschen</button>' : '<button class="filter-preset-action" type="button" data-preset-save-open>Preset speichern</button>'}<dialog class="preset-dialog" data-preset-save-dialog><div class="preset-dialog-content"><h2>Filter-Preset speichern</h2><label>Name des Presets<input type="text" data-preset-name-input maxlength="32" autocomplete="off"></label><div class="preset-dialog-actions"><button type="button" data-preset-cancel>Abbrechen</button><button type="submit" data-preset-save-submit>Speichern</button></div></div></dialog><dialog class="preset-dialog" data-preset-delete-dialog><div class="preset-dialog-content"><h2>Preset löschen?</h2><p>„${escapeHtml(activeFilterName ?? '')}“ wird dauerhaft gelöscht.</p><div class="preset-dialog-actions"><button type="button" data-preset-cancel>Abbrechen</button><button class="is-delete" type="submit" data-preset-delete-submit>Löschen</button></div></div></dialog></form>`
+    : '';
+  const subjectForm = subjects.length
+    ? `<form method="get" action="/" class="subject-form"><input type="hidden" name="woche" value="${formatWeekValue(selectedDate)}"><input type="hidden" name="klasse" value="${escapeHtml(selectedClass)}"><div class="subject-grid">${options}</div><div class="filter-actions"><button type="submit">Filter speichern</button><a class="button button-secondary" href="/?${escapeHtml(clear.toString())}">Filter löschen</a></div></form>`
+    : '<p class="empty filter-empty">Für diese Klasse sind keine Fächer zum Filtern verfügbar.</p>';
+  const subjectDetails = subjects.length || presetControls
+    ? `<details><summary class="filter-summary">Fächer filtern</summary>${subjectForm}${presetControls}</details>`
+    : '';
+  if (!subjects.length && !presetControls) return '';
+  return `<section class="filter-card"><div class="filter-card-header">${subjectDetails}${presetSelect}<a class="filter-toggle-button" href="/?${escapeHtml(params.toString())}" aria-label="${toggleLabel}" title="${toggleLabel}">${filtersActive ? '+' : '-'}</a></div></section>`;
 }
 
 export function renderPlanDayInfoMarker(plan: TimetablePlan | null): string {
@@ -226,12 +265,7 @@ export function renderPlanDayInfoMarker(plan: TimetablePlan | null): string {
 }
 
 export function renderPlanLessonDetails(lesson: TimetableLesson): string {
-  const fields: Array<[string, string]> = [
-    ['Zeit', `${formatPlanTime(lesson.beginn)} - ${formatPlanTime(lesson.ende)}`], ['Fach', lesson.fach || '-'],
-    ['Lehrer', formatTuple(lesson.lehrer)], ['Raum', formatTuple(lesson.räume)],
-    ['Status', getLessonStatusText(lesson)], ['Info', lesson.info || '-'],
-  ];
-  return fields.map(([label, value]) => `<div class="popup-row"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
+  return renderLessonDetails(lesson);
 }
 
 export function renderPlanLessonCell(lessons: readonly TimetableLesson[], periodLabels?: readonly number[]): string {
@@ -241,8 +275,9 @@ export function renderPlanLessonCell(lessons: readonly TimetableLesson[], period
 export function renderWeekTable(
   weekPlans: WeekPlans, selectedClass: string, selectedSubjects: readonly string[],
   _weeklyDates?: ReadonlySet<string>, blockMode = false,
+  normalWeekFor?: PlanPageData['normalWeekFor'],
 ): string {
-  const lessons = collectWeekLessons(weekPlans, selectedClass, selectedSubjects);
+  const lessons = collectWeekLessons(weekPlans, selectedClass, selectedSubjects, normalWeekFor);
   const values = entriesOfWeek(weekPlans);
   const hasFreeDays = values.some(([, plan]) => plan?.unterrichtsfrei);
   if (!Object.keys(lessons).length && !hasFreeDays) return '<p class="empty">Für diese Woche wurden keine Stunden gefunden.</p>';
@@ -253,8 +288,8 @@ export function renderWeekTable(
     const todayClass = date.getDay() > 0 && date.getDay() < 6 && key === new Date().toLocaleDateString('sv-SE')
       ? ' class="day-head--today"' : '';
     const free = plan?.unterrichtsfrei ? '<small class="day-free-label">Unterrichtsfrei</small>' : '';
-    const timestamp = plan?.zeitstempel ? `<small>Planstand: ${escapeHtml(formatTimestamp(plan.zeitstempel))}</small>`
-      : '<small class="plan-placeholder--hidden" aria-hidden="true">Planstand: 00.00.0000 00:00</small>';
+    const planTimestamp = parseTimestamp(plan?.zeitstempel);
+    const timestamp = planTimestamp ? `<small>Planstand: ${escapeHtml(formatTimestamp(planTimestamp))}</small>` : '';
     return `<th${todayClass} data-plan-date="${key}">${renderDayInfoMarker(plan)}<div class="day-head-marker"><span>${dayName}</span><small>${formatDate(date)}</small>${free}${timestamp}</div></th>`;
   }).join('');
   const periods = Array.from({ length: maxPeriod }, (_, index) => index + 1).filter(period => !blockMode || period % 2 === 1);
@@ -309,9 +344,14 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
       if (blockMode) optionQuery.set('block', '1');
       return `<option value="/?${escapeHtml(optionQuery.toString())}"${selectedClass === className ? ' selected' : ''}>${escapeHtml(className)}</option>`;
     }).join('');
-    const noData = entriesOfWeek(week).every(([, plan]) => !plan)
+    const hasRegularTimetable = entriesOfWeek(week).some(([day, plan]) => {
+      if (plan) return false;
+      const regularWeek = data.normalWeekFor?.(dateFromKey(day));
+      return Boolean(regularWeek && entriesOfWeek(regularWeek).some(([date, regularPlan]) => date === day && regularPlan));
+    });
+    const noData = entriesOfWeek(week).every(([, plan]) => !plan) && !hasRegularTimetable
       ? '<p class="empty">Für diese Woche liegen keine Plandaten vor.</p>' : '';
-    content = `${noData}<section class="message class-message"><div><h2>Klasse ${escapeHtml(selectedClass)}</h2></div><form method="get" action="/" class="block-toggle-form" data-block-toggle-form><input type="hidden" name="woche" value="${formatDate(selectedDate, true)}"><input type="hidden" name="klasse" value="${escapeHtml(selectedClass)}"><input type="hidden" name="block" value="${blockMode ? '0' : '1'}"><label class="block-switch"><span>Block-Unterricht</span><input type="checkbox"${blockMode ? ' checked' : ''} aria-label="Block-Unterricht umschalten"><span class="block-switch-track" aria-hidden="true"><span></span></span></label></form><select class="class-select" aria-label="Klasse auswählen" data-plan-class-select>${selectOptions}</select></section>${renderSubjectFilter(week, selectedDate, selectedClass, selectedSubjects, catalogue.length ? catalogue : entriesOfWeek(week).map(([, plan]) => plan).filter((plan): plan is TimetablePlan => Boolean(plan)), filtersActive, blockMode)}${renderWeekTable(week, selectedClass, filtersActive ? selectedSubjects : [], undefined, blockMode)}`;
+    content = `${noData}<section class="message class-message"><div><h2>Klasse ${escapeHtml(selectedClass)}</h2></div><form method="get" action="/" class="block-toggle-form" data-block-toggle-form><input type="hidden" name="woche" value="${formatDate(selectedDate, true)}"><input type="hidden" name="klasse" value="${escapeHtml(selectedClass)}"><input type="hidden" name="block" value="${blockMode ? '0' : '1'}"><label class="block-switch"><span>Block-Unterricht</span><input type="checkbox"${blockMode ? ' checked' : ''} aria-label="Block-Unterricht umschalten"><span class="block-switch-track" aria-hidden="true"><span></span></span></label></form><select class="class-select" aria-label="Klasse auswählen" data-plan-class-select>${selectOptions}</select></section>${renderSubjectFilter(week, selectedDate, selectedClass, selectedSubjects, catalogue.length ? catalogue : entriesOfWeek(week).map(([, plan]) => plan).filter((plan): plan is TimetablePlan => Boolean(plan)), filtersActive, blockMode, { csrfToken: options.logoutCsrfToken, selectedSubjectKeys: options.selectedSubjectKeys, savedFilters: options.savedFilters, activeFilterName: options.activeFilterName, showFilterPresets: options.showFilterPresets })}${renderWeekTable(week, selectedClass, filtersActive ? selectedSubjects : [], undefined, blockMode, data.normalWeekFor)}`;
     void params;
   }
   const pageTitle = weekTitle(week);
@@ -320,7 +360,640 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
   const navigation = renderPlanWeekNavigation(selectedDate, options.selectedClass ?? null, filtersActive, blockMode);
   const safeVersion = JSON.stringify(version).replace(/</g, '\\u003c');
   const versionScript = version ? `<script nonce="${escapeHtml(nonce)}">(()=>{const initialVersion=${safeVersion};const checkUrl="/api/plan-version?woche=${formatWeekValue(selectedDate)}";setInterval(()=>fetch(checkUrl,{cache:"no-store"}).then(response=>response.json()).then(data=>{if(data.version!==initialVersion)location.reload()}).catch(()=>{}),5000)})();</script>` : '';
-  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icons/favicon.png" type="image/png"><title>Vertretungsplan</title><style>${COMMON_CSS}.class-message{justify-content:space-between}.block-switch{display:inline-flex;align-items:center;gap:8px}.block-switch input{position:absolute;opacity:0}.filter-card{padding:18px}.week-table thead th{position:sticky;top:0}.plan-placeholder--hidden{visibility:hidden}</style></head><body><main><header class="topbar"><div class="brand"><h1>Vertretungsplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(pageTitle || `${formatDate(selectedDate, true)} ${abWeek(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-class-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));document.querySelector('[data-block-toggle-form] input[type=checkbox]')?.addEventListener('change',event=>event.currentTarget.form?.requestSubmit());document.querySelectorAll('details.week-lesson').forEach(item=>item.addEventListener('toggle',()=>{if(item.open)document.querySelectorAll('details.week-lesson[open]').forEach(other=>{if(other!==item)other.open=false})}));</script>${versionScript}</body></html>`;
+  const presetScript = options.showFilterPresets ? `<script nonce="${escapeHtml(nonce)}">document.querySelectorAll('[data-filter-preset-form]').forEach(form=>{const intent=form.querySelector('[data-preset-intent]'),name=form.querySelector('[data-preset-name]'),select=form.closest('.filter-card-header')?.querySelector('[data-preset-select]'),saveDialog=form.querySelector('[data-preset-save-dialog]'),deleteDialog=form.querySelector('[data-preset-delete-dialog]'),nameInput=form.querySelector('[data-preset-name-input]');if(!intent||!name||!select)return;const filterDetails=form.closest('.filter-card-header')?.querySelector('details'),updatePresetVisibility=()=>{form.hidden=Boolean(filterDetails&&!filterDetails.open)};filterDetails?.addEventListener('toggle',updatePresetVisibility);updatePresetVisibility();select.addEventListener('change',()=>{if(!select.value)return;intent.value='apply';name.value=select.value;form.requestSubmit()});form.querySelector('[data-preset-save-open]')?.addEventListener('click',()=>{intent.value='save';if(nameInput)nameInput.value='';saveDialog?.showModal();nameInput?.focus()});form.querySelector('[data-preset-delete-open]')?.addEventListener('click',()=>{intent.value='delete';deleteDialog?.showModal()});form.querySelectorAll('[data-preset-cancel]').forEach(button=>button.addEventListener('click',()=>{saveDialog?.close();deleteDialog?.close()}));form.querySelector('[data-preset-save-submit]')?.addEventListener('click',event=>{const value=nameInput?.value.trim()||'';if(!value){event.preventDefault();nameInput?.setCustomValidity('Bitte einen Namen eingeben.');nameInput?.reportValidity();return}nameInput?.setCustomValidity('');name.value=value;intent.value='save'});nameInput?.addEventListener('input',()=>nameInput.setCustomValidity(''));form.querySelector('[data-preset-delete-submit]')?.addEventListener('click',()=>{intent.value='delete';name.value=select.value})});</script>` : '';
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icons/favicon.png" type="image/png"><title>Vertretungsplan</title><style>${COMMON_CSS}
+
+        main {
+            width: min(1320px, calc(100% - 24px));
+        }
+
+        .class-message {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            justify-content: space-between;
+        }
+
+        .block-toggle-form { display: contents; }
+        .block-switch { display:inline-flex; align-items:center; gap:8px; min-height:36px; margin-left:auto; color:var(--text); font-size:.82rem; font-weight:700; cursor:pointer; user-select:none; }
+        .block-switch input { position:absolute; opacity:0; width:1px; height:1px; }
+        .block-switch-track { width:40px; height:22px; padding:2px; border:1px solid var(--border); border-radius:999px; background:var(--surface-muted); transition:background .15s,border-color .15s; }
+        .block-switch-track span { display:block; width:16px; height:16px; border-radius:50%; background:var(--muted); transition:transform .15s,background .15s; }
+        .block-switch input:checked + .block-switch-track { background:var(--primary); border-color:var(--primary); }
+        .block-switch input:checked + .block-switch-track span { transform:translateX(18px); background:#fff; }
+        .block-switch input:focus-visible + .block-switch-track { outline:3px solid color-mix(in srgb, var(--primary) 35%, transparent); outline-offset:2px; }
+
+        .filter-card {
+            margin-bottom: 0;
+            padding: 18px 20px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+
+        .filter-card-header { display:flex; align-items:center; gap:12px; }
+        .filter-card-header details { flex:0 0 auto; min-width:0; }
+        .filter-preset-controls { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; width:100%; margin:12px auto 0; padding-top:12px; border-top:1px solid var(--border); }
+        .filter-preset-controls[hidden] { display:none !important; }
+        .filter-preset-select { flex:1 1 0; width:0; min-width:0; max-width:none; min-height:36px; padding:4px 8px; border:1px solid var(--border); border-radius:7px; background:var(--surface); color:var(--text); font:inherit; font-size:.78rem; }
+        .filter-preset-action { min-height:34px !important; padding:5px 12px !important; border:1px solid var(--primary) !important; border-radius:8px !important; background:color-mix(in srgb, var(--primary) 8%, var(--surface)) !important; color:var(--primary-dark) !important; font-size:.78rem !important; font-weight:700 !important; white-space:nowrap; }
+        .filter-preset-action.is-delete, .preset-dialog button.is-delete { border-color:var(--bad-border) !important; background:var(--bad-bg) !important; color:var(--bad-text) !important; }
+        .filter-empty { margin:12px 0 0; }
+        .preset-dialog { width:min(440px, calc(100vw - 32px)); padding:0; border:1px solid var(--border); border-radius:14px; background:var(--surface); color:var(--text); box-shadow:0 22px 70px rgba(0,0,0,.28); }
+        .preset-dialog::backdrop { background:rgba(15,23,42,.58); backdrop-filter:blur(3px); }
+        .preset-dialog-content { display:grid; gap:14px; padding:22px; }
+        .preset-dialog-content h2, .preset-dialog-content p { margin:0; }
+        .preset-dialog-content label { display:grid; gap:6px; }
+        .preset-dialog-content input { width:100%; min-height:40px; }
+        .preset-dialog-actions { display:flex; justify-content:flex-end; gap:8px; }
+        .preset-dialog-actions button { min-height:38px; padding:7px 12px; }
+        .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+        .filter-summary { min-height:32px; display:flex; align-items:center; font-weight:700; }
+        .filter-summary::marker { color:var(--muted); }
+        .filter-toggle-button { display:inline-flex; flex:0 0 32px; align-items:center; justify-content:center; width:32px; height:32px; border-radius:6px; text-decoration:none; font-size:1.25rem; line-height:1; font-weight:800; color:white; background:var(--primary); }
+        .logout-form { margin:0; display:flex; }
+        .logout-button { min-height:36px !important; height:36px !important; padding:0 12px !important; border:1px solid var(--border) !important; border-radius:6px !important; background:var(--surface) !important; color:var(--text) !important; font-size:.875rem !important; font-weight:650 !important; }
+        .logout-button:hover { border-color:var(--bad-border) !important; color:var(--bad-text) !important; }
+
+        details summary {
+            cursor: pointer;
+        }
+
+        .subject-form {
+            margin-top: 16px;
+        }
+
+        .subject-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+            gap: 10px;
+            margin-bottom: 16px;
+        }
+
+        .subject-option {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            min-height: 42px;
+            padding: 9px 11px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--surface-muted);
+            color: var(--text);
+        }
+
+        .subject-option input {
+            width: auto;
+            height: auto;
+            flex: 0 0 auto;
+        }
+
+        .subject-option span {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .filter-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .button-secondary {
+            background: var(--surface-muted);
+            color: var(--text);
+            border: 1px solid var(--border);
+        }
+
+        .button-secondary:hover {
+            background: #e8edf5;
+        }
+
+        .week-navigation {
+            display: grid;
+            grid-template-columns: minmax(190px, 1fr) minmax(240px, 1.25fr) minmax(190px, 1fr);
+            gap: 14px;
+            align-items: center;
+            width: 100%;
+        }
+
+        .week-nav-button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            min-height: 46px;
+            padding: 6px 10px;
+            border: 1px solid var(--border);
+            border-radius: 7px;
+            background: var(--surface-muted);
+            color: var(--text);
+            text-decoration: none;
+            font-weight: 900;
+        }
+
+        .week-nav-button--current {
+            background: var(--primary);
+            border-color: var(--primary);
+            color: white;
+        }
+
+        .week-nav-button--current:hover {
+            background: var(--primary-dark);
+            border-color: var(--primary-dark);
+        }
+
+        .week-nav-button:hover {
+            background: var(--surface);
+            border-color: var(--primary);
+        }
+
+        .week-nav-button small {
+            font-size: 0.85rem;
+        }
+
+        .week-table-wrap {
+            overflow-x: auto;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+
+        .week-table {
+            width: 100%;
+            min-width: 760px;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        .week-table th,
+        .week-table td {
+            border-bottom: 1px solid var(--border);
+            border-right: 1px solid var(--border);
+            padding: 6px;
+            vertical-align: top;
+        }
+
+        .week-table th:last-child,
+        .week-table td:last-child {
+            border-right: 0;
+        }
+
+        .week-table tr:last-child th,
+        .week-table tr:last-child td {
+            border-bottom: 0;
+        }
+
+        .week-table thead th {
+            position: sticky;
+            top: 0;
+            z-index: 2;
+            background: var(--surface-muted);
+            font-size: 0.9rem;
+            overflow: hidden;
+        }
+
+        .week-table thead th[data-plan-date] > *:not(.day-info-marker) {
+            position: relative;
+            z-index: 1;
+        }
+
+        .day-head-marker {
+            position: relative;
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            width: fit-content;
+            max-width: calc(100% - 4px);
+            margin: 0 auto;
+            padding: 0.22rem 0.88rem 0.26rem;
+            box-sizing: border-box;
+            line-height: 1.15;
+            overflow-wrap: anywhere;
+        }
+
+        .day-head-marker > * {
+            position: relative;
+            z-index: 1;
+        }
+
+        .week-table thead th.day-head--today::after {
+            content: "";
+            position: absolute;
+            right: 0;
+            top: 0;
+            left: 0;
+            height: 2px;
+            opacity: .72;
+            background: var(--primary);
+            pointer-events: none;
+        }
+
+        .week-table thead span,
+        .week-table thead small {
+            display: block;
+        }
+
+        .week-table thead small {
+            color: var(--muted);
+            font-weight: 700;
+            max-width: 100%;
+            overflow-wrap: anywhere;
+        }
+
+        .week-table thead .day-free-label {
+            color: var(--primary);
+        }
+
+        .period-head {
+            width: 44px;
+            background: var(--surface-muted);
+            text-align: center;
+            font-weight: 900;
+        }
+
+        .week-empty {
+            min-height: 58px;
+            display: grid;
+            place-items: center;
+            color: var(--muted);
+            font-weight: 700;
+        }
+
+        .week-lesson {
+            position: relative;
+            margin-bottom: 6px;
+        }
+
+        .week-lesson:last-child {
+            margin-bottom: 0;
+        }
+
+        .week-lesson summary {
+            display: grid;
+            gap: 2px;
+            min-height: 58px;
+            padding: 7px;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            background: transparent;
+            list-style: none;
+        }
+
+        .week-lesson summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .week-lesson--changed summary {
+            background: var(--changed-bg);
+            border-color: var(--changed-border);
+        }
+
+        .week-lesson--partial summary {
+            background: var(--medium-bg);
+            border-color: var(--medium-border);
+        }
+
+        .week-lesson .changed-field,
+        .popup-row .changed-field {
+            color: var(--bad-text);
+        }
+
+        .week-lesson.popup-fixed {
+            z-index: 60;
+        }
+
+        .week-lesson strong,
+        .week-lesson span {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .week-lesson strong {
+            font-size: 0.88rem;
+        }
+
+        .week-lesson span {
+            color: var(--muted);
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+
+        .popup-content {
+            position: absolute;
+            z-index: 20;
+            left: 0;
+            top: calc(100% + 6px);
+            width: min(310px, calc(100vw - 32px));
+            padding: 14px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+        }
+
+        .week-lesson.popup-open-up .popup-content {
+            top: auto;
+            bottom: calc(100% + 6px);
+        }
+
+        .week-lesson.popup-open-left .popup-content {
+            right: 0;
+            left: auto;
+        }
+
+        .week-lesson.popup-fixed .popup-content {
+            position: fixed;
+            z-index: 61;
+            top: var(--popup-top);
+            right: auto;
+            bottom: auto;
+            left: var(--popup-left);
+            transform: none;
+            max-height: calc(100vh - 24px);
+            overflow-y: auto;
+        }
+
+        .popup-row {
+            display: grid;
+            grid-template-columns: 78px 1fr;
+            gap: 10px;
+            padding: 7px 0;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .popup-row:last-child {
+            border-bottom: 0;
+        }
+
+        .popup-row span {
+            color: var(--muted);
+            font-size: 0.82rem;
+            font-weight: 800;
+        }
+
+        .popup-row strong {
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+
+        .day-info-marker {
+            position: absolute;
+            top: 4px;
+            right: 4px;
+            z-index: 3;
+            margin: 0;
+        }
+
+        .day-info-marker summary {
+            display: grid;
+            place-items: center;
+            width: 16px;
+            height: 16px;
+            min-height: 0;
+            min-width: 0;
+            flex: none;
+            box-sizing: border-box;
+            padding: 0;
+            border: 1px solid var(--border);
+            border-radius: 50%;
+            background: var(--surface-muted);
+            color: var(--primary);
+            font-size: 0.68rem;
+            font-weight: 900;
+            font-style: italic;
+            line-height: 1;
+            cursor: pointer;
+            list-style: none;
+        }
+
+        .day-info-marker summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .day-info-popup {
+            left: 50%;
+            transform: translateX(-50%);
+            max-height: min(320px, calc(100vh - 24px));
+            overflow-y: auto;
+            text-align: left;
+            white-space: normal;
+        }
+
+        .week-lesson.day-info-marker.popup-open-left .popup-content {
+            right: auto;
+        }
+
+        .day-info-popup p {
+            margin: 0 0 8px;
+            font-size: 0.82rem;
+            line-height: 1.4;
+        }
+
+        .day-info-popup p:last-child {
+            margin-bottom: 0;
+        }
+
+        @media (max-width: 900px) {
+            main {
+                width: min(100% - 14px, 900px);
+            }
+
+            .week-table {
+                min-width: 0;
+            }
+
+            .week-table th,
+            .week-table td {
+                padding: 4px;
+            }
+
+            .period-head {
+                width: 32px;
+                font-size: 0.78rem;
+            }
+
+            .week-table thead th {
+                font-size: 0.74rem;
+            }
+
+            .day-head-marker {
+                max-width: calc(100% - 2px);
+                padding: 0.16rem 0.44rem 0.18rem;
+            }
+
+            .week-table thead small {
+                font-size: 0.66rem;
+            }
+
+            .week-lesson summary {
+                min-height: 48px;
+                padding: 5px;
+                border-radius: 6px;
+            }
+
+            .day-info-marker summary {
+                width: 16px;
+                height: 16px;
+                min-height: 0;
+                padding: 0;
+                border-radius: 50%;
+            }
+
+            .week-lesson strong {
+                font-size: 0.72rem;
+            }
+
+            .week-lesson span {
+                font-size: 0.62rem;
+            }
+
+            .week-empty {
+                min-height: 48px;
+                font-size: 0.7rem;
+            }
+
+            .subject-grid {
+                grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            }
+        }
+
+        @media (max-width: 620px) {
+            main {
+                width: calc(100% - 8px);
+                padding: 10px 0;
+            }
+
+            .brand h1 {
+                font-size: 1.55rem;
+            }
+
+            .brand p,
+            .meta {
+                font-size: 0.82rem;
+            }
+
+            .panel,
+            .message,
+            .filter-card {
+                padding: 12px;
+                border-radius: 14px;
+            }
+
+            .class-message {
+                display: grid;
+                grid-template-columns: 1fr auto;
+                align-items: center;
+            }
+
+            .class-message .block-switch { justify-self: end; margin-left: 0; }
+
+            .class-message .class-select {
+                grid-column: 1 / -1;
+                width: 100%;
+            }
+
+            .week-navigation {
+                grid-template-columns: 1fr 1.25fr 1fr;
+                gap: 10px;
+            }
+
+            .week-nav-button {
+                min-height: 48px;
+                padding: 6px 8px;
+                gap: 4px;
+            }
+
+            .week-nav-button small {
+                font-size: 0.72rem;
+            }
+
+            .filter-actions {
+                display: grid;
+                grid-template-columns: 1fr;
+            }
+
+            .filter-actions button,
+            .filter-actions .button,
+            .filter-actions a {
+                width: 100%;
+                justify-content: center;
+                box-sizing: border-box;
+            }
+
+            .subject-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .week-table-wrap {
+                border-radius: 12px;
+            }
+
+            .week-table th,
+            .week-table td {
+                padding: 3px;
+            }
+
+            .period-head {
+                width: 26px;
+                font-size: 0.68rem;
+            }
+
+            .week-table thead th {
+                font-size: 0.66rem;
+            }
+
+            .day-head-marker {
+                display: flex;
+                width: 100%;
+                max-width: 100%;
+                padding: 0.1rem 0.08rem 0.12rem;
+            }
+
+            .week-table thead small {
+                font-size: 0.58rem;
+            }
+
+            .week-lesson summary {
+                min-height: 42px;
+                padding: 4px;
+            }
+
+            .day-info-marker summary {
+                width: 16px;
+                height: 16px;
+                min-height: 0;
+                padding: 0;
+                border-radius: 50%;
+            }
+
+            .week-lesson strong {
+                font-size: 0.64rem;
+            }
+
+            .week-lesson span {
+                font-size: 0.56rem;
+            }
+
+            .week-empty {
+                min-height: 42px;
+                font-size: 0.62rem;
+            }
+
+            .popup-content {
+                width: min(340px, calc(100vw - 24px));
+            }
+
+            .filter-card { padding: 12px; }
+            .filter-card-header { gap: 5px; }
+            .filter-preset-controls { gap:3px; }
+            .filter-preset-select { min-height:32px; padding-inline:4px; font-size:.7rem; }
+            .filter-preset-action { min-height:32px !important; padding-inline:6px !important; font-size:.68rem !important; }
+        }
+    </style></head><body><main><header class="topbar"><div class="brand"><h1>Vertretungsplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(pageTitle || `${formatDate(selectedDate, true)} ${abWeek(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}${renderPopupPositioningScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-class-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));document.querySelector('[data-block-toggle-form] input[type=checkbox]')?.addEventListener('change',event=>event.currentTarget.form?.requestSubmit());</script>${presetScript}${versionScript}</body></html>`;
 }
 
 function renderIdentity(username?: string | null): string {
@@ -329,16 +1002,19 @@ function renderIdentity(username?: string | null): string {
 
 function renderNavigation(options: PlanPageOptions, nonce: string): string {
   const csrf = options.logoutCsrfToken;
-  const links = [['classes', '/', 'Klassen'], ['teachers', '/lehrer', 'Lehrer'], ['rooms', '/raeume', 'Räume'], ['notifications', '/abos', 'Ankündigungen']]
-    .map(([key, href, label]) => `<a${key === 'classes' ? ' class="active"' : ''} href="${href}">${label}</a>`).join('');
-  const logout = csrf ? `<form method="post" action="/logout"><input type="hidden" name="csrf_token" value="${escapeHtml(csrf)}"><button type="submit">Abmelden</button></form>` : '';
   const canChangePin = Boolean(options.canChangePin && csrf);
   const force = options.forcePinChange ?? false;
-  const pin = canChangePin ? `<dialog class="pin-modal"${force || options.pinModalError || options.pinModalChanged ? ' open' : ''} data-pin-modal data-force-pin-change="${force ? '1' : '0'}"><form method="post" action="/pin-aendern"><input type="hidden" name="csrf_token" value="${escapeHtml(csrf!)}"><h2>Persönliche PIN festlegen</h2>${options.pinModalError ? `<p>${escapeHtml(options.pinModalError)}</p>` : options.pinModalChanged ? '<p>Deine PIN wurde geändert.</p>' : ''}<label>Neue PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><label>Neue PIN wiederholen<input name="pin_confirm" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><button type="submit">PIN speichern</button>${force ? '<button type="submit" formaction="/logout" formnovalidate>Abmelden</button>' : '<button type="button" data-pin-modal-close>Schließen</button>'}${renderLegalLinks()}</form></dialog><script nonce="${escapeHtml(nonce)}">(()=>{const dialog=document.querySelector('[data-pin-modal]');if(!dialog)return;const force=dialog.dataset.forcePinChange==='1';const open=()=>{if(dialog.open&&!dialog.matches(':modal'))dialog.removeAttribute('open');if(!dialog.open)dialog.showModal()};document.querySelectorAll('[data-pin-modal-open]').forEach(button=>button.addEventListener('click',open));document.querySelectorAll('[data-pin-modal-close]').forEach(button=>button.addEventListener('click',()=>{if(!force)dialog.close()}));dialog.addEventListener('cancel',event=>{if(force)event.preventDefault()});dialog.querySelectorAll('input[type=password]').forEach(input=>input.addEventListener('input',()=>input.value=input.value.replace(/\\D/g,'').slice(0,4)));if(dialog.hasAttribute('open')){window.history.replaceState(null,'','/');window.setTimeout(open,0)}})();</script>` : '';
-  const accountAction = canChangePin
-    ? '<button type="button" data-pin-modal-open>PIN ändern</button>'
-    : `<a class="nav-link nav-link--calendar" href="${escapeHtml(safeHttpUrl(CALENDAR_PUBLIC_URL))}">Kalender</a>`;
-  return `<nav class="nav" data-session-user="${escapeHtml(options.sessionUsername ?? '')}"><div class="nav-group">${links}</div><div class="nav-group">${accountAction}${logout}${renderThemeToggleButton()}</div></nav>${pin}`;
+  const pinModal = canChangePin ? `<dialog class="pin-modal"${force || options.pinModalError || options.pinModalChanged ? ' open' : ''} data-pin-modal data-force-pin-change="${force ? '1' : '0'}"><form method="post" action="/pin-aendern"><input type="hidden" name="csrf_token" value="${escapeHtml(csrf!)}"><h2>Persönliche PIN festlegen</h2>${options.pinModalError ? `<p>${escapeHtml(options.pinModalError)}</p>` : options.pinModalChanged ? '<p>Deine PIN wurde geändert.</p>' : ''}<label>Neue PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><label>Neue PIN wiederholen<input name="pin_confirm" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><button type="submit">PIN speichern</button>${force ? '<button type="submit" formaction="/logout" formnovalidate>Abmelden</button>' : '<button type="button" data-pin-modal-close>Schließen</button>'}${renderLegalLinks()}</form></dialog><script nonce="${escapeHtml(nonce)}">(()=>{const dialog=document.querySelector('[data-pin-modal]');if(!dialog)return;const force=dialog.dataset.forcePinChange==='1';const open=()=>{if(dialog.open&&!dialog.matches(':modal'))dialog.removeAttribute('open');if(!dialog.open)dialog.showModal()};document.querySelectorAll('[data-pin-modal-open]').forEach(button=>button.addEventListener('click',open));document.querySelectorAll('[data-pin-modal-close]').forEach(button=>button.addEventListener('click',()=>{if(!force)dialog.close()}));dialog.addEventListener('cancel',event=>{if(force)event.preventDefault()});dialog.querySelectorAll('input[type=password]').forEach(input=>input.addEventListener('input',()=>input.value=input.value.replace(/\\D/g,'').slice(0,4)));if(dialog.hasAttribute('open')){window.history.replaceState(null,'','/');window.setTimeout(open,0)}})();</script>` : '';
+  return renderVpNavigation({
+    active: 'classes',
+    sessionUsername: options.sessionUsername,
+    csrfToken: csrf,
+    canChangePin,
+    isAdmin: options.isAdmin,
+    adminMode: options.adminMode,
+    adminModeExpiresAt: options.adminModeExpiresAt,
+    pinModal,
+  });
 }
 
 export function resolvePlanSelection(query: URLSearchParams, cookieHeader?: string | null): {

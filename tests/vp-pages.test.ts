@@ -9,11 +9,14 @@ import {
   availableRooms, loadRoomScheduleData, renderRoomSchedulePage, roomTablePlans,
 } from '../server/vp/pages/room-schedule-page.ts';
 import { getFreeRoomsForPage, renderRoomsPage } from '../server/vp/pages/rooms-page.ts';
-import { renderTeacherPage, renderTeacherWeekTable } from '../server/vp/pages/teacher-page.ts';
+import {
+  renderTeacherLessonCell, renderTeacherPage, renderTeacherWeekTable,
+} from '../server/vp/pages/teacher-page.ts';
 import {
   createCsrfToken, escapeHtml, isAllowedVpPath, makeCookie, parseCookieHeader,
-  renderHtmlResponse, renderVpHtmlResponse,
+  renderHtmlResponse, renderVpHtmlResponse, renderVpNavigation,
 } from '../server/vp/pages/web-utils.ts';
+import { prefixRootRelativeUrls } from '../server/usernameRoute.ts';
 import type { TimetablePlan } from '../server/vp/pages/schedule-utils.ts';
 
 const monday = new Date(2026, 8, 14);
@@ -49,7 +52,7 @@ test('escaping, legal data, and acknowledgement preserve safe markup', () => {
   assert.match(ack, /value="&quot; autofocus"/);
 });
 
-test('class filters and teacher/room tables preserve escaped lesson and day details', () => {
+test('class filters and teacher/room tables preserve escaped lesson and omit missing plan timestamps', () => {
   const week = new Map([
     ['2026-09-14', plan(lesson('101', '<Math>'))],
     ['2026-09-15', null],
@@ -60,6 +63,79 @@ test('class filters and teacher/room tables preserve escaped lesson and day deta
   assert.match(table, /&lt;Math&gt;/);
   assert.match(table, /Tagesinfo &lt;sicher&gt;/);
   assert.match(table, /15\.09\./);
+  assert.doesNotMatch(table, /Planstand: 00\.00\.0000/);
+});
+
+test('lesson changes mark only changed fields in amber and keep complete changes red', () => {
+  const partial = { ...lesson('104'), änderung: true, raumänderung: true };
+  const partialHtml = renderWeekTable(
+    new Map([['2026-09-14', plan(partial)]]),
+    '11a',
+    [],
+  );
+  assert.match(partialHtml, /week-lesson week-lesson--partial/);
+  assert.match(partialHtml, /<span class="changed-field">104<\/span>/);
+  assert.match(partialHtml, /<span class="changed-field">Raum<\/span><strong class="changed-field">104<\/strong>/);
+  const teacherChange = renderTeacherLessonCell([
+    { ...lesson(), änderung: true, lehreränderung: true },
+  ], undefined, { showTeachers: true });
+  assert.match(teacherChange, /<span class="changed-field">AB<\/span>/);
+  assert.match(teacherChange, /<span class="changed-field">Lehrer<\/span>/);
+
+  const subjectChange = { ...lesson(), änderung: true, fachänderung: true };
+  const subjectChangedClassCell = renderWeekTable(
+    new Map([['2026-09-14', plan(subjectChange)]]),
+    '11a',
+    [],
+  );
+  assert.match(subjectChangedClassCell, /week-lesson week-lesson--changed/);
+  assert.doesNotMatch(subjectChangedClassCell, /week-lesson--partial/);
+  const subjectChangedTeacherCell = renderTeacherLessonCell([subjectChange]);
+  assert.match(subjectChangedTeacherCell, /week-lesson week-lesson--changed/);
+  assert.doesNotMatch(subjectChangedTeacherCell, /week-lesson--partial/);
+  const subjectChangedRoomCell = renderTeacherWeekTable(
+    roomTablePlans(new Map([['2026-09-14', plan(subjectChange)]])),
+    '101',
+    false,
+    true,
+    true,
+    undefined,
+    true,
+  );
+  assert.match(subjectChangedRoomCell, /week-lesson week-lesson--partial/);
+  const unexpectedRoomAssignment = {
+    ...lesson(),
+    änderung: true,
+    klassenänderung: true,
+    lehreränderung: true,
+  };
+  const unexpectedRoomCell = renderTeacherWeekTable(
+    roomTablePlans(new Map([['2026-09-14', plan(unexpectedRoomAssignment)]])),
+    '101',
+    false,
+    true,
+    true,
+    undefined,
+    true,
+  );
+  assert.match(unexpectedRoomCell, /week-lesson week-lesson--changed/);
+  assert.doesNotMatch(unexpectedRoomCell, /week-lesson--partial/);
+
+  const complete = {
+    ...lesson('104'),
+    änderung: true,
+    fachänderung: true,
+    klassenänderung: true,
+    lehreränderung: true,
+    raumänderung: true,
+  };
+  const completeHtml = renderWeekTable(
+    new Map([['2026-09-14', plan(complete)]]),
+    '11a',
+    [],
+  );
+  assert.match(completeHtml, /week-lesson week-lesson--changed/);
+  assert.doesNotMatch(completeHtml, /week-lesson--partial/);
 });
 
 test('teacher schedule and room catalogue keep weekly grid with missing days', () => {
@@ -70,10 +146,36 @@ test('teacher schedule and room catalogue keep weekly grid with missing days', (
   const table = renderTeacherWeekTable(week, 'AB');
   assert.equal((table.match(/class="period-head"/g) ?? []).length, 9);
   assert.match(table, /Planstand: 14\.09\.2026 07:00/);
-  assert.match(table, /class="plan-placeholder--hidden" aria-hidden="true"/);
+  assert.doesNotMatch(table, /Planstand: 00\.00\.0000|plan-placeholder--hidden/);
   assert.match(table, /Stundeninfo &lt;sicher&gt;/);
   assert.deepEqual(availableRooms(week), ['101']);
   assert.equal(roomTablePlans(week).get('2026-09-15'), null);
+});
+
+test('normal class timetable fills days without a daily substitution plan', () => {
+  const week = new Map([
+    ['2026-09-14', plan(lesson())],
+    ['2026-09-15', null],
+  ]);
+  const regularPlan = plan(lesson('203', 'Physik'));
+  const fallbackWeek = new Map([['2026-09-15', regularPlan]]);
+  const lessons = collectWeekLessons(week, '11a', [], () => fallbackWeek);
+  assert.equal(lessons[1]?.['2026-09-15']?.[0]?.fach, 'Physik');
+  assert.deepEqual(lessons[1]?.['2026-09-15']?.[0]?.klassen, ['11a']);
+  const html = renderWeekTable(week, '11a', [], undefined, false, () => fallbackWeek);
+  assert.match(html, /Physik/);
+  assert.match(html, /11a/);
+  assert.doesNotMatch(html, /Planstand: 00\.00\.0000/);
+  const noDailyPlans = renderPlanPage(monday, {
+    selectedClass: '11a',
+    data: {
+      weekPlans: new Map([['2026-09-14', null]]),
+      cataloguePlans: [plan(lesson())],
+      normalWeekFor: () => new Map([['2026-09-14', regularPlan]]),
+    },
+  });
+  assert.match(noDailyPlans, /Physik/);
+  assert.doesNotMatch(noDailyPlans, /Für diese Woche liegen keine Plandaten vor/);
 });
 
 test('page renderers accept injected data and nonce every executable script', () => {
@@ -88,11 +190,89 @@ test('page renderers accept injected data and nonce every executable script', ()
   assert.match(planHtml, /data-plan-class-select/);
   assert.match(planHtml, /Fächer filtern/);
   assert.ok([...planHtml.matchAll(/<script\b([^>]*)>/g)].every(match => /\bnonce=/.test(match[1])));
+  for (const pageHtml of [html, planHtml]) {
+    assert.match(pageHtml, /class="calendar-bottom-nav vp-bottom-nav"/);
+    assert.doesNotMatch(pageHtml, /class="(?:desktop-nav|mobile-nav)"/);
+    assert.match(pageHtml, /getBoundingClientRect/);
+  }
 });
 
-test('room schedule provides a room choice, full timetable, and escaped URL values', () => {
+test('VP navigation uses one fixed bottom bar and escapes session data', () => {
+  const nav = renderVpNavigation({
+    active: 'rooms',
+    sessionUsername: '<alice>',
+    csrfToken: '<csrf>',
+    canChangePin: true,
+    pinModal: '<dialog data-pin-modal></dialog>',
+  });
+  assert.match(nav, /class="calendar-bottom-nav vp-bottom-nav" aria-label="Hauptnavigation" data-session-user="&lt;alice&gt;"/);
+  assert.equal((nav.match(/vp-nav-optional--rooms active(?: calendar-bottom-nav-highlight)?" href="\/raeume"/g) ?? []).length, 1);
+  assert.equal((nav.match(/href="\/raeume"/g) ?? []).length, 2);
+  assert.match(nav, /value="&lt;csrf&gt;"/);
+  assert.match(nav, /<dialog data-pin-modal>/);
+  assert.match(nav, /<span>Notify<\/span>/);
+  assert.ok(nav.indexOf('title="Notify"') < nav.indexOf('title="Kalender"'));
+
+  const noCalendar = renderVpNavigation({ active: 'rooms', showCalendarLink: false });
+  assert.doesNotMatch(noCalendar, /title="Kalender"/);
+});
+
+test('plan filter controls render named presets with active preset deletion', () => {
+  const html = renderPlanPage(monday, {
+    selectedClass: '11a',
+    logoutCsrfToken: 'csrf-token',
+    showFilterPresets: true,
+    savedFilters: [{ name: 'Mathe', class_name: '11a', subject_keys: ['subject:MA'] }],
+    activeFilterName: 'Mathe',
+    selectedSubjectKeys: ['subject:MA'],
+    data: { weekPlans: new Map([['2026-09-14', plan(lesson())]]) },
+  });
+  assert.match(html, /value="Mathe" selected/);
+  assert.match(html, /data-preset-delete-open/);
+  assert.match(html, /data-preset-delete-dialog/);
+  assert.match(html, /name="subject_key" value="subject:MA"/);
+  assert.match(html, /\.filter-preset-controls\[hidden\]\s*\{\s*display:none !important;\s*\}/);
+  const filterLabelIndex = html.indexOf('<summary class="filter-summary">Fächer filtern</summary>');
+  const presetSelectIndex = html.indexOf('data-preset-select');
+  const clearFilterIndex = html.indexOf('class="filter-toggle-button"');
+  assert.ok(filterLabelIndex < presetSelectIndex && presetSelectIndex < clearFilterIndex);
+  assert.match(html, /form="plan-filter-preset-form"/);
+  assert.match(html, /\.vp-nav-item,\s*\.calendar-bottom-nav-item,\s*\.vp-nav-more > summary \{[^}]*border-radius: 999px !important;/);
+});
+
+test('VP navigation exposes responsive admin actions and one shared unlock dialog', () => {
+  const locked = renderVpNavigation({
+    active: 'classes',
+    sessionUsername: 'admin',
+    csrfToken: 'csrf-token',
+    isAdmin: true,
+  });
+  assert.equal((locked.match(/data-admin-open/g) ?? []).length, 2);
+  assert.equal((locked.match(/action="\/admin-mode\/unlock"/g) ?? []).length, 1);
+  assert.equal((locked.match(/name="admin_password"/g) ?? []).length, 1);
+  assert.match(locked, /class="admin-mode-dialog" data-admin-dialog/);
+  assert.match(locked, /name="csrf_token" value="csrf-token"/);
+  assert.doesNotMatch(locked, /action="\/admin-mode\/exit"/);
+
+  const active = renderVpNavigation({
+    active: 'classes',
+    sessionUsername: 'admin',
+    csrfToken: 'csrf-token',
+    isAdmin: true,
+    adminMode: true,
+    adminModeExpiresAt: 1_800_000_000_000,
+  });
+  assert.equal((active.match(/action="\/admin-mode\/exit"/g) ?? []).length, 2);
+  assert.equal((active.match(/data-admin-countdown(?:="(?:true)?")? data-admin-expires-at="1800000000000">Admin: --:--/g) ?? []).length, 2);
+  assert.match(active, /class="calendar-bottom-nav-item vp-nav-item calendar-bottom-nav-admin nav-button--admin-active"/);
+  assert.doesNotMatch(active, /data-admin-open|name="admin_password"|data-calendar-exit-path/);
+  const prefixed = prefixRootRelativeUrls(active, '/admin/vp');
+  assert.match(prefixed, /action="\/admin\/vp\/admin-mode\/exit"/);
+});
+
+test('room schedule provides a room choice, full timetable, and escaped URL values', async () => {
   const week = new Map([['2026-09-14', plan(lesson('101'))]]);
-  const data = loadRoomScheduleData(monday, {
+  const data = await loadRoomScheduleData(monday, {
     getWeekPlans: () => week,
     getOfficialWeeklyPlans: () => week,
   });
@@ -102,6 +282,7 @@ test('room schedule provides a room choice, full timetable, and escaped URL valu
   assert.match(html, /class="week-table"/);
   assert.match(html, /Tagesinfo &lt;sicher&gt;/);
   assert.match(html, /Freie Räume/);
+  assert.match(html, /href="\/raeume\?frei=1"/);
   const malicious = '"><script>alert(1)</script>';
   const unsafeWeek = new Map([['2026-09-14', plan(lesson(malicious))]]);
   const escaped = renderRoomSchedulePage(monday, malicious, {
@@ -109,6 +290,13 @@ test('room schedule provides a room choice, full timetable, and escaped URL valu
   });
   assert.doesNotMatch(escaped, /<script>alert/);
   assert.match(escaped, /%3Cscript%3E/);
+
+  const unexpectedAssignment = { ...lesson('101'), änderung: true, raumänderung: true };
+  const changedRoomHtml = renderRoomSchedulePage(monday, '101', {
+    data: { weekPlans: new Map([['2026-09-14', plan(unexpectedAssignment)]]), nextWeekPlans: new Map() },
+  });
+  assert.match(changedRoomHtml, /week-lesson week-lesson--changed/);
+  assert.doesNotMatch(changedRoomHtml, /<details class="week-lesson week-lesson--partial"/);
 });
 
 test('free-room view keeps the selected date/hour and never renders room cards on errors', () => {
@@ -133,6 +321,8 @@ test('free-room view keeps the selected date/hour and never renders room cards o
   assert.match(html, /Grundlage: normaler Stundenplan/);
   assert.match(html, /room-card--good/);
   assert.match(html, /nonce="roomsnonce"/);
+  assert.match(html, /class="calendar-bottom-nav vp-bottom-nav"/);
+  assert.equal((html.match(/vp-nav-optional--rooms active(?: calendar-bottom-nav-highlight)?" href="\/raeume"/g) ?? []).length, 1);
   const errorPage = renderRoomsPage(monday, 4, { errorMessage: 'Abruf fehlgeschlagen' });
   assert.match(errorPage, /Abruf fehlgeschlagen/);
   assert.doesNotMatch(errorPage, /class="room-card /);
@@ -160,6 +350,11 @@ test('account pages retain PIN and subscription forms while escaping dynamic val
   assert.match(subscriptions, /&lt;1&gt;/);
   assert.match(subscriptions, /name="csrf_token" value="csrf"/);
   assert.match(subscriptions, /data-pin-modal/);
+  assert.match(subscriptions, /class="stack subscriptions-form"/);
+  assert.doesNotMatch(subscriptions, /<section class="panel">/);
+  assert.match(subscriptions, /class="calendar-bottom-nav vp-bottom-nav"/);
+  assert.equal((subscriptions.match(/vp-nav-optional--notifications active(?: calendar-bottom-nav-highlight)?" href="\/abos"/g) ?? []).length, 1);
+  assert.match(subscriptions, /<h1>Notify<\/h1>/);
   assert.doesNotMatch(subscriptions, /\son[a-z]+=/i);
   const calendarSubscriptions = renderSubscriptions(
     {
@@ -213,6 +408,7 @@ test('request-agnostic cookie and response helpers enforce nonce CSP and not-fou
   assert.ok([...response.body.matchAll(/<style\b([^>]*)>/g)].every(match => /nonce="nonce123"/.test(match[1])));
   assert.equal(isAllowedVpPath('/etc/passwd'), false);
   assert.equal(isAllowedVpPath('/.env'), false);
+  assert.equal(renderVpHtmlResponse('/abos/test', '<html><head></head><body>test sent</body></html>').status, 200);
   assert.equal(renderVpHtmlResponse('/.env', '<html>secret</html>').status, 404);
   assert.equal(renderHtmlResponse('<html>secret</html>', { path: '/.env' }).status, 404);
   assert.equal(renderVpHtmlResponse('/.env', '<html>secret</html>').body, 'Not Found');

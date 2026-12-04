@@ -1,22 +1,26 @@
-import { useState, FormEvent, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { checkUser, registerUser, loginUser, fetchCurrentSession, fetchLoginLockSeconds } from '../lib/api';
+import { useState, FormEvent, useEffect, useRef } from 'react';
+import { checkUser, registerUser, loginUser, loginVpUser, fetchCurrentSession, fetchLoginLockSeconds } from '../lib/api';
 import { saveStoredSession } from '../lib/auth';
-import { Lock, User, ArrowRight, ChevronLeft, AlertCircle } from 'lucide-react';
+import { Lock, User, ArrowRight, ChevronLeft, AlertCircle, CalendarDays, ClipboardList } from 'lucide-react';
 import AuthFooter from '../components/AuthFooter';
 import LoginLockNotice from '../components/LoginLockNotice';
 import CalleLogo from '../components/CalleLogo';
+import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 
 export default function Home() {
-  const [name, setName] = useState('');
+  const initialQuery = new URLSearchParams(window.location.search);
+  const [target, setTarget] = useState<'calendar' | 'vp'>(
+    initialQuery.get('target') === 'vp' && VERTRETUNGSPLAN_ENABLED ? 'vp' : 'calendar',
+  );
+  const [name, setName] = useState(initialQuery.get('username') ?? '');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [loading, setLoading] = useState(false);
   const [lockUntil, setLockUntil] = useState<number | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
+  const pinSubmission = useRef(false);
   const lockSeconds = lockUntil === null ? 0 : Math.max(0, Math.ceil((lockUntil - clockNow) / 1000));
-  const navigate = useNavigate();
   const settingsQuery = new URLSearchParams(window.location.search).get('settings') === '1' ? '?settings=1' : '';
 
   const startLockCountdown = (seconds: number) => {
@@ -64,7 +68,7 @@ export default function Home() {
       try {
         const session = await fetchCurrentSession();
         if (!disposed && session?.user?.username) {
-          navigate(`/${session.user.username}${settingsQuery}`, { replace: true });
+          window.location.replace(`/${encodeURIComponent(session.user.username)}/${target}${settingsQuery}`);
         }
       } catch {
         // Ohne gültige Session bleibt die Anmeldeseite unverändert.
@@ -86,7 +90,15 @@ export default function Home() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [navigate, settingsQuery]);
+  }, [target]);
+
+  const completeLogin = async (username: string, password?: string) => {
+    const result = target === 'vp'
+      ? await loginVpUser(username, password)
+      : await loginUser(username, password);
+    saveStoredSession(result.user.username, result.sessionToken);
+    window.location.assign(`/${encodeURIComponent(result.user.username)}/${target}${settingsQuery}`);
+  };
 
   const handleNext = async (e: FormEvent) => {
     e.preventDefault();
@@ -97,20 +109,18 @@ export default function Home() {
     try {
       const check = await checkUser(name.trim());
       if (check.exists) {
-        if (check.status === 'VP_ONLY') {
-          setError('Dieses Konto ist nur für den Vertretungsplan freigeschaltet.');
-          return;
-        }
         if (check.blocked || check.status === 'BLOCKED') {
           setError('Dieses Konto wurde gesperrt.');
+          return;
+        }
+        if (target === 'calendar' && check.status === 'VP_ONLY') {
+          setError('Dieses Konto ist nur für den Vertretungsplan freigeschaltet.');
           return;
         }
         if (check.requiresPin) {
           setStep(2);
         } else {
-          const res = await loginUser(name.trim());
-          saveStoredSession(res.user.username, res.sessionToken);
-          navigate(`/${res.user.username}${settingsQuery}`);
+          await completeLogin(name.trim());
         }
       } else {
         setError('Benutzer nicht gefunden. Kontaktiere einen Admin.');
@@ -134,7 +144,7 @@ export default function Home() {
     try {
       const res = await registerUser(name.trim(), pin);
       saveStoredSession(res.user.username, res.sessionToken);
-      navigate(`/${res.user.username}${settingsQuery}`);
+      window.location.assign(`/${encodeURIComponent(res.user.username)}/${target}${settingsQuery}`);
     } catch (err: any) {
       setError(err.message || 'Registrierung fehlgeschlagen');
     } finally {
@@ -142,14 +152,13 @@ export default function Home() {
     }
   };
 
-  const handleLoginWithPin = async (e: FormEvent) => {
-    e.preventDefault();
+  const submitPin = async () => {
+    if (pinSubmission.current || pin.length !== 4 || loading || lockSeconds > 0) return;
+    pinSubmission.current = true;
     setError('');
     setLoading(true);
     try {
-      const res = await loginUser(name.trim(), pin);
-      saveStoredSession(res.user.username, res.sessionToken);
-      navigate(`/${res.user.username}${settingsQuery}`);
+      await completeLogin(name.trim(), pin);
     } catch (err: any) {
       if (err.retryAfter) {
         startLockCountdown(err.retryAfter);
@@ -159,8 +168,20 @@ export default function Home() {
       }
     } finally {
       setLoading(false);
+      pinSubmission.current = false;
     }
   };
+
+  const handleLoginWithPin = (e: FormEvent) => {
+    e.preventDefault();
+    void submitPin();
+  };
+
+  useEffect(() => {
+    if (step === 2 && pin.length === 4 && !error && !loading && lockSeconds <= 0) {
+      void submitPin();
+    }
+  }, [step, pin, error, loading, lockSeconds]);
 
   return (
     <div className="auth-page">
@@ -176,6 +197,29 @@ export default function Home() {
             <div className="auth-error" role="alert">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {step === 1 && VERTRETUNGSPLAN_ENABLED && (
+            <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="Bereich auswählen">
+              <button
+                type="button"
+                aria-pressed={target === 'calendar'}
+                onClick={() => setTarget('calendar')}
+                className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition-colors ${target === 'calendar' ? 'border-[#e91e63] bg-[#fce4ec] text-[#ad1457] dark:bg-[#3f1d2b] dark:text-[#ffc1d6]' : 'border-[#cbd5e1] bg-white text-slate-600 dark:border-[#444] dark:bg-[#1e1e1e] dark:text-slate-300'}`}
+              >
+                <CalendarDays className="h-4 w-4" />
+                Kalender
+              </button>
+              <button
+                type="button"
+                aria-pressed={target === 'vp'}
+                onClick={() => setTarget('vp')}
+                className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold transition-colors ${target === 'vp' ? 'border-[#e91e63] bg-[#fce4ec] text-[#ad1457] dark:bg-[#3f1d2b] dark:text-[#ffc1d6]' : 'border-[#cbd5e1] bg-white text-slate-600 dark:border-[#444] dark:bg-[#1e1e1e] dark:text-slate-300'}`}
+              >
+                <ClipboardList className="h-4 w-4" />
+                Vertretungsplan
+              </button>
             </div>
           )}
 
@@ -216,7 +260,10 @@ export default function Home() {
                   id="pin"
                   maxLength={4}
                   value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  onChange={(e) => {
+                    setPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                    setError('');
+                  }}
                   placeholder={`PIN für ${name}`}
                   aria-label="Dein 4-stelliger PIN"
                   required

@@ -8,7 +8,7 @@ RESTORE=""
 DETACHED=0
 STOP=0
 usage() {
-  echo "Nutzung: ./start-all [docker|docker-proxy|local] [-d] [--backups] [--restore DATEI] | --stop"
+  echo "Nutzung: ./start-all [docker|docker-proxy|calendar-only|vp-only|local] [-d] [--backups] [--restore DATEI] | --stop"
   echo "  -d, --detach    Docker-Dienste und optional Backups SSH-unabhängig starten"
   echo "  --backups       Backups um Mitternacht und beim geordneten Stoppen"
   echo "  --restore DATEI Sicherung nach interaktiver Bestätigung wiederherstellen"
@@ -17,7 +17,7 @@ usage() {
 }
 while (( $# )); do
   case "$1" in
-    docker|docker-proxy|local) MODE="$1" ;;
+    docker|docker-proxy|calendar-only|vp-only|local) MODE="$1" ;;
     --backups) BACKUPS=1 ;;
     -d|--detach) DETACHED=1 ;;
     --stop) STOP=1 ;;
@@ -41,6 +41,13 @@ fi
 if [[ "$MODE" == local ]] && (( BACKUPS || ${#RESTORE} )); then
   echo "Backups und Wiederherstellung benötigen den Docker-Modus."; exit 1
 fi
+COMPOSE_OPTIONS=()
+case "$MODE" in
+  docker) COMPOSE_OPTIONS=(--profile full) ;;
+  docker-proxy) COMPOSE_OPTIONS=(--profile full --profile proxy) ;;
+  calendar-only) COMPOSE_OPTIONS=(--profile calendar-only) ;;
+  vp-only) COMPOSE_OPTIONS=(--profile vp-only) ;;
+esac
 BACKUP_PID=""
 CHILD_PID=""
 SHUTTING_DOWN=0
@@ -68,10 +75,10 @@ shutdown() {
     kill -TERM -- "-$BACKUP_PID" 2>/dev/null || kill -TERM "$BACKUP_PID" 2>/dev/null || true
     wait "$BACKUP_PID" 2>/dev/null || true
   fi
-  if (( exit_code != 0 && STARTUP_COMPLETE == 0 )) && [[ "$MODE" == docker || "$MODE" == docker-proxy ]]; then
+  if (( exit_code != 0 && STARTUP_COMPLETE == 0 )) && [[ "$MODE" != local ]]; then
     echo "[start-all] Start fehlgeschlagen (Exit $exit_code). Container bleiben für die Diagnose erhalten."
-    docker compose ps -a || true
-    docker compose logs --no-color --tail=100 app ntfy ntfy-provisioner || true
+    docker compose "${COMPOSE_OPTIONS[@]}" ps -a || true
+    docker compose "${COMPOSE_OPTIONS[@]}" logs --no-color --tail=100 || true
     local ntfy_id
     ntfy_id="$(docker compose ps -a -q ntfy 2>/dev/null)" || ntfy_id=""
     if [[ -n "$ntfy_id" ]]; then
@@ -95,26 +102,17 @@ shutdown() {
     wait "$CHILD_PID" 2>/dev/null || true
   fi
 
-  case "$MODE" in
-    docker)
-      docker compose down || true
-      ;;
-    docker-proxy)
-      docker compose --profile proxy down || true
-      ;;
-  esac
+  if [[ "$MODE" != local ]]; then
+    docker compose "${COMPOSE_OPTIONS[@]}" down || true
+  fi
 
   echo "[start-all] Alle Dienste wurden beendet."
   exit "$exit_code"
 }
 
 # Configure retention before touching containers or installing shutdown traps.
-if [[ "$MODE" == docker || "$MODE" == docker-proxy ]]; then
-  if [[ -f /.dockerenv ]]; then
-    echo "[start-all] Container-Umgebung erkannt; Host-Systemjournal-Konfiguration wird übersprungen."
-  else
-    node --import tsx "$ROOT_DIR/ops-ts/configure_journal.ts" --ensure --env-file "$ROOT_DIR/.env"
-  fi
+if [[ "$MODE" != local ]]; then
+  node --import tsx "$ROOT_DIR/ops-ts/configure_journal.ts" --ensure --env-file "$ROOT_DIR/.env"
 fi
 
 if [[ -n "$RESTORE" ]]; then
@@ -127,7 +125,7 @@ trap shutdown INT TERM EXIT
 # Copy only missing files; never replace files already persisted on the host.
 preserve_uploads() {
   local app_id staging
-  app_id="$(docker compose ps -a -q app)"
+  app_id="$(docker compose "${COMPOSE_OPTIONS[@]}" ps -a -q app)"
   mkdir -p "$ROOT_DIR/uploads"
   if [[ -n "$app_id" ]]; then
     staging="$(mktemp -d)"
@@ -148,11 +146,9 @@ finish_docker_start() {
     node --import tsx "$ROOT_DIR/ops-ts/detached_start.ts" --launch --mode "$MODE" "${options[@]}"
     # The supervisor owns shutdown and backups from here on.
     trap - INT TERM EXIT
-    local compose_options=()
-    if [[ "$MODE" == docker-proxy ]]; then compose_options+=(--profile proxy); fi
-    docker compose "${compose_options[@]}" logs --tail=100 || true
+    docker compose "${COMPOSE_OPTIONS[@]}" logs --tail=100 || true
     echo "[start-all] Läuft im Hintergrund. Die SSH-Verbindung kann geschlossen werden."
-    echo "[start-all] Logs: docker compose ${compose_options[*]} logs -f --tail=100"
+    echo "[start-all] Logs: docker compose ${COMPOSE_OPTIONS[*]} logs -f --tail=100"
     echo "[start-all] Beenden (inkl. Abschlussbackup bei --backups): ./start-all --stop"
     exit 0
   fi
@@ -164,31 +160,42 @@ finish_docker_start() {
 }
 
 case "$MODE" in
-  docker)
-    echo "[start-all] Starte Stack ohne Proxy (localhost-Testing)..."
+  docker|docker-proxy)
+    if [[ "$MODE" == docker-proxy ]]; then
+      echo "[start-all] Starte Stack inkl. Caddy-Proxy-Profil..."
+      export NTFY_BEHIND_PROXY=true
+    else
+      echo "[start-all] Starte Stack ohne Proxy (localhost-Testing)..."
+    fi
+    export VP_APP_ENABLED=true CALENDAR_APP_ENABLED=true
     preserve_uploads
-    docker compose up -d --build
-    bash ./sync-ntfy-users.sh
+    docker compose "${COMPOSE_OPTIONS[@]}" up -d --build
+    bash ./sync-ntfy-users.sh "$MODE"
     finish_docker_start
-    docker compose logs -f
+    docker compose "${COMPOSE_OPTIONS[@]}" logs -f
     ;;
-  docker-proxy)
-    echo "[start-all] Starte Stack inkl. Caddy-Proxy-Profil..."
-    export NTFY_BEHIND_PROXY=true
+  calendar-only|vp-only)
+    if [[ "$MODE" == calendar-only ]]; then
+      echo "[start-all] Starte nur den Kalender..."
+      export VP_APP_ENABLED=false CALENDAR_APP_ENABLED=true
+    else
+      echo "[start-all] Starte nur den Vertretungsplan..."
+      export VP_APP_ENABLED=true CALENDAR_APP_ENABLED=false
+    fi
     preserve_uploads
-    docker compose --profile proxy up -d --build
-    bash ./sync-ntfy-users.sh
+    docker compose "${COMPOSE_OPTIONS[@]}" up -d --build
+    if [[ "$MODE" == vp-only ]]; then bash ./sync-ntfy-users.sh "$MODE"; fi
     finish_docker_start
-    docker compose --profile proxy logs -f
+    docker compose "${COMPOSE_OPTIONS[@]}" logs -f
     ;;
   local)
     echo "[start-all] Starte Kalender und Vertretungsplan gemeinsam..."
-    setsid npm run dev &
+    setsid npm run dev:all &
     CHILD_PID=$!
     wait "$CHILD_PID"
     ;;
   *)
-    echo "Nutzung: ./start-all.sh [docker|docker-proxy|local]"
+    echo "Nutzung: ./start-all.sh [docker|docker-proxy|calendar-only|vp-only|local]"
     exit 1
     ;;
 esac

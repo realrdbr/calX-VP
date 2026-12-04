@@ -1,4 +1,9 @@
-export const API_URL = '';
+import { normalizeUsernameRoute } from '../../server/usernameRoute';
+
+const calendarRoute = typeof window === 'undefined'
+  ? null
+  : normalizeUsernameRoute(window.location.pathname, 'calendar');
+export const API_URL = calendarRoute?.prefix ?? '';
 
 export class ApiError extends Error {
   retryAfter?: number;
@@ -98,6 +103,22 @@ export async function loginUser(username: string, pin?: string) {
   }
   const data = await res.json();
   return data;
+}
+
+export async function loginVpUser(username: string, pin?: string) {
+  const body = new URLSearchParams({ username, pin: pin ?? '' });
+  const res = await fetch(`/${encodeURIComponent(username)}/vp/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    credentials: 'same-origin',
+    body,
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    const retryAfter = Number(error.retryAfter || res.headers.get('Retry-After')) || undefined;
+    throw new ApiError(error.error || 'Anmeldung am Vertretungsplan fehlgeschlagen', retryAfter);
+  }
+  return res.json() as Promise<{ user: { username: string }; sessionToken?: string }>;
 }
 
 export async function loginWithSessionToken(username: string, sessionToken: string) {
@@ -293,7 +314,25 @@ export async function adminElevate(password: string) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Admin-Passwort wurde abgelehnt.');
-  return data as { adminToken: string; expiresIn: number };
+  return data as { adminToken: string; expiresIn: number; expiresAt: number };
+}
+
+export async function fetchAdminMode() {
+  const res = await fetch(`${API_URL}/api/admin/mode`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Adminstatus konnte nicht geladen werden.'));
+  return res.json() as Promise<{ active: boolean; expiresAt: number | null }>;
+}
+
+export async function exitAdminMode() {
+  const res = await fetch(`${API_URL}/api/admin/exit`, {
+    method: 'POST',
+    headers: getHeaders(),
+    credentials: 'same-origin',
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Adminmodus konnte nicht beendet werden.'));
 }
 
 export async function adminFetchUsers(adminToken?: string) {

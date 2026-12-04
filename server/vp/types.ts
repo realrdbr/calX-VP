@@ -45,6 +45,12 @@ export interface User {
   vp_only?: boolean;
 }
 
+export interface SavedPlanFilter {
+  name: string;
+  class_name: string;
+  subject_keys: readonly string[];
+}
+
 export interface NotifySettings {
   lesson_notifications_enabled: boolean;
   lesson_notification_times: readonly string[];

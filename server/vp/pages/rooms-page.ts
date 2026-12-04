@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
-  CALENDAR_PUBLIC_URL, COMMON_CSS, createScriptNonce, defaultSchoolDate, escapeHtml, formatDate,
-  parseDate, parseHour, renderLegalLinks, renderThemeScript, renderThemeToggleButton,
+  COMMON_CSS, createScriptNonce, defaultSchoolDate, escapeHtml, formatDate,
+  parseDate, parseHour, renderLegalLinks, renderThemeScript, renderVpNavigation,
 } from './web-utils.ts';
 import { dateIso, entriesOfWeek } from './schedule-utils.ts';
 import type { TimetablePlan, WeekPlans } from './schedule-utils.ts';
@@ -17,6 +17,9 @@ export interface RoomsPageOptions {
   logoutCsrfToken?: string | null;
   canChangePin?: boolean;
   forcePinChange?: boolean;
+  isAdmin?: boolean;
+  adminMode?: boolean;
+  adminModeExpiresAt?: number | null;
   pinModalError?: string | null;
   pinModalChanged?: boolean;
   sessionUsername?: string | null;
@@ -70,6 +73,20 @@ export function sortRoomsByQuality(
 ): number[] {
   const order: Record<RoomQuality, number> = { good: 0, medium: 1, bad: 2, unknown: 3 };
   return [...rooms].sort((a, b) => order[getRoomQuality(a, options)] - order[getRoomQuality(b, options)] || a - b);
+}
+
+export function parseRoomQualityList(value: string | undefined): ReadonlySet<number> {
+  if (value === undefined || value.trim() === '') return new Set();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch (error) {
+    throw new Error('Raumkategorien müssen als JSON-Arrays konfiguriert sein.', { cause: error });
+  }
+  if (!Array.isArray(parsed) || parsed.some(room => !Number.isSafeInteger(room) || room < 0)) {
+    throw new TypeError('Raumkategorien müssen Arrays aus nichtnegativen Ganzzahlen enthalten.');
+  }
+  return new Set(parsed as number[]);
 }
 
 export function getFreeRoomsForPage<Plan extends { zeitstempel?: Date | string | null }>(
@@ -132,7 +149,7 @@ export function renderRoomsPage(selectedDate: Date, selectedHour: number, option
   } else if (options.loading) {
     result = '<section class="message"><h2>Plandaten werden aktualisiert</h2><p>Gespeicherte Daten sind noch nicht vorhanden. Die Ansicht aktualisiert sich automatisch, sobald der Plan geladen wurde.</p></section>';
   } else if (freeRooms !== undefined && freeRooms !== null) {
-    const legend = '<div class="legend"><span>Gut</span><span>Mittel gut</span><span>Schlecht</span></div>';
+    const legend = '<div class="legend"><span><span class="legend-dot legend-dot--good"></span>Gut</span><span><span class="legend-dot legend-dot--medium"></span>Mittel gut</span><span><span class="legend-dot legend-dot--bad"></span>Schlecht</span></div>';
     result = `<section class="result"><h2>Freie Räume in der ${selectedHour}. Stunde</h2><p class="summary">Datum: ${formatDate(selectedDate, true)} · Anzahl freier Räume: ${freeRooms.length}</p><p class="summary">${escapeHtml(options.planDescription ?? '')}</p>${legend}<div class="room-grid">${roomCards}</div></section>`;
   }
   const hours = Array.from({ length: 8 }, (_, index) => index + 1)
@@ -141,7 +158,117 @@ export function renderRoomsPage(selectedDate: Date, selectedHour: number, option
   const versionScript = options.planVersion
     ? `<script nonce="${escapeHtml(nonce)}">(()=>{const initialVersion=${safePlanVersion};let uncertain=false;setInterval(()=>fetch("/api/room-version?datum=${dateIso(selectedDate)}",{cache:"no-store"}).then(response=>{if(!response.ok)throw new Error("Plandaten nicht erreichbar");return response.json()}).then(data=>{if(uncertain||data.version!==initialVersion)location.reload()}).catch(()=>{uncertain=true;const result=document.querySelector(".result");if(result)result.innerHTML="<h2>Raumbelegung derzeit nicht überprüfbar</h2><p>Die Verbindung wird erneut geprüft.</p>"}),5000)})();</script>`
     : '';
-  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icons/favicon.png" type="image/png"><title>Freie Räume</title><style>${COMMON_CSS}.result{padding:22px;background:var(--surface);border:1px solid var(--border);border-radius:8px}.summary{color:var(--muted)}.legend{margin-bottom:20px}.free-room-controls{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:end}.form-row{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}.form-row label{display:grid;gap:6px}.room-card{border:1px solid transparent}</style></head><body><main><header class="topbar"><div class="brand"><h1>Raumplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel"><div class="free-room-controls"><form method="get" action="/raeume" class="form-row"><input type="hidden" name="frei" value="1"><label>Datum<input type="date" name="datum" value="${dateIso(selectedDate)}"></label><label>Stunde<select name="stunde">${hours}</select></label><button type="submit">Anzeigen</button></form>${roomSwitch}</div></section>${result}</main>${renderThemeScript(nonce)}${versionScript}</body></html>`;
+  return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/icons/favicon.png" type="image/png"><title>Freie Räume</title><style>${COMMON_CSS}
+
+        main {
+            width: min(1320px, calc(100% - 24px));
+        }
+
+        .result {
+            padding: 22px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+
+        .result h2 {
+            margin: 0 0 8px;
+        }
+
+        .summary {
+            margin: 0 0 16px;
+            color: var(--muted);
+        }
+
+        .legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            margin-bottom: 20px;
+            color: var(--muted);
+            font-size: 0.95rem;
+            font-weight: 700;
+        }
+
+        .legend span {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+        }
+
+        .legend-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 999px;
+            border: 1px solid transparent;
+        }
+
+        .legend-dot--good {
+            background: var(--good-bg);
+            border-color: var(--good-border);
+        }
+
+        .legend-dot--medium {
+            background: var(--medium-bg);
+            border-color: var(--medium-border);
+        }
+
+        .legend-dot--bad {
+            background: var(--bad-bg);
+            border-color: var(--bad-border);
+        }
+
+        .room-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
+            gap: 12px;
+        }
+
+        .room-card {
+            padding: 14px 10px;
+            text-align: center;
+            border-radius: 6px;
+            font-size: 1.15rem;
+            font-weight: 900;
+            border: 1px solid transparent;
+        }
+
+        .room-card--good {
+            background: var(--good-bg);
+            border-color: var(--good-border);
+            color: var(--good-text);
+        }
+
+        .room-card--medium {
+            background: var(--medium-bg);
+            border-color: var(--medium-border);
+            color: var(--medium-text);
+        }
+
+        .room-card--bad {
+            background: var(--bad-bg);
+            border-color: var(--bad-border);
+            color: var(--bad-text);
+        }
+
+        .room-card--unknown {
+            background: var(--unknown-bg);
+            border-color: var(--unknown-border);
+            color: var(--unknown-text);
+        }
+
+        @media (max-width: 620px) {
+            .room-grid {
+                grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+                gap: 10px;
+            }
+
+            .room-card {
+                padding: 12px 8px;
+                font-size: 1rem;
+            }
+        }
+    </style></head><body><main><header class="topbar"><div class="brand"><h1>Raumplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel"><div class="free-room-controls"><form method="get" action="/raeume" class="form-row"><input type="hidden" name="frei" value="1"><label>Datum<input type="date" name="datum" value="${dateIso(selectedDate)}"></label><label>Stunde<select name="stunde">${hours}</select></label><button type="submit">Anzeigen</button></form>${roomSwitch}</div></section>${result}</main>${renderThemeScript(nonce)}${versionScript}</body></html>`;
 }
 
 export interface FreeRoomRequest {
@@ -158,22 +285,21 @@ function renderIdentity(username?: string | null): string {
 }
 
 function renderNavigation(options: RoomsPageOptions, nonce: string): string {
-  const links = [['/', 'Klassen'], ['/lehrer', 'Lehrer'], ['/raeume', 'Räume'], ['/abos', 'Ankündigungen']]
-    .map(([href, label]) => `<a${href === '/raeume' ? ' class="active"' : ''} href="${href}">${label}</a>`).join('');
-  const logout = options.logoutCsrfToken
-    ? `<form method="post" action="/logout"><input type="hidden" name="csrf_token" value="${escapeHtml(options.logoutCsrfToken)}"><button type="submit">Abmelden</button></form>` : '';
-  const pin = options.canChangePin && options.logoutCsrfToken
-    ? `<button type="button" data-pin-modal-open>PIN ändern</button><dialog class="pin-modal"${options.forcePinChange || options.pinModalError || options.pinModalChanged ? ' open' : ''} data-pin-modal data-force-pin-change="${options.forcePinChange ? '1' : '0'}"><form method="post" action="/pin-aendern"><input type="hidden" name="csrf_token" value="${escapeHtml(options.logoutCsrfToken)}"><h2>Persönliche PIN festlegen</h2>${options.pinModalError ? `<p>${escapeHtml(options.pinModalError)}</p>` : options.pinModalChanged ? '<p>Deine PIN wurde geändert.</p>' : ''}<label>Neue PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><label>Neue PIN wiederholen<input name="pin_confirm" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><button type="submit">PIN speichern</button>${options.forcePinChange ? '<button type="submit" formaction="/logout" formnovalidate>Abmelden</button>' : '<button type="button" data-pin-modal-close>Schließen</button>'}${renderLegalLinks()}</form></dialog><script nonce="${escapeHtml(nonce)}">(()=>{const dialog=document.querySelector('[data-pin-modal]');if(!dialog)return;const force=dialog.dataset.forcePinChange==='1';document.querySelector('[data-pin-modal-open]')?.addEventListener('click',()=>dialog.showModal());document.querySelector('[data-pin-modal-close]')?.addEventListener('click',()=>{if(!force)dialog.close()});dialog.addEventListener('cancel',event=>{if(force)event.preventDefault()});dialog.querySelectorAll('input[type=password]').forEach(input=>input.addEventListener('input',()=>input.value=input.value.replace(/\\D/g,'').slice(0,4)))})();</script>` : `<a class="nav-link nav-link--calendar" href="${escapeHtml(safeHttpUrl(CALENDAR_PUBLIC_URL))}">Kalender</a>`;
-  return `<nav class="nav" data-session-user="${escapeHtml(options.sessionUsername ?? '')}"><div class="nav-group">${links}</div><div class="nav-group">${pin}${logout}${renderThemeToggleButton()}</div></nav>`;
-}
-
-function safeHttpUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : '#';
-  } catch {
-    return '#';
-  }
+  const csrf = options.logoutCsrfToken;
+  const canChangePin = Boolean(options.canChangePin && csrf);
+  const pinModal = canChangePin
+    ? `<dialog class="pin-modal"${options.forcePinChange || options.pinModalError || options.pinModalChanged ? ' open' : ''} data-pin-modal data-force-pin-change="${options.forcePinChange ? '1' : '0'}"><form method="post" action="/pin-aendern"><input type="hidden" name="csrf_token" value="${escapeHtml(csrf!)}"><h2>Persönliche PIN festlegen</h2>${options.pinModalError ? `<p>${escapeHtml(options.pinModalError)}</p>` : options.pinModalChanged ? '<p>Deine PIN wurde geändert.</p>' : ''}<label>Neue PIN<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><label>Neue PIN wiederholen<input name="pin_confirm" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password"></label><button type="submit">PIN speichern</button>${options.forcePinChange ? '<button type="submit" formaction="/logout" formnovalidate>Abmelden</button>' : '<button type="button" data-pin-modal-close>Schließen</button>'}${renderLegalLinks()}</form></dialog><script nonce="${escapeHtml(nonce)}">(()=>{const dialog=document.querySelector('[data-pin-modal]');if(!dialog)return;const force=dialog.dataset.forcePinChange==='1';document.querySelectorAll('[data-pin-modal-open]').forEach(button=>button.addEventListener('click',()=>dialog.showModal()));document.querySelectorAll('[data-pin-modal-close]').forEach(button=>button.addEventListener('click',()=>{if(!force)dialog.close()}));dialog.addEventListener('cancel',event=>{if(force)event.preventDefault()});dialog.querySelectorAll('input[type=password]').forEach(input=>input.addEventListener('input',()=>input.value=input.value.replace(/\\D/g,'').slice(0,4)))})();</script>`
+    : '';
+  return renderVpNavigation({
+    active: 'rooms',
+    sessionUsername: options.sessionUsername,
+    csrfToken: csrf,
+    canChangePin,
+    isAdmin: options.isAdmin,
+    adminMode: options.adminMode,
+    adminModeExpiresAt: options.adminModeExpiresAt,
+    pinModal,
+  });
 }
 
 export { entriesOfWeek };

@@ -3,18 +3,7 @@
 }
 
 cal11.de {
-    reverse_proxy app:3000 {
+    reverse_proxy app:{$CAL11_PORT} {
         header_up X-Forwarded-For {remote_host}
-    }
-}
-
-vp.cal11.de {
-    redir https://cal11.de/vp/ permanent
-}
-
-notify.cal11.de {
-    reverse_proxy ntfy:80 {
-        header_up X-Forwarded-For {remote_host}
-        flush_interval -1
     }
 }

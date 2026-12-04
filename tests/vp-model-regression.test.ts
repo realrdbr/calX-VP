@@ -87,6 +87,9 @@ test('detached startup arguments and backup flags are parsed without launching D
   assert.deepEqual(parseDetachedArgs(['--launch', '--mode', 'docker-proxy', '--backups']), {
     action: 'launch', mode: 'docker-proxy', backups: true, readyFd: undefined,
   });
+  assert.deepEqual(parseDetachedArgs(['--launch', '--mode', 'vp-only']), {
+    action: 'launch', mode: 'vp-only', backups: false, readyFd: undefined,
+  });
   assert.throws(() => parseDetachedArgs(['--launch', '--serve']));
   assert.throws(() => parseDetachedArgs(['--mode', 'unknown']));
 });
@@ -100,9 +103,16 @@ test('ntfy delivery and upload startup remain static safe configuration assertio
   assert.match(compose, /internal:\s*true/);
   assert.match(compose, /NTFY_VISITOR_REQUEST_LIMIT_EXEMPT_HOSTS:/);
   assert.match(compose, /NTFY_INTERNAL_URL:/);
+  assert.match(compose, /- full/);
+  assert.match(compose, /calendar-only/);
+  assert.match(compose, /vp-only/);
+  assert.doesNotMatch(compose, /\bVP_PORT\b|\bVP_INTERNAL_URL\b/);
   assert.match(compose, /healthcheck:/);
-  assert.match(nginx, /proxy_pass\s+http:\/\/127\.0\.0\.1:8090;/);
+  assert.match(nginx, /proxy_pass\s+http:\/\/127\.0\.0\.1:3000;/);
+  assert.doesNotMatch(nginx, /proxy_pass\s+http:\/\/127\.0\.0\.1:(?:8000|8090)/);
+  assert.doesNotMatch(compose, /"\$\{(?:VP_BIND_HOST|NTFY_BIND_HOST)/);
   assert.match(startAll, /preserve_uploads\(\)/);
+  assert.match(startAll, /calendar-only\|vp-only/);
   assert.match(startAll, /docker compose .*down/);
   assert.match(startAll, /ops-ts\/(backup|restore|configure_journal|detached_start)\.ts/);
   assert.match(syncUsers, /node \/app\/dist\/vp-main\.mjs sync-users/);

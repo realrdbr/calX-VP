@@ -4,8 +4,16 @@ import { permitsPinSetupRequest, requiresPersonalPin } from './server/pinPolicy'
 import legalDefaults from './public/legal-defaults.json';
 import privacySections from './public/privacy.json';
 import { setVisibleEventCompletion } from "./server/eventCompletion";
-import { prepareVpApp } from './server/vp/app';
-import { createVpDependencies } from './server/vp/main';
+import { isSharedVpBootstrapRoute, normalizeNtfyRoute, normalizeUsernameRoute } from './server/usernameRoute';
+import { attachLocalProxyUpgrades, createLocalServiceProxy } from './server/localServiceProxy';
+import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from './server/sessionCookies';
+import {
+  adminModeCookie,
+  adminModeTokenFromCookie,
+  clearAdminModeCookie,
+  createAdminModeToken,
+  verifyAdminModeToken,
+} from './server/adminMode';
 import express from 'express';
 import { uploadDownloads } from './server/uploadDownloads';
 import path from 'path';
@@ -102,6 +110,7 @@ const ADMIN_ELEVATION_MS = 15 * 60 * 1000;
 const ADMIN_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const ADMIN_PASSWORD_LOCK_MS = 30 * 60 * 1000;
 const ADMIN_PASSWORD_MAX_FAILURES = 5;
+type CalendarRequest = express.Request & { calendarPathUsername?: string };
 
 function adminSecretHash(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
@@ -150,6 +159,18 @@ async function startServer() {
   const app = express();
   await configureProxyTrust(app);
   app.disable('x-powered-by');
+  const runningInDocker = fs.existsSync('/.dockerenv');
+  const vpEnabled = process.env.VP_APP_ENABLED !== 'false';
+  const calendarEnabled = process.env.CALENDAR_APP_ENABLED !== 'false';
+  const publicPort = (process.env.CAL11_PORT || '3000').trim();
+  const vpProxy = createLocalServiceProxy(
+    `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`,
+    (requestUrl) => normalizeUsernameRoute(requestUrl, 'vp') ? requestUrl : null,
+  );
+  const ntfyProxy = createLocalServiceProxy(
+    process.env.NTFY_PROXY_URL || 'http://127.0.0.1:8090',
+    normalizeNtfyRoute,
+  );
   app.use((req, res, next) => {
     const scriptNonce = crypto.randomBytes(16).toString('base64');
     res.locals.scriptNonce = scriptNonce;
@@ -163,9 +184,30 @@ async function startServer() {
     }
     next();
   });
+  if (vpEnabled) app.use(vpProxy.middleware);
+  if (vpEnabled || calendarEnabled) app.use(ntfyProxy.middleware);
+  app.use((req, res, next) => {
+    if (!vpEnabled && normalizeUsernameRoute(req.url, 'vp')) {
+      return res.status(404).type('text/plain').send('Nicht gefunden');
+    }
+    if (!calendarEnabled) {
+      if (req.path === '/icons' || req.path.startsWith('/icons/')) return next();
+      if (normalizeUsernameRoute(req.url, 'vp') || normalizeNtfyRoute(req.url)) return next();
+      if (vpEnabled && isSharedVpBootstrapRoute(req.method, req.path)) return next();
+      return res.status(404).type('text/plain').send('Nicht gefunden');
+    }
+    next();
+  });
+  app.use((req, _res, next) => {
+    const route = normalizeUsernameRoute(req.url, 'calendar');
+    if (route) {
+      (req as CalendarRequest).calendarPathUsername = route.username;
+      req.url = route.rewrittenUrl;
+    }
+    next();
+  });
   const PORT = Number.parseInt(process.env.CAL11_PORT || '3000', 10);
   const requestedHost = process.env.BIND_HOST || process.env.HOST || '127.0.0.1';
-  const runningInDocker = fs.existsSync('/.dockerenv');
   const HOST = runningInDocker && (requestedHost === '127.0.0.1' || requestedHost === 'localhost')
     ? '0.0.0.0'
     : requestedHost;
@@ -174,8 +216,6 @@ async function startServer() {
   await initDatabase();
   await dbCleanupExpiredEvents();
   await dbCleanupExpiredLoginAttempts();
-  const vpRuntime = await prepareVpApp(await createVpDependencies(process.env, { basePath: '/vp' }));
-  app.use('/vp', vpRuntime.app);
   setInterval(() => { void dbCleanupExpiredLoginAttempts().catch(error => console.error('[Cleanup] Anmeldeprotokolle:', error)); }, 3600000).unref();
   const scheduleCalendarCleanup = () => {
     const now = new Date();
@@ -219,11 +259,11 @@ async function startServer() {
     try {
       const allowed = new Set([process.env.CALENDAR_PUBLIC_URL]
         .filter(Boolean).map(value => new URL(String(value)).origin));
-      const requestHost = req.get('host');
-      if (requestHost && new URL(origin).host.toLowerCase() === requestHost.toLowerCase()) {
-        allowed.add(origin);
-      }
-      if (!allowed.has(origin)) return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' });
+      const requestHost = req.get('host')?.toLowerCase();
+      const parsedOrigin = new URL(origin);
+      const sameHostOrigin = parsedOrigin.host.toLowerCase() === requestHost
+        && parsedOrigin.protocol === `${req.protocol}:`;
+      if (!allowed.has(origin) && !sameHostOrigin) return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' });
     } catch { return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' }); }
     next();
   });
@@ -239,6 +279,8 @@ async function startServer() {
   
   app.get('/api/check', async (req, res) => {
     const username = (req.query.username as string || '').toLowerCase();
+    const routeUsername = (req as CalendarRequest).calendarPathUsername;
+    if (routeUsername && username !== routeUsername.toLowerCase()) return res.status(404).json({ error: 'Not Found' });
     if (!username) return res.json({ exists: false });
     const ipAddress = req.ip || req.socket.remoteAddress || 'unknown';
     const ipLockRemaining = await dbGetCalendarIpLoginLockRemaining(ipAddress);
@@ -258,7 +300,14 @@ async function startServer() {
     }
     if (user.status === 'BLOCKED' || user.status === 'VP_ONLY') {
       const blocked = user.status === 'BLOCKED';
-      return res.json({ exists: true, available: false, requiresPin: false, blocked, status: user.status, error: blocked ? 'Dieses Konto wurde gesperrt.' : 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
+      return res.json({
+        exists: true,
+        available: false,
+        requiresPin: user.status === 'VP_ONLY' && Boolean(user.pin),
+        blocked,
+        status: user.status,
+        error: blocked ? 'Dieses Konto wurde gesperrt.' : 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.',
+      });
     }
     return res.json({ exists: true, available: false, requiresPin: !!user.pin, status: user.status || 'ACTIVE' });
   });
@@ -270,6 +319,8 @@ async function startServer() {
   app.post('/api/login', async (req, res) => {
     const { username, pin, sessionToken } = req.body;
     const uname = (username || '').toLowerCase();
+    const routeUsername = (req as CalendarRequest).calendarPathUsername;
+    if (routeUsername && uname !== routeUsername.toLowerCase()) return res.status(404).json({ error: 'Not Found' });
     const ipAddress = req.ip || req.socket.remoteAddress || 'unknown';
     const recordLoginAttempt = (successful: boolean) => dbRecordCalendarLoginAttempt(uname, ipAddress, successful);
     const remainingSeconds = await dbGetCalendarIpLoginLockRemaining(ipAddress);
@@ -347,6 +398,10 @@ async function startServer() {
     if (!username) {
       return res.status(401).json({ error: 'Ungültige oder abgelaufene Sitzung. Bitte erneut anmelden.' });
     }
+    const routeUsername = (req as CalendarRequest).calendarPathUsername;
+    if (routeUsername && username.toLowerCase() !== routeUsername.toLowerCase()) {
+      return res.status(404).json({ error: 'Not Found' });
+    }
 
     const user = await dbGetUser(username);
     if (user && (user.status === 'BLOCKED' || user.status === 'VP_ONLY')) {
@@ -386,13 +441,22 @@ async function startServer() {
       const currentUser = String((req as any).authenticatedUser || '').toLowerCase();
       const provided = String(req.get('X-Admin-Token') || '');
       const elevation = adminElevations.get(currentUser);
-      if (!elevation || elevation.expiresAt <= Date.now()) {
+      if (elevation && elevation.expiresAt <= Date.now()) {
         adminElevations.delete(currentUser);
-        return res.status(403).json({ error: 'Adminbereich nicht entsperrt oder abgelaufen.' });
       }
       const providedHash = adminSecretHash(provided);
-      if (!provided || !crypto.timingSafeEqual(Buffer.from(providedHash, 'hex'), Buffer.from(elevation.tokenHash, 'hex'))) {
-        return res.status(403).json({ error: 'Admin-Elevation ungültig.' });
+      const tokenMatches = Boolean(
+        provided
+        && elevation
+        && elevation.expiresAt > Date.now()
+        && crypto.timingSafeEqual(Buffer.from(providedHash, 'hex'), Buffer.from(elevation.tokenHash, 'hex')),
+      );
+      const adminModeToken = adminModeTokenFromCookie(req.headers.cookie);
+      const adminModeExpiresAt = adminModeToken
+        ? verifyAdminModeToken(adminModeToken, currentUser, process.env.APP_ENCRYPTION_KEY || '')
+        : null;
+      if (!adminModeExpiresAt || (provided && !tokenMatches)) {
+        return res.status(403).json({ error: 'Adminbereich nicht entsperrt oder abgelaufen.' });
       }
       next();
     });
@@ -517,9 +581,11 @@ async function startServer() {
     if (req.headers.authorization?.startsWith('Bearer ')) {
       tokens.push(req.headers.authorization.substring(7));
     }
+    const username = String((req as any).authenticatedUser || '').toLowerCase();
     await Promise.all(Array.from(new Set(tokens.filter(Boolean))).map(deleteSessionToken));
-    await deleteUserSessions((req as any).authenticatedUser);
-    res.setHeader('Set-Cookie', sessionCookies('', 0));
+    await deleteUserSessions(username);
+    adminElevations.delete(username);
+    res.setHeader('Set-Cookie', [...sessionCookies('', 0), clearAdminModeCookie(cookieSecure)]);
     res.json({ success: true });
   });
 
@@ -694,8 +760,50 @@ async function startServer() {
 
     adminPasswordAttempts.delete(key);
     const adminToken = crypto.randomBytes(32).toString('base64url');
-    adminElevations.set(currentUser, { tokenHash: adminSecretHash(adminToken), expiresAt: now + ADMIN_ELEVATION_MS });
-    res.json({ adminToken, expiresIn: ADMIN_ELEVATION_MS / 1000 });
+    let modeToken: string;
+    let expiresAt: number;
+    try {
+      ({ token: modeToken, expiresAt } = createAdminModeToken(currentUser, process.env.APP_ENCRYPTION_KEY || '', now));
+    } catch (error) {
+      console.error('[AdminMode] Elevation cookie could not be created:', error);
+      return res.status(503).json({ error: 'Der Admin-Modus ist nicht korrekt konfiguriert.' });
+    }
+    adminElevations.set(currentUser, { tokenHash: adminSecretHash(adminToken), expiresAt });
+    res.append('Set-Cookie', adminModeCookie(modeToken, cookieSecure));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ adminToken, expiresIn: Math.ceil((expiresAt - now) / 1000), expiresAt });
+  });
+
+  app.get('/api/admin/mode', requireAuth, async (req, res) => {
+    const currentUser = String((req as any).authenticatedUser || '').toLowerCase();
+    if (!(await dbIsAdmin(currentUser))) return res.json({ active: false, expiresAt: null });
+    const token = adminModeTokenFromCookie(req.headers.cookie);
+    const expiresAt = token
+      ? verifyAdminModeToken(token, currentUser, process.env.APP_ENCRYPTION_KEY || '')
+      : null;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ active: expiresAt !== null, expiresAt });
+  });
+
+  app.post('/api/admin/exit', async (req, res, next) => {
+    try {
+      let currentUser = String((req as any).authenticatedUser || '').toLowerCase();
+      if (!currentUser) {
+        const pathUsername = (req as CalendarRequest).calendarPathUsername;
+        const modeToken = adminModeTokenFromCookie(req.headers.cookie);
+        const validUntil = pathUsername && modeToken
+          ? verifyAdminModeToken(modeToken, pathUsername, process.env.APP_ENCRYPTION_KEY || '')
+          : null;
+        if (!pathUsername || validUntil === null) return res.status(401).end();
+        currentUser = pathUsername.toLowerCase();
+      }
+      adminElevations.delete(currentUser);
+      res.setHeader('Set-Cookie', clearAdminModeCookie(cookieSecure));
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.get('/api/admins', requireAdmin, async (req, res) => {
@@ -1062,7 +1170,7 @@ async function startServer() {
       }
       const publicHostRaw = (process.env.HOST || '127.0.0.1').trim();
       const publicHost = (publicHostRaw === '0.0.0.0' || publicHostRaw === '::') ? '127.0.0.1' : publicHostRaw;
-      const calendarPort = (process.env.CAL11_PORT || process.env.PORT || '3000').trim();
+      const calendarPort = (process.env.CAL11_PORT || '3000').trim();
       const calendarFallback = `http://${publicHost}:${calendarPort}`;
       const resolveUrl = (preferred: string | undefined, fallback: string): string => {
         const normalized = (preferred || '').trim();
@@ -1071,7 +1179,7 @@ async function startServer() {
       };
       const runtimeConfig = {
         kalenderUrl: resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback),
-        vertretungsplanUrl: `${resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback).replace(/\/+$/, '')}/vp/`,
+        vpEnabled: process.env.VP_APP_ENABLED !== 'false',
       };
       const runtimeConfigJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
       const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CAL11_RUNTIME_CONFIG__=${runtimeConfigJson};</script>`;
@@ -1086,20 +1194,11 @@ async function startServer() {
   const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on ${HOST}:${PORT}`);
   });
-  const closeVpRuntime = () => {
-    process.removeListener('SIGINT', closeVpRuntime);
-    process.removeListener('SIGTERM', closeVpRuntime);
-    server.close(error => {
-      if (error) console.error('[Server] HTTP-Server konnte nicht sauber beendet werden:', error);
-      void vpRuntime.close().catch(error => console.error('[VP] Beenden fehlgeschlagen:', error));
-    });
-  };
-  process.once('SIGINT', closeVpRuntime);
-  process.once('SIGTERM', closeVpRuntime);
+  attachLocalProxyUpgrades(server, vpEnabled ? [vpProxy, ntfyProxy] : [], process.env.NODE_ENV === 'production');
 }
 
 startServer();
-  const SESSION_COOKIE = 'cal11_session';
+  const SESSION_COOKIE = CALENDAR_SESSION_COOKIE;
   const cookieSecure = (process.env.COOKIE_SECURE || 'true').toLowerCase() === 'true'
     || process.env.CALENDAR_PUBLIC_URL?.startsWith('https://');
   function resolveCookieDomain(): string {
@@ -1121,21 +1220,15 @@ startServer();
   }
   const cookieDomain = resolveCookieDomain();
   function cookieTokens(req: express.Request): string[] {
-    const raw = req.headers.cookie || '';
-    const tokens: string[] = [];
-    for (const part of raw.split(';')) {
-      const [name, ...value] = part.trim().split('=');
-      if (name === SESSION_COOKIE) {
-        const token = decodeURIComponent(value.join('='));
-        if (token && !tokens.includes(token)) tokens.push(token);
-      }
-    }
-    return tokens;
+    return sessionTokensFromCookieHeader(req.headers.cookie);
   }
   function sessionCookie(token: string, maxAgeSeconds = 14 * 86400, domain = cookieDomain): string {
     return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Max-Age=${maxAgeSeconds}; Path=/; HttpOnly; SameSite=Lax${cookieSecure ? '; Secure' : ''}${domain ? `; Domain=${domain}` : ''}`;
   }
   function sessionCookies(token: string, maxAgeSeconds = 14 * 86400): string[] {
     const shared = sessionCookie(token, maxAgeSeconds);
-    return cookieDomain ? [sessionCookie('', 0, ''), shared] : [shared];
+    const cookies = cookieDomain ? [sessionCookie('', 0, ''), shared] : [shared];
+    cookies.push(clearCookieFor(VP_SESSION_COOKIE, cookieSecure));
+    if (cookieDomain) cookies.push(clearCookieFor(VP_SESSION_COOKIE, cookieSecure, cookieDomain));
+    return cookies;
   }

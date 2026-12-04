@@ -6,9 +6,9 @@ import type { TimetableClass, TimetableLesson, TimetablePlan, WeekPlans } from '
 import { renderTeacherPage, renderTeacherWeekNavigation, renderTeacherWeekTable } from './teacher-page.ts';
 
 export interface RoomScheduleDataSource {
-  getWeekPlans(date: Date): WeekPlans;
-  getOfficialWeeklyPlans?(date: Date): WeekPlans;
-  getSubjectCatalogPlans?(): readonly (TimetablePlan | null)[];
+  getWeekPlans(date: Date): WeekPlans | Promise<WeekPlans>;
+  getOfficialWeeklyPlans?(date: Date): WeekPlans | null | Promise<WeekPlans | null>;
+  getSubjectCatalogPlans?(): readonly (TimetablePlan | null)[] | Promise<readonly (TimetablePlan | null)[]>;
 }
 
 export interface RoomSchedulePageData {
@@ -25,6 +25,9 @@ export interface RoomSchedulePageOptions {
   logoutCsrfToken?: string | null;
   canChangePin?: boolean;
   forcePinChange?: boolean;
+  isAdmin?: boolean;
+  adminMode?: boolean;
+  adminModeExpiresAt?: number | null;
   pinModalError?: string | null;
   pinModalChanged?: boolean;
   sessionUsername?: string | null;
@@ -114,38 +117,91 @@ export function roomViewSwitch(
   if (options.free && selectedRoom) params.set('raum', selectedRoom);
   const target = `/raeume?${params.toString()}`;
   const label = options.free ? 'Raumplan' : 'Freie Räume';
-  return `<style>.room-view-switch{margin:12px 0}.room-view-switch a{display:inline-flex;align-items:center;justify-content:center;padding:10px 14px;border:1px solid var(--primary);border-radius:8px;background:var(--surface-muted);color:var(--text);font-weight:700;text-decoration:none}.room-view-switch a:hover{background:var(--surface);border-color:var(--primary)}.room-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:12px;align-items:center;margin-bottom:12px}.room-toolbar>.room-view-switch{grid-column:2;grid-row:1;margin:0}.free-room-controls{display:grid;grid-template-columns:minmax(160px,1fr) minmax(100px,1fr) 170px 184px;gap:12px;align-items:end}.free-room-controls>.room-view-switch{margin:0;grid-column:4}.free-room-controls>.room-view-switch a{width:100%}@media(max-width:1000px){.room-toolbar{display:flex;flex-direction:column;align-items:stretch}.free-room-controls{grid-template-columns:1fr}.free-room-controls>.room-view-switch{grid-column:1;width:100%}}</style><div class="room-view-switch"><a href="${escapeHtml(target)}">${label}</a></div>`;
+  return `<style>
+      .room-view-switch { margin: 0; }
+            .room-view-switch a { display: inline-flex; align-items: center; justify-content: center;
+                padding: 10px 14px; border: 1px solid var(--primary); border-radius: 8px;
+                background: var(--surface-muted); color: var(--text); font-weight: 700; text-decoration: none; }
+            .room-view-switch a:hover { background: var(--surface); border-color: var(--primary); }
+            .room-view-switch a:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+    .room-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; column-gap: 12px; align-items: center; margin-bottom: 0; }
+      .room-toolbar > .room-view-switch { grid-column: 2; grid-row: 1; z-index: 1; margin: 0; }
+      .room-toolbar > .class-message { grid-column: 1 / -1; grid-row: 1; display: grid;
+        grid-template-columns: subgrid; align-items: center; margin-bottom: 0; }
+      .room-toolbar .room-heading { grid-column: 1; margin: 0; }
+      .room-toolbar .block-switch { grid-column: 3; }
+      .room-toolbar .class-select { grid-column: 4; }
+      .free-room-controls { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(100px, 1fr) 170px 184px;
+        gap: 12px; align-items: end; width: 100%; min-width: 0; }
+      .free-room-controls > .room-view-switch { margin: 0; grid-column: 4; transform: translateY(1px); }
+            .free-room-controls > .room-view-switch a { width: 100%; justify-content: center;
+        height: 40px; min-height: 40px; padding: 0 12px; border-radius: 6px; box-sizing: border-box; }
+      .free-room-controls > .form-row { margin: 0; display: grid; grid-column: 1 / 4; grid-template-columns: subgrid; }
+      .free-room-controls > .form-row > button { width: 100%; height: 38px; min-height: 38px; }
+      @media (max-width: 1000px) {
+        .room-toolbar { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+        .room-toolbar > .room-view-switch, .room-toolbar > .room-view-switch a { width: 100%; box-sizing: border-box; }
+                .room-toolbar > .class-message { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+                .room-toolbar .room-heading { grid-column: 1; }
+                .room-toolbar .block-switch { grid-column: 2; margin-left: 0; justify-self: end; }
+                .room-toolbar .class-select { grid-column: 1 / -1; width: 100%; }
+      }
+      @media (max-width: 1000px) {
+        .free-room-controls { grid-template-columns: minmax(0, 1fr); }
+        .free-room-controls > .form-row { grid-column: 1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .free-room-controls > .form-row > button { grid-column: 1 / -1; }
+        .free-room-controls > .room-view-switch { grid-column: 1; width: 100%; transform: none; }
+        .free-room-controls > .room-view-switch a { height: 40px; min-height: 40px; }
+      }
+      @media (max-width: 620px) {
+        .free-room-controls > .form-row { grid-template-columns: minmax(0, 1fr); }
+      }
+    </style><div class="room-view-switch"><a href="${escapeHtml(target)}">${label}</a></div>`;
 }
 
 function isNotFound(error: unknown): boolean {
   return error instanceof Error && (error.name === 'ResourceNotFound' || error.name === 'NotFound');
 }
 
-export function loadRoomScheduleData(date: Date, source: RoomScheduleDataSource): RoomSchedulePageData {
-  const weekPlans = source.getWeekPlans(date);
+export async function loadRoomScheduleData(date: Date, source: RoomScheduleDataSource): Promise<RoomSchedulePageData> {
   const nextAnchor = adjacentSchoolWeek(date);
-  let nextWeekPlans: WeekPlans = new Map();
   let missingWeekData = false;
-  try {
-    nextWeekPlans = source.getWeekPlans(nextAnchor);
-  } catch (error) {
-    if (!isNotFound(error)) throw error;
-    missingWeekData = true;
-  }
+  const loadOptionalWeek = async (anchor: Date): Promise<WeekPlans> => {
+    try {
+      return await source.getWeekPlans(anchor);
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+      missingWeekData = true;
+      return new Map();
+    }
+  };
+  const [weekPlans, nextWeekPlans] = await Promise.all([
+    source.getWeekPlans(date),
+    loadOptionalWeek(nextAnchor),
+  ]);
   const officialWeeklyPlans: WeekPlans[] = [];
   if (source.getOfficialWeeklyPlans) {
-    for (const anchor of [date, nextAnchor]) {
+    const officialResults = await Promise.all([date, nextAnchor].map(async anchor => {
       try {
-        officialWeeklyPlans.push(source.getOfficialWeeklyPlans(anchor));
+        return await source.getOfficialWeeklyPlans!(anchor);
       } catch (error) {
         if (!isNotFound(error)) throw error;
         missingWeekData = true;
+        return null;
+      }
+    }));
+    for (const result of officialResults) {
+      if (result === null) {
+        missingWeekData = true;
+        officialWeeklyPlans.push(new Map());
+      } else {
+        officialWeeklyPlans.push(result);
       }
     }
   }
   return {
     weekPlans, nextWeekPlans, officialWeeklyPlans,
-    subjectCatalogPlans: source.getSubjectCatalogPlans?.() ?? [],
+    subjectCatalogPlans: await source.getSubjectCatalogPlans?.() ?? [],
     missingWeekData,
   };
 }
@@ -172,6 +228,9 @@ export function renderRoomSchedulePage(
       logoutCsrfToken: options.logoutCsrfToken,
       canChangePin: options.canChangePin,
       forcePinChange: options.forcePinChange,
+      isAdmin: options.isAdmin,
+      adminMode: options.adminMode,
+      adminModeExpiresAt: options.adminModeExpiresAt,
       pinModalError: options.pinModalError,
       pinModalChanged: options.pinModalChanged,
       nonce: options.nonce,
@@ -200,7 +259,7 @@ export function renderRoomSchedulePage(
     const optionsHtml = rooms.map(room => `<option value="${escapeHtml(roomUrl(room))}"${room === selectedRoom ? ' selected' : ''}>${escapeHtml(room)}</option>`).join('');
     const blockTarget = roomUrl(selectedRoom, { block: blockMode ? '0' : '1' });
     content += `<div class="room-toolbar">${switchMarkup}<section class="message class-message"><h2 class="room-heading">Raum ${escapeHtml(selectedRoom)}</h2><label class="block-switch"><span>Block-Unterricht</span><input type="checkbox"${blockMode ? ' checked' : ''} data-room-block-url="${escapeHtml(blockTarget)}"><span class="block-switch-track" aria-hidden="true"><span></span></span></label><select class="class-select" aria-label="Raum auswählen" data-plan-teacher-select>${optionsHtml}</select></section></div>`;
-    content += renderTeacherWeekTable(roomTablePlans(week), selectedRoom, blockMode, true, true);
+    content += renderTeacherWeekTable(roomTablePlans(week), selectedRoom, blockMode, true, true, undefined, true);
   }
   return renderTeacherPage(selectedDate, selectedRoom, {
     pageTitle: 'Raumplan',
@@ -212,6 +271,8 @@ export function renderRoomSchedulePage(
     logoutCsrfToken: options.logoutCsrfToken,
     canChangePin: options.canChangePin,
     forcePinChange: options.forcePinChange,
+    isAdmin: options.isAdmin,
+    adminMode: options.adminMode,
     pinModalError: options.pinModalError,
     pinModalChanged: options.pinModalChanged,
     nonce: options.nonce,

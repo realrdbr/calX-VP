@@ -10,8 +10,9 @@ export default function App() {
         <Route path="/datenschutz" element={<Legal />} />
         <Route path="/impressum" element={<Legal imprint />} />
         <Route path="/info" element={<Navigate to="/" replace />} />
+        <Route path="/login" element={<Home />} />
         <Route path="/" element={<Home />} />
-        <Route path="/:username" element={<UserDashboard />} />
+        <Route path="/:username/calendar" element={<UserDashboard />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
