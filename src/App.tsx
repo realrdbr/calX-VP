@@ -51,7 +51,7 @@ export default function App() {
         <Route path="/impressum" element={<Legal imprint />} />
         <Route path="/info" element={<Navigate to="/" replace />} />
         <Route path="/login" element={<Home />} />
-        <Route path="/" element={<Home />} />
+        <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="/:username" element={<AccountShell />}>
           <Route index element={<Navigate to="calendar" replace />} />
           <Route path="calendar" element={<AccountPage />} />
@@ -59,7 +59,7 @@ export default function App() {
           <Route path="admin" element={<AccountPage />} />
           <Route path="vp/*" element={<VpRoute />} />
         </Route>
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     </BrowserRouter>
   );

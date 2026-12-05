@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNo
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Menu, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Copy } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import InfoModal from '../components/InfoModal';
@@ -521,7 +521,6 @@ export default function VpApp() {
   const [loading, setLoading] = useState(false);
   const [pageError, setPageError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
     window.matchMedia('(prefers-color-scheme: dark)').matches
   );
@@ -768,38 +767,7 @@ export default function VpApp() {
 
   return (
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
-      {mobileMenuOpen && <button className="vp-menu-scrim" type="button" aria-label="Menü schließen" onClick={() => setMobileMenuOpen(false)} />}
-      <aside className={`vp-sidebar md:hidden${mobileMenuOpen ? ' is-open' : ''}`}>
-        <div className="vp-brand">
-          <Link to={`${APP_PATH}/`} aria-label="Zum Vertretungsplan"><CalleLogo className="vp-logo" onBg="var(--vp-bg)" /></Link>
-          <button type="button" className="vp-mobile-close" onClick={() => setMobileMenuOpen(false)} aria-label="Menü schließen"><X /></button>
-        </div>
-        <nav className="vp-side-nav" aria-label="Hauptnavigation">
-          {!session.user.vpOnly && <Link to={calendarPath} className="vp-nav-item"><CalleIcon name="calendar" />Kalender</Link>}
-          <Link to={PAGE_PATHS.plan} className={`vp-nav-item${selectedPage === 'plan' ? ' is-active' : ''}`} onClick={() => setMobileMenuOpen(false)}><CalleIcon name="plan" />Vertretungsplan</Link>
-          <Link to={PAGE_PATHS.teacher} className={`vp-nav-item${selectedPage === 'teacher' ? ' is-active' : ''}`} onClick={() => setMobileMenuOpen(false)}><CalleIcon name="user" />Lehrkräfte</Link>
-          <Link to={PAGE_PATHS.rooms} className={`vp-nav-item${selectedPage === 'rooms' ? ' is-active' : ''}`} onClick={() => setMobileMenuOpen(false)}><CalleIcon name="settings" />Räume</Link>
-          <Link to={PAGE_PATHS.subscriptions} className={`vp-nav-item${selectedPage === 'subscriptions' ? ' is-active' : ''}`} onClick={() => setMobileMenuOpen(false)}><CalleIcon name="notifications" />Ankündigungen</Link>
-        </nav>
-        <div className="vp-sidebar-bottom">
-          <nav className="vp-legal-links" aria-label="Informationen und Rechtliches">
-            <button type="button" onClick={() => setInfoOpen(true)}>Info</button>
-            <Link to="/datenschutz">Datenschutz</Link>
-            <Link to="/impressum">Impressum</Link>
-          </nav>
-          <div className="vp-account">
-            <span className="vp-account-name"><CalleIcon name="user" />{session.user.username}</span>
-            {session.user.vpOnly && <Link className="vp-account-action" to={`${APP_PATH}/pin-aendern`}>PIN ändern</Link>}
-            <button type="button" className="vp-account-action" onClick={() => void logout()}><CalleIcon name="logout" />Abmelden</button>
-          </div>
-        </div>
-      </aside>
       <main className="vp-main">
-        <header className="vp-mobile-header">
-          <button type="button" onClick={() => setMobileMenuOpen(true)} aria-label="Menü öffnen"><Menu /></button>
-          <CalleLogo className="vp-mobile-logo" onBg="var(--vp-bg)" />
-          <span className="vp-mobile-account">{session.user.username}</span>
-        </header>
         <header className="vp-page-header">
           <div><p className="vp-eyebrow">calle · Vertretungsplan</p><h1>{pageTitle}</h1></div>
         </header>
