@@ -917,13 +917,35 @@ input:-webkit-autofill:focus {
 .calle-set-user { font-size: 13px; color: var(--cal-muted); font-weight: 600; }
 .calle-set-close { width: 36px; height: 36px; border-radius: 50%; background: var(--cal-surface); display: grid; place-items: center; }
 
-.calle-set-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.calle-set-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--cal-surface);
+  border: 1px solid var(--cal-border);
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
+}
 .calle-set-tabs::-webkit-scrollbar { display: none; }
 .calle-set-tab {
-  padding: 8px 15px; border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap;
-  background: var(--cal-surface); border: 1px solid var(--cal-border); color: var(--cal-muted);
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  color: var(--cal-muted);
+  transition: background .15s, color .15s;
 }
-.calle-set-tab.is-on { border-color: var(--cal-pink); color: var(--cal-pink); background: color-mix(in srgb, var(--cal-pink) 10%, var(--cal-surface)); }
+.calle-set-tab:hover { color: var(--cal-text); }
+.calle-set-tab.is-on {
+  background: var(--cal-field);
+  color: var(--cal-text);
+  border: 0;
+}
 
 .calle-set-scroll { display: flex; flex-direction: column; gap: 14px; }
 .calle-set-card {

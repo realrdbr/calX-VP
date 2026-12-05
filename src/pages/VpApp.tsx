@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
@@ -292,8 +292,11 @@ function ScheduleTable({
   const todayKey = new Date().toLocaleDateString('sv-SE');
   const [mobileDay, setMobileDay] = useState(todayKey);
   const [showWeekOnMobile, setShowWeekOnMobile] = useState(false);
+  const touchX = useRef<number | null>(null);
+
   const activeMobileDay = days.includes(mobileDay) ? mobileDay : days.find(day => day === todayKey) ?? days[0];
   const activeMobileDayIndex = days.indexOf(activeMobileDay);
+
   const selectMobileDay = (offset: number) => {
     const nextDay = days[activeMobileDayIndex + offset];
     if (nextDay) {
@@ -301,6 +304,7 @@ function ScheduleTable({
       setShowWeekOnMobile(false);
     }
   };
+
   const lessonsFor = (plan: VpPlan | null, period: number, currentDay: string): Array<{ lesson: VpLesson; item?: VpPlanItem }> => {
     if (!plan) return [];
     if (mode === 'room') return collectRoomLessons(plan, selected)
@@ -316,14 +320,17 @@ function ScheduleTable({
       ? lessons.filter(lesson => lessonMatches(lesson, item, selectedSubjects)).map(lesson => ({ lesson, item }))
       : lessons.map(lesson => ({ lesson, item }));
   };
+
   const maxPeriod = Math.max(8, ...days.flatMap(day => {
     const plan = plans[day];
     const people = mode === 'class' ? plan?.klassen : plan?.lehrer;
     const item = mode === 'room' ? undefined : people?.[selected];
     return Object.keys(item?.stunden ?? {}).map(Number);
   }), ...Object.keys(teacherLessons ?? {}).map(Number));
+
   const periods = Array.from({ length: maxPeriod }, (_, index) => index + 1)
     .filter(period => !blockMode || period % 2 === 1);
+
   const lessonsForPeriod = (day: string, period: number) => {
     const plan = plans[day] ?? null;
     const items = lessonsFor(plan, period, day);
@@ -337,6 +344,7 @@ function ScheduleTable({
       ? [...items, ...second]
       : items;
   };
+
   const hasLessons = days.some(day => periods.some(period => lessonsForPeriod(day, period).length > 0));
   const hasFreeDays = days.some(day => plans[day]?.unterrichtsfrei);
 
@@ -347,127 +355,164 @@ function ScheduleTable({
 
   return (
     <>
-    <section className="vp-mobile-schedule" aria-label="Mobiler Stundenplan">
-      <div className="vp-mobile-schedule-controls">
-        <div className="vp-mobile-day-tabs" aria-label="Wochentag auswählen">
+      <section
+        className="vp-mobile-panel"
+        aria-label="Mobiler Stundenplan"
+        onTouchStart={e => { touchX.current = e.touches[0].clientX; }}
+        onTouchEnd={e => {
+          if (touchX.current === null || showWeekOnMobile) return;
+          const dx = e.changedTouches[0].clientX - touchX.current;
+          touchX.current = null;
+          if (Math.abs(dx) < 55) return;
+          selectMobileDay(dx < 0 ? 1 : -1);
+        }}
+      >
+        {/* Kompakte Tab-Leiste: Mo–Fr + Ganze Woche direkt daneben */}
+        <div className="vp-mobile-tabs" role="tablist">
           {days.map(day => {
             const date = new Date(`${day}T12:00:00`);
+            const hasChange = periods.some(p => lessonsForPeriod(day, p).some(({ lesson }) => lessonStatus(lesson) !== 'Regulär'));
+            const active = !showWeekOnMobile && day === activeMobileDay;
             return (
               <button
                 type="button"
                 key={day}
-                className={`vp-mobile-day-tab${day === activeMobileDay ? ' is-active' : ''}${day === todayKey ? ' is-today' : ''}`}
-                aria-pressed={day === activeMobileDay}
+                className={`vp-mobile-tab${active ? ' is-active' : ''}${day === todayKey ? ' is-today' : ''}`}
+                aria-pressed={active}
                 onClick={() => { setMobileDay(day); setShowWeekOnMobile(false); }}
               >
-                <span>{format(date, 'EEE', { locale: de })}</span>
-                <strong>{format(date, 'd')}</strong>
+                {hasChange && <i className="vp-mobile-tab-dot" aria-hidden="true" />}
+                <span>{format(date, 'EE', { locale: de }).replace('.', '')}</span>
+                <strong>{format(date, 'd.')}</strong>
               </button>
             );
           })}
-        </div>
-        <div className="vp-mobile-schedule-actions">
-          <button type="button" onClick={() => selectMobileDay(-1)} disabled={activeMobileDayIndex <= 0} aria-label="Vorheriger Wochentag">
-            <ChevronLeft aria-hidden="true" />
-          </button>
           <button
             type="button"
-            className={showWeekOnMobile ? 'is-active' : ''}
+            className={`vp-mobile-tab is-all${showWeekOnMobile ? ' is-active' : ''}`}
             aria-pressed={showWeekOnMobile}
-            onClick={() => setShowWeekOnMobile(value => !value)}
+            aria-label="Ganze Woche"
+            onClick={() => setShowWeekOnMobile(v => !v)}
           >
             <CalendarDays aria-hidden="true" />
-            Ganze Woche
-          </button>
-          <button type="button" onClick={() => selectMobileDay(1)} disabled={activeMobileDayIndex < 0 || activeMobileDayIndex >= days.length - 1} aria-label="Nächster Wochentag">
-            <ChevronRight aria-hidden="true" />
           </button>
         </div>
-      </div>
-      {!showWeekOnMobile && activeMobileDay && (
-        <div className="vp-mobile-day-panel" key={activeMobileDay}>
-          <header className="vp-mobile-day-heading">
-            <strong>{dateLabel(activeMobileDay, true)}</strong>
-            <span>{plans[activeMobileDay]?.zeitstempel ? `Planstand ${formatTimestamp(plans[activeMobileDay]?.zeitstempel)}` : 'Kein Planstand verfügbar'}</span>
-          </header>
-          {plans[activeMobileDay]?.unterrichtsfrei && <p className="vp-mobile-day-note">An diesem Tag ist unterrichtsfrei.</p>}
-          {plans[activeMobileDay]?.zusatzinfo && <p className="vp-mobile-day-note">{plans[activeMobileDay]?.zusatzinfo}</p>}
-          <div className="vp-mobile-periods">
-            {periods.map(period => {
-              const items = lessonsForPeriod(activeMobileDay, period);
-              return (
-                <article className="vp-mobile-period" key={period}>
-                  <span className="vp-mobile-period-number">{blockMode ? (period + 1) / 2 : period}</span>
-                  <div className="vp-mobile-period-content">
-                    {items.length ? items.map(({ item, lesson }, index) => (
-                      <article className={`vp-mobile-lesson ${lessonStatus(lesson).toLowerCase()}`} key={`${period}-${index}-${lessonSubject(item, lesson)}`}>
-                        <div className="vp-mobile-lesson-heading">
+
+        {!showWeekOnMobile && activeMobileDay && (
+          <div className="vp-mobile-day-body" key={activeMobileDay}>
+            <div className="vp-mobile-meta">
+              <strong>{dateLabel(activeMobileDay, true)}</strong>
+              {plans[activeMobileDay]?.zeitstempel && (
+                <span>Stand {formatTimestamp(plans[activeMobileDay]?.zeitstempel)}</span>
+              )}
+            </div>
+
+            {plans[activeMobileDay]?.unterrichtsfrei && (
+              <p className="vp-mobile-note">An diesem Tag ist unterrichtsfrei.</p>
+            )}
+            {plans[activeMobileDay]?.zusatzinfo && (
+              <p className="vp-mobile-note">{plans[activeMobileDay]?.zusatzinfo}</p>
+            )}
+
+            <div className="vp-mobile-rows">
+              {periods.map(period => {
+                const items = lessonsForPeriod(activeMobileDay, period);
+                const labelNum = blockMode ? (period + 1) / 2 : period;
+
+                if (!items.length) {
+                  return (
+                    <div className="vp-mobile-row is-free" key={period}>
+                      <span className="vp-m-blk">{labelNum}</span>
+                      <span className="vp-m-free">Frei</span>
+                    </div>
+                  );
+                }
+
+                return items.map(({ item, lesson }, index) => {
+                  const status = lessonStatus(lesson);
+                  const isChanged = status !== 'Regulär';
+                  const roomText = (lesson.räume ?? []).join(', ');
+                  const metaParts = [
+                    (lesson.lehrer ?? []).join(', '),
+                    lesson.klassen?.length ? lesson.klassen.join(', ') : '',
+                    lesson.beginn || lesson.ende ? `${lesson.beginn ?? ''}–${lesson.ende ?? ''}` : '',
+                  ].filter(Boolean);
+
+                  return (
+                    <div
+                      className={`vp-mobile-row ${status.toLowerCase()}`}
+                      key={`${period}-${index}-${lessonSubject(item, lesson)}`}
+                    >
+                      <span className="vp-m-blk">{labelNum}</span>
+                      <div className="vp-m-main">
+                        <div className="vp-m-subj">
                           <strong>{lessonSubject(item, lesson)}</strong>
-                          <span>{lessonStatus(lesson)}</span>
+                          {isChanged && <span className="vp-m-tag">{status}</span>}
                         </div>
-                        <div className="vp-mobile-lesson-meta">
-                          <span>{(lesson.lehrer ?? []).join(', ') || 'Keine Lehrkraft'}</span>
-                          <span>Raum {(lesson.räume ?? []).join(', ') || '–'}</span>
+                        {metaParts.length > 0 && <small>{metaParts.join(' · ')}</small>}
+                        {lesson.info && <p className="vp-m-info">{lesson.info}</p>}
+                      </div>
+                      {roomText && (
+                        <div className="vp-m-room">
+                          <span>Raum</span>
+                          <b>{roomText}</b>
                         </div>
-                        {(lesson.beginn || lesson.ende) && <small>Zeit: {lesson.beginn ?? '–'}–{lesson.ende ?? '–'}</small>}
-                        {lesson.klassen?.length ? <small>Klasse: {lesson.klassen.join(', ')}</small> : null}
-                        {lesson.info && <p>{lesson.info}</p>}
-                      </article>
-                    )) : <span className="vp-mobile-free-period">Keine Stunde</span>}
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </section>
-    <div className={`vp-table-wrap vp-week-schedule${showWeekOnMobile ? ' is-mobile-visible' : ''}`}>
-      <table className="vp-week-table">
-        <thead>
-          <tr>
-            <th>{blockMode ? 'Block' : 'Std.'}</th>
-            {days.map(day => (
-              <th key={day} className={day === new Date().toLocaleDateString('sv-SE') ? 'is-today' : ''}>
-                <span>{dateLabel(day)}</span>
-                {plans[day]?.unterrichtsfrei && <small>Unterrichtsfrei</small>}
-                {plans[day]?.zeitstempel && <small>Planstand {formatTimestamp(plans[day]?.zeitstempel)}</small>}
-                {plans[day]?.zusatzinfo && <details className="vp-day-info"><summary aria-label="Zusatzinfo">i</summary><p>{plans[day]?.zusatzinfo}</p></details>}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {periods.map(period => (
-            <tr key={period}>
-              <th>{blockMode ? (period + 1) / 2 : period}</th>
-              {days.map(day => {
-                const combined = lessonsForPeriod(day, period);
-                return (
-                  <td key={day} className={day === new Date().toLocaleDateString('sv-SE') ? 'is-today' : ''}>
-                    {combined.map((lesson, index) => (
-                      <details className={`vp-lesson ${lessonStatus(lesson.lesson).toLowerCase()}`} key={`${period}-${index}-${lessonSubject(lesson.item, lesson.lesson)}`}>
-                        <summary>
-                          <strong>{lessonSubject(lesson.item, lesson.lesson)}</strong>
-                          <span>{lessonStatus(lesson.lesson)}</span>
-                        </summary>
-                        <div className="vp-lesson-details">
-                          <span>Lehrkraft: {(lesson.lesson.lehrer ?? []).join(', ') || '–'}</span>
-                          <span>Raum: {(lesson.lesson.räume ?? []).join(', ') || '–'}</span>
-                          {lesson.lesson.klassen?.length ? <span>Klasse: {lesson.lesson.klassen.join(', ')}</span> : null}
-                          {lesson.lesson.beginn || lesson.lesson.ende ? <span>Zeit: {lesson.lesson.beginn ?? '–'}–{lesson.lesson.ende ?? '–'}</span> : null}
-                          {lesson.lesson.info ? <span>{lesson.lesson.info}</span> : null}
-                        </div>
-                      </details>
-                    ))}
-                  </td>
-                );
+                      )}
+                    </div>
+                  );
+                });
               })}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <div className={`vp-table-wrap vp-week-schedule${showWeekOnMobile ? ' is-mobile-visible' : ''}`}>
+        <table className="vp-week-table">
+          <thead>
+            <tr>
+              <th>{blockMode ? 'Block' : 'Std.'}</th>
+              {days.map(day => (
+                <th key={day} className={day === todayKey ? 'is-today' : ''}>
+                  <span>{dateLabel(day)}</span>
+                  {plans[day]?.unterrichtsfrei && <small>Unterrichtsfrei</small>}
+                  {plans[day]?.zeitstempel && <small>Planstand {formatTimestamp(plans[day]?.zeitstempel)}</small>}
+                  {plans[day]?.zusatzinfo && <details className="vp-day-info"><summary aria-label="Zusatzinfo">i</summary><p>{plans[day]?.zusatzinfo}</p></details>}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {periods.map(period => (
+              <tr key={period}>
+                <th>{blockMode ? (period + 1) / 2 : period}</th>
+                {days.map(day => {
+                  const combined = lessonsForPeriod(day, period);
+                  return (
+                    <td key={day} className={day === todayKey ? 'is-today' : ''}>
+                      {combined.map((lesson, index) => (
+                        <details className={`vp-lesson ${lessonStatus(lesson.lesson).toLowerCase()}`} key={`${period}-${index}-${lessonSubject(lesson.item, lesson.lesson)}`}>
+                          <summary>
+                            <strong>{lessonSubject(lesson.item, lesson.lesson)}</strong>
+                            <span>{lessonStatus(lesson.lesson)}</span>
+                          </summary>
+                          <div className="vp-lesson-details">
+                            <span>Lehrkraft: {(lesson.lesson.lehrer ?? []).join(', ') || '–'}</span>
+                            <span>Raum: {(lesson.lesson.räume ?? []).join(', ') || '–'}</span>
+                            {lesson.lesson.klassen?.length ? <span>Klasse: {lesson.lesson.klassen.join(', ')}</span> : null}
+                            {lesson.lesson.beginn || lesson.lesson.ende ? <span>Zeit: {lesson.lesson.beginn ?? '–'}–{lesson.lesson.ende ?? '–'}</span> : null}
+                            {lesson.lesson.info ? <span>{lesson.lesson.info}</span> : null}
+                          </div>
+                        </details>
+                      ))}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }
