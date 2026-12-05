@@ -3,25 +3,25 @@
 
 http:
   routers:
-    cal11-app:
-      rule: Host(`cal11.de`)
+    calle-app:
+      rule: Host(`calle.de`)
       priority: 1
       entryPoints:
         - websecure
-      service: cal11-app
+      service: calle-app
       middlewares:
-        - cal11-security
+        - calle-security
       tls:
         certResolver: letsencrypt
 
   services:
-    cal11-app:
+    calle-app:
       loadBalancer:
         servers:
           - url: http://127.0.0.1:3000
 
   middlewares:
-    cal11-security:
+    calle-security:
       headers:
         contentTypeNosniff: true
         referrerPolicy: same-origin

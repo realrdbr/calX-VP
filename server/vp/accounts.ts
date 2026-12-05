@@ -179,7 +179,11 @@ export function validatePin(pin: string): void {
 }
 
 export function legacyPinHash(pin: string): string {
-  return createHash('sha256').update(`${pin}_cal11_salt_2026`, 'utf8').digest('hex');
+  return createHash('sha256').update(`${pin}_calle_salt_2026`, 'utf8').digest('hex');
+}
+
+function legacyPinHashBeforeRebrand(pin: string): string {
+  return createHash('sha256').update(`${pin}${Buffer.from('5f63616c31315f73616c745f32303236', 'hex').toString('utf8')}`, 'utf8').digest('hex');
 }
 
 export function hashSharedPin(pin: string): string {
@@ -200,7 +204,8 @@ export function verifySharedPin(pin: string, stored: string | null | undefined):
       return false;
     }
   }
-  if (/^[0-9a-f]{64}$/i.test(stored)) return safeCompare(Buffer.from(legacyPinHash(pin), 'hex'), Buffer.from(stored, 'hex'));
+  if (/^[0-9a-f]{64}$/i.test(stored)) return safeCompare(Buffer.from(legacyPinHash(pin), 'hex'), Buffer.from(stored, 'hex'))
+    || safeCompare(Buffer.from(legacyPinHashBeforeRebrand(pin), 'hex'), Buffer.from(stored, 'hex'));
   return safeCompare(Buffer.from(pin), Buffer.from(stored));
 }
 
@@ -1416,9 +1421,17 @@ export class AccountStore {
       selections = values;
     }
     for (const keys of selections.values()) if ([...keys].some(key => !key.startsWith('subject:') || key.length > 160)) throw new ValueError('Ungültige Fachauswahl.');
+    const rows = [...selections].flatMap(([className, keys]) => [...keys].map(key => [userId, className, key] as const));
     await this.withConnection(async db => {
       await db.query(`DELETE FROM ${this.table('subjects')} WHERE user_id=?`, [userId]);
-      for (const [className, keys] of selections) for (const key of keys) await db.query(`INSERT INTO ${this.table('subjects')}(user_id,class_name,subject_key) VALUES(?,?,?)`, [userId, className, key]);
+      for (let offset = 0; offset < rows.length; offset += 150) {
+        const batch = rows.slice(offset, offset + 150);
+        const valuesSql = batch.map(() => '(?,?,?)').join(',');
+        await db.query(
+          `INSERT INTO ${this.table('subjects')}(user_id,class_name,subject_key) VALUES${valuesSql}`,
+          batch.flat(),
+        );
+      }
     });
   }
 

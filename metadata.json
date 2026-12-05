@@ -1,5 +1,5 @@
 {
-  "name": "SekII Kalender",
+  "name": "calle",
   "description": "Ein gemeinsamer Kalender der Sek11 des Gymnasium Olbernhau",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

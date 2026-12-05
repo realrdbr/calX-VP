@@ -11,9 +11,10 @@ interface Props {
   username: string;
   preferences: UserPreferences;
   onAdminModeEnabled?: (expiresAt: number) => void;
+  onAdminModeExit?: () => void | Promise<void>;
 }
 
-export default function AdminModal({ isOpen, onClose, display = 'modal', isAdminMode = false, username, preferences, onAdminModeEnabled }: Props) {
+export default function AdminModal({ isOpen, onClose, display = 'modal', isAdminMode = false, username, preferences, onAdminModeEnabled, onAdminModeExit }: Props) {
   const [activeTab, setActiveTab] = useState<'users' | 'categories' | 'courses'>('users');
   const [users, setUsers] = useState<{ username: string; status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'ADMIN' | 'VP_ONLY', isAdmin?: boolean, vpOnly?: boolean }[]>([]);
   const [categories, setCategories] = useState<EventCategory[]>([]);
@@ -110,6 +111,7 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       setAdminToken(token);
       setIsAuthenticated(true);
       onAdminModeEnabled?.(elevated.expiresAt);
+      window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: true, expiresAt: elevated.expiresAt } }));
       setAuthError('');
       await loadData(token);
     } catch (err) {
@@ -586,6 +588,7 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
           {/* Content */}
           <div className={`flex-1 min-h-0 min-w-0 p-3 sm:p-5 overflow-y-auto overscroll-contain ${theme.bgModal}`}>
             <div className="w-full min-w-0">
+            {isAdminMode && onAdminModeExit && <button type="button" className="calle-soft-btn mb-4" onClick={() => void onAdminModeExit()}>Admin-Modus jetzt beenden</button>}
             {activeTab === 'users' && (
               <div className="space-y-6">
                 <div>
@@ -647,7 +650,8 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
                         type="checkbox"
                         checked={users.filter(u => !u.isAdmin && u.status !== 'ADMIN' && !u.vpOnly).length > 0 && selectedUsers.length === users.filter(u => !u.isAdmin && u.status !== 'ADMIN' && !u.vpOnly).length}
                         onChange={handleSelectAllUsers}
-                        className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                        className="w-4 h-4 rounded border-gray-300 focus:ring-[var(--cal-pink)]"
+                        style={{ accentColor: theme.accent }}
                       />
                       <span className={`text-sm font-bold ${theme.textMain}`}>Alle Benutzer auswählen</span>
                     </div>
@@ -673,7 +677,8 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
                               checked={selectedUsers.includes(u.username)}
                               onChange={() => handleSelectUser(u.username)}
                               disabled={isUserAdmin || isVpOnly}
-                              className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:opacity-30"
+                              className="w-4 h-4 rounded border-gray-300 focus:ring-[var(--cal-pink)] disabled:opacity-30"
+                              style={{ accentColor: theme.accent }}
                             />
                             <div>
                               <div className="flex items-center gap-2">

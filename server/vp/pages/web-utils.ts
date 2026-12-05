@@ -60,7 +60,7 @@ export function renderInfoPopup(options: {
   };
   const nonce = options.nonce ?? createScriptNonce();
   const paragraphs = info.paragraphs.map(text => `<p>${escapeHtml(text)}</p>`).join('');
-  const supportMail = options.supportMail ?? process.env.SUPPORT_MAIL ?? 'support@cal11.de';
+  const supportMail = options.supportMail ?? process.env.SUPPORT_MAIL ?? 'support@calle.de';
   return `<dialog class="info-dialog" data-info-dialog aria-label="Info"><div class="info-head"><h2>Info</h2><button type="button" class="info-close" data-info-close aria-label="Schließen">✕</button></div><div class="info-content">${paragraphs}<p>${escapeHtml(info.supportPrefix)} ${escapeHtml(supportMail)}.</p><p><a href="${escapeHtml(info.repository)}" target="_blank" rel="noopener noreferrer">Quellcode auf GitHub</a></p><p>${escapeHtml(info.license ?? '')}</p><nav class="legal-links" aria-label="Rechtliches"><a class="legal-link" href="/datenschutz">Datenschutz</a><a class="legal-link" href="/impressum">Impressum</a></nav></div><button type="button" class="info-submit" data-info-close>Schließen</button></dialog><script nonce="${escapeHtml(nonce)}">(()=>{const dialog=document.querySelector('[data-info-dialog]');if(!dialog)return;document.querySelectorAll('[data-info-open]').forEach(button=>button.addEventListener('click',()=>{if(!dialog.open)dialog.showModal()}));dialog.querySelectorAll('[data-info-close]').forEach(button=>button.addEventListener('click',()=>dialog.close()));dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close()})})();</script>`;
 }
 

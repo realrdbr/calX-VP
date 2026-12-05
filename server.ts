@@ -162,7 +162,7 @@ async function startServer() {
   const runningInDocker = fs.existsSync('/.dockerenv');
   const vpEnabled = process.env.VP_APP_ENABLED !== 'false';
   const calendarEnabled = process.env.CALENDAR_APP_ENABLED !== 'false';
-  const publicPort = (process.env.CAL11_PORT || '3000').trim();
+  const publicPort = (process.env.CALLE_PORT || '3000').trim();
   const vpProxy = createLocalServiceProxy(
     `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`,
     (requestUrl, method) => {
@@ -218,7 +218,7 @@ async function startServer() {
     }
     next();
   });
-  const PORT = Number.parseInt(process.env.CAL11_PORT || '3000', 10);
+  const PORT = Number.parseInt(process.env.CALLE_PORT || '3000', 10);
   const requestedHost = process.env.BIND_HOST || process.env.HOST || '127.0.0.1';
   const HOST = runningInDocker && (requestedHost === '127.0.0.1' || requestedHost === 'localhost')
     ? '0.0.0.0'
@@ -252,7 +252,7 @@ async function startServer() {
 
   app.get('/api/legal', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ controller: process.env.PRIVACY_CONTROLLER || legalDefaults.PRIVACY_CONTROLLER, address: process.env.PRIVACY_ADDRESS || legalDefaults.PRIVACY_ADDRESS, supportMail: process.env.SUPPORT_MAIL || 'support@cal11.de', sections: privacySections.map(([title, body]) =>
+    res.json({ controller: process.env.PRIVACY_CONTROLLER || legalDefaults.PRIVACY_CONTROLLER, address: process.env.PRIVACY_ADDRESS || legalDefaults.PRIVACY_ADDRESS, supportMail: process.env.SUPPORT_MAIL || 'support@calle.de', sections: privacySections.map(([title, body]) =>
       [title, renderLegalText(body, Object.fromEntries(Object.entries(legalDefaults).map(([key, fallback]) => [key, process.env[key]?.trim() || fallback])))]) });
   });
 
@@ -640,14 +640,19 @@ async function startServer() {
     if (!isPrivateType && !globalCategory) {
       return res.status(400).json({ error: 'Die gewählte Kategorie ist nicht verfügbar.' });
     }
-    if (globalCategory?.locked && !(await dbIsAdmin(currentUser))) {
+    const isAdmin = await dbIsAdmin(currentUser);
+    const adminModeToken = adminModeTokenFromCookie(req.headers.cookie);
+    const adminModeExpiresAt = adminModeToken
+      ? verifyAdminModeToken(adminModeToken, currentUser, process.env.APP_ENCRYPTION_KEY || '')
+      : null;
+    const elevatedAdmin = isAdmin && adminModeExpiresAt !== null;
+    if (globalCategory?.locked && !elevatedAdmin) {
       return res.status(403).json({ error: 'Fehler beim Speichern einer gesperrten Kategorie.' });
     }
 
-    const isAdmin = await dbIsAdmin(currentUser);
     const courses = await dbGetCourses();
     if (!isPrivateType && courseId !== 'ALLGEMEIN' && (!courses.some(course => course.id === courseId)
-      || (!isAdmin && !(await dbGetUser(currentUser))?.courses.includes(courseId)))) {
+      || (!elevatedAdmin && !(await dbGetUser(currentUser))?.courses.includes(courseId)))) {
       return res.status(403).json({ error: 'Für diesen Kurs besteht keine Berechtigung.' });
     }
 
@@ -1167,7 +1172,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath, { index: false }));
+    app.use(express.static(distPath, {
+      index: false,
+      setHeaders(response, assetPath) {
+        if (assetPath.includes(`${path.sep}assets${path.sep}`) && /-[A-Za-z0-9_-]{8,}\.(?:js|css|svg|png|woff2?)$/i.test(assetPath)) {
+          response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          response.setHeader('Cache-Control', 'public, max-age=300');
+        }
+      },
+    }));
     const indexHtmlPath = path.join(distPath, 'index.html');
     const indexHtmlTemplate = fs.readFileSync(indexHtmlPath, 'utf-8');
     app.get('*', (req, res) => {
@@ -1184,7 +1198,7 @@ async function startServer() {
       }
       const publicHostRaw = (process.env.HOST || '127.0.0.1').trim();
       const publicHost = (publicHostRaw === '0.0.0.0' || publicHostRaw === '::') ? '127.0.0.1' : publicHostRaw;
-      const calendarPort = (process.env.CAL11_PORT || '3000').trim();
+      const calendarPort = (process.env.CALLE_PORT || '3000').trim();
       const calendarFallback = `http://${publicHost}:${calendarPort}`;
       const resolveUrl = (preferred: string | undefined, fallback: string): string => {
         const normalized = (preferred || '').trim();
@@ -1196,7 +1210,7 @@ async function startServer() {
         vpEnabled: process.env.VP_APP_ENABLED !== 'false',
       };
       const runtimeConfigJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
-      const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CAL11_RUNTIME_CONFIG__=${runtimeConfigJson};</script>`;
+      const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CALLE_RUNTIME_CONFIG__=${runtimeConfigJson};</script>`;
       const html = indexHtmlTemplate.includes('</head>')
         ? indexHtmlTemplate.replace('</head>', `${runtimeConfigScript}</head>`)
         : `${runtimeConfigScript}${indexHtmlTemplate}`;

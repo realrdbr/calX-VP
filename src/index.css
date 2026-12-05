@@ -27,7 +27,7 @@
     -moz-osx-font-smoothing: grayscale;
   }
   button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-    outline: 2px solid #f42b6a;
+    outline: 2px solid var(--cal-pink);
     outline-offset: 2px;
   }
 }

@@ -136,6 +136,7 @@ export interface VPData {
   subjectOptions(plans: unknown, className: string): readonly SubjectOption[];
   subjectKey(courseId: string): string;
   getRoomPlanForPage(date: Date, options?: { refresh?: boolean }): MaybePromise<unknown>;
+  getRoomPlanError?(date: Date): string | null;
   getRoomPlanVersion(plan: unknown, date: Date): string;
   getFreeRooms(plan: unknown, date: Date, hour: number): MaybePromise<unknown>;
   describeRoomPlan?(plan: unknown): string;
@@ -815,7 +816,7 @@ function jsonSafe(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
   if (value instanceof Map) {
     return Object.fromEntries([...value].map(([key, item]) => [
-      key instanceof Date ? key.toISOString().slice(0, 10) : String(key),
+      key instanceof Date ? formatLocalDate(key) : String(key),
       jsonSafe(item),
     ]));
   }
@@ -1038,8 +1039,17 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
     }
 
+    if (Object.hasOwn(query, 'fach') || Object.hasOwn(query, 'fach_clear')) {
+      const cleanQuery = { ...query };
+      delete cleanQuery.fach;
+      delete cleanQuery.fach_clear;
+      if (!asJson) {
+        redirect(response, `/?${queryString(cleanQuery)}`, headers);
+        return;
+      }
+    }
+
     const adminFlags = session ? await getAdminFlags(request, session) : { is_admin: false, admin_mode: false };
-    if (adminFlags.admin_mode) selectedSubjects.length = 0;
     const selectedSubjectKeys = selectedClass
       ? data.subjectOptions(catalogPlans, selectedClass)
         .filter((option) => selectedSubjects.includes(option.label))
@@ -1055,7 +1065,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         && filter.subject_keys.every(key => selectedKeySet.has(key)))?.name ?? null
       : null;
     const renderOptions: PlanPageOptions = {
-      filters_active: adminFlags.admin_mode ? false : first(query, 'show_all') !== '1',
+      filters_active: !adminFlags.admin_mode,
       block_mode: blockMode,
       logout_csrf_token: session?.csrf_token,
       ...(session ? userNavFlags(session) : {}),
@@ -1091,6 +1101,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         weekPlans: jsonSafe(pageData.weekPlans),
         version: data.getWeekVersion(pageData.weekPlans),
         filtersActive: renderOptions.filters_active,
+        adminMode: adminFlags.admin_mode,
         blockMode: renderOptions.block_mode,
         errorMessage: renderOptions.error_message ?? null,
         user: session ? {
@@ -1404,7 +1415,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const date = parseDate(first(query, 'datum') || undefined);
       let plan: unknown = null;
       try { plan = await data.getRoomPlanForPage(date, { refresh: false }); } catch { plan = null; }
-      jsonResponse(response, { version: data.getRoomPlanVersion(plan, date) });
+      jsonResponse(response, { version: data.getRoomPlanVersion(plan, date), errorMessage: plan ? null : data.getRoomPlanError?.(date) ?? null });
       return;
     }
     if (pathname === '/raeume') {
@@ -1500,20 +1511,30 @@ export function createVpApp(dependencies: VPDependencies): Express {
       await sendHtml(response, request, html, headers);
       return;
     }
-    let date = parseDate(first(query, 'datum') || undefined);
-    const hour = parseHour(first(query, 'stunde'));
-    if (!Object.hasOwn(query, 'datum') && first(query, 'woche')) date = parseWeek(first(query, 'woche'));
+    const requestedDate = first(query, 'datum');
+    const automaticSelection = requestedDate ? null : defaultFreeRoomSelection(
+      new Date(),
+      data,
+      freeRoomHourEnds,
+      env.APP_TIMEZONE || 'Europe/Berlin',
+    );
+    let date = requestedDate ? parseDate(requestedDate) : automaticSelection!.date;
+    const requestedHour = first(query, 'stunde');
+    const hour = requestedHour ? parseHour(requestedHour) : automaticSelection?.hour ?? 1;
+    if (!requestedDate && first(query, 'frei') !== '1' && first(query, 'woche')) date = parseWeek(first(query, 'woche'));
     try {
       const plan = await data.getRoomPlanForPage(date);
       const freeRooms = plan == null ? null : await data.getFreeRooms(plan, date, hour);
+      const roomPlanError = plan == null ? data.getRoomPlanError?.(date) ?? null : null;
       if (asJson) {
         jsonResponse(response, {
-          date: date.toISOString().slice(0, 10),
+          date: formatLocalDate(date),
           hour,
           freeRooms: jsonSafe(freeRooms),
-          loading: plan == null,
+          loading: plan == null && roomPlanError === null,
           planVersion: data.getRoomPlanVersion(plan, date),
           planDescription: plan == null ? null : data.describeRoomPlan?.(plan) ?? null,
+          errorMessage: roomPlanError,
           csrfToken: session.csrf_token,
         });
         return;
@@ -1530,7 +1551,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     } catch (cause) {
       if (asJson) {
         jsonResponse(response, {
-          date: date.toISOString().slice(0, 10),
+          date: formatLocalDate(date),
           hour,
           freeRooms: null,
           loading: false,
@@ -1919,6 +1940,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       '/api/react/logout': '/logout',
       '/api/react/info/acknowledge': '/info/gelesen',
       '/api/react/pin': '/pin-aendern',
+      '/api/react/plan-filters': '/plan-filters',
       '/api/react/subscriptions': '/abos',
       '/api/react/subscriptions/test': '/abos/test',
     } as Record<string, string>)[requestedPath] : requestedPath;
@@ -2066,6 +2088,37 @@ export function createVpApp(dependencies: VPDependencies): Express {
         return;
       }
       sendRedirect(response, '/');
+      return;
+    }
+    if (reactApi && requestedPath === '/api/react/plan-filters') {
+      const className = first(dataForm, 'class_name').trim();
+      const subjectKeys = [...new Set(dataForm.subject_key ?? [])];
+      if (!className || className.length > 64 || subjectKeys.length > 128 || subjectKeys.some(key => !key.startsWith('subject:') || key.length > 160)) {
+        jsonResponse(response, { error: 'Ungültige Fachauswahl.' }, 400);
+        return;
+      }
+      const catalog = await data.getSubjectCatalogPlansForPage?.() ?? await data.getSubjectCatalogPlans();
+      const options = data.subjectOptions(catalog, className);
+      const labelsByKey = new Map(options.map(option => [option.key, option.label]));
+      if (!data.availableClasses(catalog).includes(className) || subjectKeys.some(key => !labelsByKey.has(key))) {
+        jsonResponse(response, { error: 'Die Fachauswahl passt nicht zum aktuellen Stundenplan.' }, 400);
+        return;
+      }
+      const selectedSubjects = subjectKeys.map(key => labelsByKey.get(key)!);
+      const [stored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
+      stored[className] = new Set(subjectKeys);
+      await store.replaceSubjects(session.user.id, stored);
+      if (!session.user.vp_only) {
+        await store.replaceCalendarCourseIds(session.user.username, new Set(subjectKeys.map(key => removePrefix(key, 'subject:'))));
+      }
+      const userKey = session.user.username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user';
+      const classKey = className.replace(/[^\p{L}\p{N}_-]/gu, '');
+      const subjectCookie = `selected_subjects_${classKey}`;
+      jsonResponse(response, { ok: true, selectedSubjects }, 200, [
+        makeCookie(`selected_class_${userKey}`, className),
+        makeCookie('selected_class', className),
+        makeCookie(subjectCookie, joinCookieList(selectedSubjects)),
+      ]);
       return;
     }
     if (pathname === '/filter-preset') {

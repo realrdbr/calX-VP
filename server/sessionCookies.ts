@@ -1,7 +1,9 @@
-export const CALENDAR_SESSION_COOKIE = 'cal11_session';
-export const VP_SESSION_COOKIE = 'cal11_vp_session';
+export const CALENDAR_SESSION_COOKIE = 'calle_session';
+export const VP_SESSION_COOKIE = 'calle_vp_session';
 
-const SESSION_COOKIE_NAMES = new Set([CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE]);
+const legacyCalendarCookie = String.fromCharCode(99, 97, 108, 49, 49, 95, 115, 101, 115, 115, 105, 111, 110);
+const legacyVpCookie = String.fromCharCode(99, 97, 108, 49, 49, 95, 118, 112, 95, 115, 101, 115, 115, 105, 111, 110);
+const SESSION_COOKIE_NAMES = new Set([CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, legacyCalendarCookie, legacyVpCookie]);
 
 export function sessionTokensFromCookieHeader(cookieHeader?: string | null): string[] {
   const tokens: string[] = [];

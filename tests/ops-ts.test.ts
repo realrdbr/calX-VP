@@ -66,9 +66,9 @@ test("backup organization and retention handle flat and dated archives", async (
   await withProject(async (root) => {
     const dated = join(root, "2026-01-31");
     await mkdir(dated);
-    const old = "cal11-20260131T000000Z-01234567.tar.gz.enc";
-    const legacy = "cal11-20260101T000000Z-01234567.tar.gz.enc";
-    const recent = "cal11-20260201T000000Z-01234567.tar.gz.enc";
+    const old = "calle-20260131T000000Z-01234567.tar.gz.enc";
+    const legacy = "calle-20260101T000000Z-01234567.tar.gz.enc";
+    const recent = "calle-20260201T000000Z-01234567.tar.gz.enc";
     await writeFile(join(dated, old), "old");
     await writeFile(join(root, legacy), "legacy");
     await writeFile(join(root, recent), "new");
@@ -80,10 +80,10 @@ test("backup organization and retention handle flat and dated archives", async (
     assert.equal(await readFile(join(root, recent), "utf8"), "new");
     assert.equal(await readFile(join(root, "keep.tar.gz.enc"), "utf8"), "keep");
 
-    const flat = join(root, "cal11-20260913T230000Z-01234567.tar.gz.enc");
+    const flat = join(root, "calle-20260913T230000Z-01234567.tar.gz.enc");
     await writeFile(flat, "original");
     await organize(root, "Europe/Berlin");
-    const grouped = join(root, "2026-09-14", "cal11-20260913T230000Z-01234567.tar.gz.enc");
+    const grouped = join(root, "2026-09-14", "calle-20260913T230000Z-01234567.tar.gz.enc");
     assert.equal(await readFile(grouped, "utf8"), "original");
     assert.equal(await lstat(flat).then(() => true, () => false), false);
   });
@@ -288,8 +288,8 @@ test("journal retention parses values without evaluating shell syntax", async ()
       assert.throws(() => retentionDays(env));
     }
     const files = configuration(7);
-    assert.match(files["/etc/systemd/journald.conf.d/90-cal11-retention.conf"]!, /MaxRetentionSec=7day/);
-    assert.match(files["/etc/systemd/system/cal11-journal-retention.timer"]!, /OnCalendar=hourly/);
+    assert.match(files["/etc/systemd/journald.conf.d/90-calle-retention.conf"]!, /MaxRetentionSec=7day/);
+    assert.match(files["/etc/systemd/system/calle-journal-retention.timer"]!, /OnCalendar=hourly/);
     assert.match(files["/etc/logrotate.d/nginx"]!, /rotate 7/);
   });
 });

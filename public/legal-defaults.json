@@ -1,5 +1,5 @@
 {
-  "SUPPORT_MAIL": "support@cal11.de",
+  "SUPPORT_MAIL": "support@calle.de",
   "PRIVACY_CONTROLLER": "Vom Betreiber noch zu ergänzen",
   "PRIVACY_PROCESSORS": "Vom Betreiber anhand der eingesetzten Hosting-, Proxy- und Push-Dienste zu ergänzen",
   "PRIVACY_RETENTION": "Die Containerlogs liegen im Systemjournal. Dessen tatsächliche Host-Aufbewahrungsfrist sowie separate nginx- und Backupfristen sind vom Betreiber anzugeben. Datenbank-Anmeldeprotokolle werden nach 30 Tagen stündlich bereinigt.",

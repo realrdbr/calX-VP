@@ -13,8 +13,8 @@ services:
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=100
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-super_root_passwort_hier}
-      MYSQL_DATABASE: ${DB_NAME:-cal11}
-      MYSQL_USER: ${DB_USER:-cal11user}
+      MYSQL_DATABASE: ${DB_NAME:-calle}
+      MYSQL_USER: ${DB_USER:-calleuser}
       MYSQL_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
     volumes:
       - mariadb_data:/var/lib/mysql
@@ -27,7 +27,7 @@ services:
     ports:
       - "${HOST_DB_PORT:-127.0.0.1:3306}:3306"
     networks:
-      - cal11_net
+      - calle_net
 
   app:
     logging: *retained-logging
@@ -38,7 +38,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: ${APP_CONTAINER_NAME:-cal11_app}
+    container_name: ${APP_CONTAINER_NAME:-calle_app}
     restart: unless-stopped
     depends_on:
       mariadb:
@@ -50,17 +50,17 @@ services:
     environment:
       HOST: ${HOST:-0.0.0.0}
       BIND_HOST: ${BIND_HOST:-0.0.0.0}
-      CAL11_PORT: ${CAL11_PORT:-3000}
+      CALLE_PORT: ${CALLE_PORT:-3000}
       VP_APP_ENABLED: ${VP_APP_ENABLED:-true}
       CALENDAR_APP_ENABLED: ${CALENDAR_APP_ENABLED:-true}
       NTFY_PROXY_URL: http://ntfy:80
-      PORT: ${CAL11_PORT:-3000}
+      PORT: ${CALLE_PORT:-3000}
       NODE_ENV: ${NODE_ENV:-production}
       DB_HOST: mariadb
       DB_PORT: 3306
-      DB_USER: ${DB_USER:-cal11user}
+      DB_USER: ${DB_USER:-calleuser}
       DB_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
-      DB_NAME: ${DB_NAME:-cal11}
+      DB_NAME: ${DB_NAME:-calle}
       NTFY_PUBLIC_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:3000/notify}
       NTFY_INTERNAL_URL: http://ntfy-delivery
       NTFY_AUTOSTART: "false"
@@ -72,7 +72,7 @@ services:
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1}
       TRUST_DOCKER_GATEWAY: "true"
       TRUSTED_PROXY_HOSTS: ${TRUSTED_PROXY_HOSTS:-proxy}
-      SUPPORT_MAIL: ${SUPPORT_MAIL:-support@cal11.de}
+      SUPPORT_MAIL: ${SUPPORT_MAIL:-support@calle.de}
       PRIVACY_CONTROLLER: ${PRIVACY_CONTROLLER:-}
       PRIVACY_ADDRESS: ${PRIVACY_ADDRESS:-}
       PRIVACY_AUTHORITY: ${PRIVACY_AUTHORITY:-}
@@ -104,9 +104,9 @@ services:
       - ./data/ntfy:/var/lib/ntfy
       - vp_plan_cache:/app/.vp_cache
     ports:
-      - "${APP_BIND_HOST:-127.0.0.1}:${CAL11_PORT:-3000}:${CAL11_PORT:-3000}"
+      - "${APP_BIND_HOST:-127.0.0.1}:${CALLE_PORT:-3000}:${CALLE_PORT:-3000}"
     networks:
-      cal11_net:
+      calle_net:
       ntfy_delivery:
         ipv4_address: ${NTFY_DELIVERY_APP_IP:-172.30.251.3}
 
@@ -139,7 +139,7 @@ services:
       - ./data/ntfy:/var/lib/ntfy
       - ./ntfy/server.yml:/etc/ntfy/server.yml:ro
     networks:
-      cal11_net:
+      calle_net:
       ntfy_delivery:
         ipv4_address: ${NTFY_DELIVERY_SERVER_IP:-172.30.251.2}
         aliases:
@@ -167,7 +167,7 @@ services:
     volumes:
       - ./data/ntfy:/var/lib/ntfy
     networks:
-      - cal11_net
+      - calle_net
 
   vp:
     logging: *retained-logging
@@ -177,7 +177,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.vp
-    container_name: ${VP_CONTAINER_NAME:-cal11_vp}
+    container_name: ${VP_CONTAINER_NAME:-calle_vp}
     restart: unless-stopped
     depends_on:
       mariadb:
@@ -189,14 +189,14 @@ services:
     environment:
       HOST: ${HOST:-0.0.0.0}
       BIND_HOST: ${BIND_HOST:-0.0.0.0}
-      CAL11_PORT: ${CAL11_PORT:-3000}
-      PORT: ${CAL11_PORT:-3000}
+      CALLE_PORT: ${CALLE_PORT:-3000}
+      PORT: ${CALLE_PORT:-3000}
       CALENDAR_APP_ENABLED: ${CALENDAR_APP_ENABLED:-true}
       DB_HOST: mariadb
       DB_PORT: 3306
-      DB_USER: ${DB_USER:-cal11user}
+      DB_USER: ${DB_USER:-calleuser}
       DB_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
-      DB_NAME: ${DB_NAME:-cal11}
+      DB_NAME: ${DB_NAME:-calle}
       APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?APP_ENCRYPTION_KEY muss gesetzt sein}
       CALENDAR_PRIVATE_DATA_KEY: ${CALENDAR_PRIVATE_DATA_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
@@ -218,7 +218,7 @@ services:
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1}
       TRUST_DOCKER_GATEWAY: "true"
       TRUSTED_PROXY_HOSTS: ${TRUSTED_PROXY_HOSTS:-proxy}
-      SUPPORT_MAIL: ${SUPPORT_MAIL:-support@cal11.de}
+      SUPPORT_MAIL: ${SUPPORT_MAIL:-support@calle.de}
       PRIVACY_CONTROLLER: ${PRIVACY_CONTROLLER:-}
       PRIVACY_ADDRESS: ${PRIVACY_ADDRESS:-}
       PRIVACY_AUTHORITY: ${PRIVACY_AUTHORITY:-}
@@ -240,18 +240,18 @@ services:
       - ./data/ntfy:/var/lib/ntfy
       - vp_plan_cache:/app/.vp_cache
     networks:
-      cal11_net:
+      calle_net:
       ntfy_delivery:
         ipv4_address: ${NTFY_DELIVERY_VP_IP:-172.30.251.4}
 
   proxy:
     logging: *retained-logging
     image: caddy:2.8
-    container_name: ${PROXY_CONTAINER_NAME:-cal11_proxy}
+    container_name: ${PROXY_CONTAINER_NAME:-calle_proxy}
     restart: unless-stopped
     environment:
       TLS_EMAIL: ${TLS_EMAIL:-}
-      CAL11_PORT: ${CAL11_PORT:-3000}
+      CALLE_PORT: ${CALLE_PORT:-3000}
     profiles:
       - proxy
     depends_on:
@@ -265,7 +265,7 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     networks:
-      - cal11_net
+      - calle_net
 
 volumes:
   mariadb_data:
@@ -283,6 +283,6 @@ networks:
     ipam:
       config:
         - subnet: ${NTFY_DELIVERY_SUBNET:-172.30.251.0/29}
-  cal11_net:
-    name: ${DOCKER_NET_NAME:-cal11_net}
+  calle_net:
+    name: ${DOCKER_NET_NAME:-calle_net}
     driver: bridge

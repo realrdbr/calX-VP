@@ -52,7 +52,7 @@ const EDGE_SWIPE_MAX_PULL = 132;
 
 export default function CalendarView({ user, onUpdatePreferences, page = 'calendar', isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout }: Props) {
   const navigate = useNavigate();
-  const { setThemeMode } = useAccountShell();
+  const { setThemeMode, setAccentColor } = useAccountShell();
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState<'month' | 'week'>('month');
   const eventLoadVersion = useRef(0);
@@ -76,6 +76,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const [adminMode, setAdminMode] = useState(false);
   const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
   const [edgeSwipePreview, setEdgeSwipePreview] = useState<{ edge: EdgeSwipeDirection; distance: number; armed: boolean } | null>(null);
+  const [compactDisplay, setCompactDisplay] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches);
   const edgeSwipeGesture = useRef<EdgeSwipeGesture | null>(null);
 
   const { preferences } = user;
@@ -212,16 +213,49 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   }, []);
 
   useEffect(() => {
+    const onAdminModeChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ active?: boolean; expiresAt?: number }>).detail;
+      setAdminMode(detail?.active === true);
+      setAdminModeExpiresAt(detail?.active && typeof detail.expiresAt === 'number' ? detail.expiresAt : null);
+    };
+    window.addEventListener('calle-admin-mode-change', onAdminModeChange);
+    return () => window.removeEventListener('calle-admin-mode-change', onAdminModeChange);
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 900px)');
+    const update = () => setCompactDisplay(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
     if (!adminMode) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
       if (adminModeExpiresAt !== null && now >= adminModeExpiresAt) {
         setAdminMode(false);
         setAdminModeExpiresAt(null);
+        window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
       }
     }, 1000);
     return () => window.clearInterval(timer);
   }, [adminMode, adminModeExpiresAt]);
+
+  useEffect(() => {
+    if (!adminMode) return;
+    const endWhenHidden = () => {
+      if (document.visibilityState !== 'hidden') return;
+      void exitAdminMode().then(() => {
+        setAdminMode(false);
+        setAdminModeExpiresAt(null);
+        window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+      }).catch(error => console.error('Adminmodus konnte nach dem Ausblenden nicht beendet werden:', error));
+    };
+    document.addEventListener('visibilitychange', endWhenHidden);
+    return () => document.removeEventListener('visibilitychange', endWhenHidden);
+  }, [adminMode]);
 
   useEffect(() => {
     if (!adminMode) return;
@@ -480,7 +514,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     const finalDistance = gesture.edge === 'left' ? Math.max(0, dx) : Math.max(0, -dx);
     if (finalDistance < EDGE_SWIPE_THRESHOLD || finalDistance <= Math.abs(dy) * 1.15) return;
 
-    if (window.innerWidth < 768) {
+    if (compactDisplay) {
       setCurrentDate(date => gesture.edge === 'left' ? subWeeks(date, 1) : addWeeks(date, 1));
     } else if (gesture.edge === 'left') {
       navigatePrev();
@@ -576,7 +610,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     : undefined;
   const canEditSelectedEvent = !editingEvent || (
     categoriesResolved
-    && (isAdmin || (!!selectedCategory && !selectedCategory.locked))
+    && ((isAdmin && adminMode) || (!!selectedCategory && !selectedCategory.locked))
   );
 
   const abWeek = getISOWeek(currentDate) % 2 === 0 ? 'A-Woche' : 'B-Woche';
@@ -786,10 +820,11 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
             </div>
             {edgeSwipePreview && (
               <div
-                className={`pointer-events-none fixed top-1/2 z-[70] grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-blue-600 text-white shadow-xl ring-1 ring-white/30 transition-[opacity,transform] duration-75 ${
-                  edgeSwipePreview.armed ? 'bg-blue-500 scale-105' : ''
+                className={`pointer-events-none fixed top-1/2 z-[70] grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full text-white shadow-xl ring-1 ring-white/30 transition-[opacity,transform] duration-75 ${
+                  edgeSwipePreview.armed ? 'scale-105' : ''
                 } ${edgeSwipePreview.edge === 'left' ? 'left-0' : 'right-0'}`}
                 style={{
+                  backgroundColor: theme.accent,
                   opacity: Math.min(1, 0.32 + edgeSwipePreview.distance / EDGE_SWIPE_THRESHOLD),
                   transform: `translate(${edgeSwipePreview.edge === 'left' ? Math.min(56, edgeSwipePreview.distance * 0.52) : -Math.min(56, edgeSwipePreview.distance * 0.52)}px, -50%) scale(${edgeSwipePreview.armed ? 1.08 : 0.88 + Math.min(0.16, edgeSwipePreview.distance / 600)})`,
                   borderTopLeftRadius: edgeSwipePreview.edge === 'left' ? 0 : undefined,
@@ -1020,14 +1055,14 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           event={editingEvent}
           completed={rawEvents.find(item => item.id === editingEvent?.id)?.completed || false}
           onCompletionChange={editingEvent ? completed => handleCompletionChange(editingEvent.id, completed) : undefined}
-          userCourses={user.courses}
+          userCourses={adminMode ? allCourses.map(course => course.id) : user.courses}
           allCourses={allCourses}
           categories={categories}
           username={user.username}
           preferences={{ ...preferences, darkMode: isDark }}
           isReadOnly={isReadOnly}
           canEdit={canEditSelectedEvent && !isReadOnly}
-          isAdmin={isAdmin}
+          isAdmin={isAdmin && adminMode}
           conflict={editConflict}
           onDismissConflict={() => setEditConflict(false)}
           onSaveAsNew={editingEvent ? handleSaveEventAsNew : undefined}
@@ -1049,8 +1084,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           forcePinChange={forcePinChange}
           onSave={onUpdatePreferences}
           onThemeModeChange={setThemeMode}
-          isAdmin={isAdmin}
-          onOpenAdmin={() => navigate(`${accountBaseUrl}/admin`)}
+          onAccentColorChange={setAccentColor}
           username={user.username}
           onCategoriesChanged={async () => { await Promise.all([loadCategories(), loadEvents()]); }}
         />
@@ -1079,6 +1113,13 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           onAdminModeEnabled={(expiresAt) => {
             setAdminMode(true);
             setAdminModeExpiresAt(expiresAt);
+          }}
+          onAdminModeExit={async () => {
+            await exitAdminMode();
+            setAdminMode(false);
+            setAdminModeExpiresAt(null);
+            window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+            navigate(`${accountBaseUrl}/settings`);
           }}
         />
       )}

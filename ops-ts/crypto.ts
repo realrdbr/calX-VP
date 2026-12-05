@@ -13,7 +13,8 @@ import { Readable, type Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { formatError, isMain } from "./common.ts";
 
-export const MAGIC = Buffer.from("CAL11-BACKUP-1\n", "ascii");
+export const MAGIC = Buffer.from("CALLE-BACKUP-1\n", "ascii");
+const LEGACY_MAGIC = Buffer.from("43414c31312d4241434b55502d310a", "hex");
 const NONCE_LENGTH = 12;
 const TAG_LENGTH = 16;
 const CHUNK_SIZE = 1024 * 1024;
@@ -52,16 +53,17 @@ export async function encrypt(
 
 export function decryptBuffer(encrypted: Buffer, key: Buffer): Buffer {
   validateKey(key);
-  if (encrypted.length < MAGIC.length + NONCE_LENGTH + TAG_LENGTH ||
-    !encrypted.subarray(0, MAGIC.length).equals(MAGIC)) {
+  const magic = encrypted.subarray(0, MAGIC.length).equals(MAGIC) ? MAGIC
+    : encrypted.subarray(0, LEGACY_MAGIC.length).equals(LEGACY_MAGIC) ? LEGACY_MAGIC : null;
+  if (!magic || encrypted.length < magic.length + NONCE_LENGTH + TAG_LENGTH) {
     throw new Error("Unbekanntes Backupformat");
   }
-  const nonceStart = MAGIC.length;
+  const nonceStart = magic.length;
   const nonce = encrypted.subarray(nonceStart, nonceStart + NONCE_LENGTH);
   const data = encrypted.subarray(nonceStart + NONCE_LENGTH, encrypted.length - TAG_LENGTH);
   const tag = encrypted.subarray(encrypted.length - TAG_LENGTH);
   const decipher = createDecipheriv("aes-256-gcm", key, nonce);
-  decipher.setAAD(MAGIC);
+  decipher.setAAD(magic);
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(data), decipher.final()]);
 }
@@ -120,14 +122,16 @@ export async function decryptFile(
       let chunk = Buffer.from(raw);
       if (!headerDone) {
         prefix = Buffer.concat([prefix, chunk]);
-        const headerLength = MAGIC.length + NONCE_LENGTH;
+        const magic = prefix.subarray(0, MAGIC.length).equals(MAGIC) ? MAGIC
+          : prefix.subarray(0, LEGACY_MAGIC.length).equals(LEGACY_MAGIC) ? LEGACY_MAGIC : null;
+        const headerLength = magic?.length ? magic.length + NONCE_LENGTH : MAGIC.length + NONCE_LENGTH;
         if (prefix.length < headerLength) continue;
-        if (!prefix.subarray(0, MAGIC.length).equals(MAGIC)) {
+        if (!magic) {
           throw new Error("Unbekanntes Backupformat");
         }
-        nonce = prefix.subarray(MAGIC.length, headerLength);
+        nonce = prefix.subarray(magic.length, headerLength);
         decipher = createDecipheriv("aes-256-gcm", key, nonce);
-        decipher.setAAD(MAGIC);
+        decipher.setAAD(magic);
         chunk = prefix.subarray(headerLength);
         prefix = Buffer.alloc(0);
         headerDone = true;

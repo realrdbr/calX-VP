@@ -313,6 +313,7 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
     subjectOptions: (plans, className) => subjectOptionsFromPlans(planList(plans), className),
     subjectKey: value => subjectKey(value) ?? '',
     getRoomPlanForPage: (date, options) => service.get_room_plan_for_page(dateIso(date), options?.refresh ?? true),
+    getRoomPlanError: date => service.get_room_plan_error(dateIso(date)),
     getRoomPlanVersion: (plan, date) => getRoomPlanVersion(
       plan as PageCompatiblePlan | null,
       date,

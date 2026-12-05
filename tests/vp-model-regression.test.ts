@@ -77,8 +77,8 @@ test('journal retention remains shell-safe and generated configuration is determ
     }
   });
   const files = configuration(7);
-  assert.match(files['/etc/systemd/journald.conf.d/90-cal11-retention.conf'], /MaxRetentionSec=7day/);
-  assert.match(files['/etc/systemd/system/cal11-journal-retention.timer'], /OnCalendar=hourly/);
+  assert.match(files['/etc/systemd/journald.conf.d/90-calle-retention.conf'], /MaxRetentionSec=7day/);
+  assert.match(files['/etc/systemd/system/calle-journal-retention.timer'], /OnCalendar=hourly/);
   assert.match(files['/etc/logrotate.d/nginx'], /rotate 7/);
   assert.match(files['/etc/logrotate.d/nginx'], /--signal=USR1/);
 });

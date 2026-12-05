@@ -54,9 +54,9 @@ Andere Dateien und Backups fremder Skripte werden nicht gelöscht.
 Wiederherstellung auf derselben Installation:
 
 ```sh
-./start-all --restore backups/JJJJ-MM-TT/cal11-DATUM-ZUFALL.tar.gz.enc
+./start-all --restore backups/JJJJ-MM-TT/calle-DATUM-ZUFALL.tar.gz.enc
 # Optional anschließend wieder tägliche Sicherungen aktivieren:
-./start-all --restore backups/JJJJ-MM-TT/cal11-DATUM-ZUFALL.tar.gz.enc --backups
+./start-all --restore backups/JJJJ-MM-TT/calle-DATUM-ZUFALL.tar.gz.enc --backups
 ```
 
 Vorher andere start-all-Instanzen beenden. Docker und die Projektimages sind erforderlich. Nach Bestätigung wird der aktuelle
@@ -96,6 +96,6 @@ Unbekannte Fremdschemata oder manuell veränderte Tabellen sind damit nicht paus
 abgedeckt. Der explizite SQL-Test läuft nur gegen eine isolierte Datenbank:
 
 ```sh
-docker compose -p cal11-legacy-test -f tests/sql-legacy-compose.yml up --abort-on-container-exit --exit-code-from tester
-docker compose -p cal11-legacy-test -f tests/sql-legacy-compose.yml down -v
+docker compose -p calle-legacy-test -f tests/sql-legacy-compose.yml up --abort-on-container-exit --exit-code-from tester
+docker compose -p calle-legacy-test -f tests/sql-legacy-compose.yml down -v
 ```

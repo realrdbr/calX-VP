@@ -259,6 +259,8 @@ export class PlanDataService {
   private subjectRefreshing = false;
   private roomPlanCache = new Map<LocalDate, { at: number; plan: unknown }>();
   private roomRefreshing = new Set<LocalDate>();
+  private roomPlanLoads = new Map<LocalDate, Promise<PageCompatiblePlan>>();
+  private roomPlanFailures = new Map<LocalDate, number>();
 
   constructor(options: PlanDataOptions = {}) {
     this.cacheDir = options.cacheDir ?? CACHE_DIR;
@@ -512,7 +514,7 @@ export class PlanDataService {
 
   async fetch_room_plan(day: LocalDate): Promise<PageCompatiblePlan> {
     let plan: unknown;
-    try { plan = await this.fetch_plan_from_vpmobil(day); }
+    try { plan = await this.fetch_plan(day); }
     catch (error) {
       if (!(error instanceof ResourceNotFound)) throw error;
       plan = (await this.fetch_official_weekly_plans(day)).get(day);
@@ -527,17 +529,46 @@ export class PlanDataService {
   }
   refresh_room_plan_in_background(day: LocalDate): void {
     if (this.roomRefreshing.has(day)) return;
+    const cachedAt = this.roomPlanCache.get(day)?.at ?? 0;
+    if (Date.now() - cachedAt < PAGE_REFRESH_INTERVAL_SECONDS * 1000) return;
+    this.roomPlanFailures.delete(day);
     this.roomRefreshing.add(day);
-    void this.fetch_room_plan(day).then(plan => {
-      if (this.roomPlanCache.size > 30) this.roomPlanCache.clear();
-      this.roomPlanCache.set(day, { at: Date.now(), plan });
-    }).catch(error => this.logger(`Raumplan-Refresh für ${day} fehlgeschlagen: ${error}`))
-      .finally(() => this.roomRefreshing.delete(day));
+    void this.load_room_plan_for_page(day, true).catch(error => {
+      this.roomPlanFailures.set(day, Date.now());
+      this.logger(`Raumplan-Refresh für ${day} fehlgeschlagen: ${error}`);
+    }).finally(() => this.roomRefreshing.delete(day));
   }
   async get_room_plan_for_page(day: LocalDate, refresh = true): Promise<PageCompatiblePlan | null> {
     const plan = this.get_cached_room_plan_for_page(day);
-    if (refresh) this.refresh_room_plan_in_background(day);
+    if (plan !== null) {
+      if (refresh) this.refresh_room_plan_in_background(day);
+      return plan;
+    }
+    // On a cache miss the page request itself must wait for the first result.
+    // Returning `null` here left the React page dependent on version polling,
+    // which could remain stuck in its loading state indefinitely.
+    if (refresh) return this.load_room_plan_for_page(day);
     return plan;
+  }
+  private async load_room_plan_for_page(day: LocalDate, forceRefresh = false): Promise<PageCompatiblePlan> {
+    const cached = forceRefresh ? null : this.get_cached_room_plan_for_page(day);
+    if (cached !== null) return cached;
+    const current = this.roomPlanLoads.get(day);
+    if (current) return current;
+
+    const load = this.fetch_room_plan(day).then(plan => {
+      if (this.roomPlanCache.size > 30) this.roomPlanCache.clear();
+      this.roomPlanCache.set(day, { at: Date.now(), plan });
+      this.roomPlanFailures.delete(day);
+      return plan;
+    }).catch(error => {
+      this.roomPlanFailures.set(day, Date.now());
+      throw error;
+    }).finally(() => {
+      this.roomPlanLoads.delete(day);
+    });
+    this.roomPlanLoads.set(day, load);
+    return load;
   }
   get_cached_room_plan_for_page(day: LocalDate): PageCompatiblePlan | null {
     let plan = this.roomPlanCache.get(day)?.plan ?? this.pagePlanCache.get(day) ?? this.load_plan_from_cache(day);
@@ -549,6 +580,11 @@ export class PlanDataService {
     }
     return plan == null ? null : toPageCompatiblePlan(plan);
   }
+  get_room_plan_error(day: LocalDate): string | null {
+    return this.roomPlanFailures.has(day)
+      ? 'Für dieses Datum konnte kein Raumplan geladen werden. Prüfe das Datum oder versuche es erneut.'
+      : null;
+  }
   find_free_rooms_in_plan(plan: Parameters<typeof find_occupied_rooms_in_plan>[0], hour: number): number[] {
     return find_free_rooms_in_plan(plan, hour, this.rooms);
   }
@@ -556,7 +592,7 @@ export class PlanDataService {
   reset_memory_caches(): void {
     this.pagePlanCache.clear(); this.pageRefreshing.clear(); this.pageLastRefresh.clear(); this.weeklyPlanCache.clear();
     this.weeklyRefreshing.clear(); this.weeklyLastRefresh.clear(); this.subjectCatalog = null; this.subjectLastRefresh = 0;
-    this.subjectRefreshing = false; this.roomPlanCache.clear(); this.roomRefreshing.clear();
+    this.subjectRefreshing = false; this.roomPlanCache.clear(); this.roomRefreshing.clear(); this.roomPlanLoads.clear(); this.roomPlanFailures.clear();
   }
 }
 

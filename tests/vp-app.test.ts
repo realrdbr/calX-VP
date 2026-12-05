@@ -136,7 +136,7 @@ test('React VP API returns JSON auth errors and session metadata without exposin
     assert.deepEqual(await unauthenticated.json(), { error: 'Anmeldung erforderlich.' });
 
     const sessionResponse = await fetch(`${baseUrl}/api/react/session`, {
-      headers: { Cookie: 'cal11_session=valid-session' },
+      headers: { Cookie: 'calle_session=valid-session' },
     });
     assert.equal(sessionResponse.status, 200);
     assert.deepEqual(await sessionResponse.json(), {
@@ -159,7 +159,7 @@ test('React plan API serializes Map and Date values and preserves selected class
 
   await withDependencies(deps, async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/react/plan?woche=2026-W02`, {
-      headers: { Cookie: 'cal11_session=valid-session' },
+      headers: { Cookie: 'calle_session=valid-session' },
     });
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type') ?? '', /application\/json/);
@@ -183,7 +183,7 @@ test('React teacher API keeps lesson data map-shaped when plan loading fails', a
 
   await withDependencies(deps, async (baseUrl) => {
     const response = await fetch(`${baseUrl}/student/vp/api/react/teacher?woche=2026-W02`, {
-      headers: { Cookie: 'cal11_vp_session=valid-session' },
+      headers: { Cookie: 'calle_vp_session=valid-session' },
     });
     assert.equal(response.status, 200);
     const payload = await response.json() as {
@@ -225,7 +225,7 @@ test('React VP login keeps the username step, authenticates the PIN, and returns
       body: 'stage=pin&username=student&pin=1234',
     });
     assert.equal(login.status, 200);
-    assert.match(login.headers.get('set-cookie') ?? '', /cal11_vp_session=new-session/);
+    assert.match(login.headers.get('set-cookie') ?? '', /calle_vp_session=new-session/);
     assert.deepEqual(await login.json(), {
       user: { username: 'student', className: '10a', vpOnly: false, mustChangePin: false },
       csrfToken: 'new-csrf',
@@ -246,7 +246,7 @@ test('React PIN setup receives the session CSRF token and acknowledgement still 
 
   await withDependencies(deps, async (baseUrl) => {
     const setup = await fetch(`${baseUrl}/api/react/session`, {
-      headers: { Cookie: 'cal11_session=valid-session' },
+      headers: { Cookie: 'calle_session=valid-session' },
     });
     assert.equal(setup.status, 428);
     assert.deepEqual(await setup.json(), {
@@ -259,7 +259,7 @@ test('React PIN setup receives the session CSRF token and acknowledgement still 
     const rejected = await fetch(`${baseUrl}/api/react/info/acknowledge`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_session=valid-session',
+        Cookie: 'calle_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=wrong',
@@ -270,7 +270,7 @@ test('React PIN setup receives the session CSRF token and acknowledgement still 
     const accepted = await fetch(`${baseUrl}/api/react/info/acknowledge`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_session=valid-session',
+        Cookie: 'calle_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=setup-csrf',
@@ -283,7 +283,7 @@ test('React PIN setup receives the session CSRF token and acknowledgement still 
 
 test('authenticated HTML uses strict nonce CSP and unknown paths return 404', async () => {
   await withServer(async (baseUrl) => {
-    const response = await fetch(`${baseUrl}/`, { headers: { Cookie: 'cal11_vp_session=valid-session' } });
+    const response = await fetch(`${baseUrl}/`, { headers: { Cookie: 'calle_vp_session=valid-session' } });
     assert.equal(response.status, 200);
     const csp = response.headers.get('content-security-policy') ?? '';
     assert.match(csp, /script-src 'self' 'nonce-[^']+'/);
@@ -296,10 +296,10 @@ test('authenticated HTML uses strict nonce CSP and unknown paths return 404', as
     assert.ok(html.includes(`<style nonce="${nonce}">`));
     assert.doesNotMatch(html, /nonce="renderer-nonce"/);
 
-    const calendarSession = await fetch(`${baseUrl}/`, { headers: { Cookie: 'cal11_session=valid-session' } });
+    const calendarSession = await fetch(`${baseUrl}/`, { headers: { Cookie: 'calle_session=valid-session' } });
     assert.equal(calendarSession.status, 200);
 
-    const unknown = await fetch(`${baseUrl}/missing`, { headers: { Cookie: 'cal11_vp_session=valid-session' } });
+    const unknown = await fetch(`${baseUrl}/missing`, { headers: { Cookie: 'calle_vp_session=valid-session' } });
     assert.equal(unknown.status, 404);
     assert.doesNotMatch(await unknown.text(), /plan/);
   });
@@ -311,7 +311,7 @@ test('username-prefixed VP routes enforce the session identity and keep generate
 
   await withDependencies(deps, async (baseUrl) => {
     const response = await fetch(`${baseUrl}/student/vp`, {
-      headers: { Cookie: 'cal11_vp_session=valid-session' },
+      headers: { Cookie: 'calle_vp_session=valid-session' },
       redirect: 'manual',
     });
 
@@ -323,7 +323,7 @@ test('username-prefixed VP routes enforce the session identity and keep generate
     const mismatched = await fetch(`${baseUrl}/another-user/vp/logout`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_vp_session=valid-session',
+        Cookie: 'calle_vp_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=csrf-token',
@@ -352,8 +352,8 @@ test('VP login API binds the account to its username route and establishes the s
     });
     assert.equal(success.status, 200);
     assert.deepEqual(await success.json(), { user: { username: 'student' } });
-    assert.match(success.headers.get('set-cookie') ?? '', /cal11_vp_session=new-session/);
-    assert.match(success.headers.get('set-cookie') ?? '', /cal11_session=;.*Max-Age=0/);
+    assert.match(success.headers.get('set-cookie') ?? '', /calle_vp_session=new-session/);
+    assert.match(success.headers.get('set-cookie') ?? '', /calle_session=;.*Max-Age=0/);
     assert.deepEqual(observedCredentials, { username: 'student', pin: '1234' });
 
     const wrongOrigin = await fetch(`${baseUrl}/student/vp/api/login`, {
@@ -409,7 +409,7 @@ test('VP admin mode requires an administrator, CSRF token, and password and acti
     const invalidCsrf = await fetch(`${baseUrl}/student/vp/admin-mode/unlock`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_vp_session=valid-session',
+        Cookie: 'calle_vp_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=wrong&admin_password=a-long-test-admin-password',
@@ -419,7 +419,7 @@ test('VP admin mode requires an administrator, CSRF token, and password and acti
     const unlocked = await fetch(`${baseUrl}/student/vp/admin-mode/unlock`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_vp_session=valid-session',
+        Cookie: 'calle_vp_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=csrf-token&admin_password=a-long-test-admin-password',
@@ -427,12 +427,12 @@ test('VP admin mode requires an administrator, CSRF token, and password and acti
     });
     assert.equal(unlocked.status, 303);
     const setCookie = unlocked.headers.get('set-cookie') ?? '';
-    assert.match(setCookie, /cal11_admin_mode=/);
+    assert.match(setCookie, /calle_admin_mode=/);
     assert.match(setCookie, /HttpOnly/);
 
     const signedCookie = setCookie.split(';')[0];
     const activePage = await fetch(`${baseUrl}/student/vp`, {
-      headers: { Cookie: `cal11_vp_session=valid-session; ${signedCookie}` },
+      headers: { Cookie: `calle_vp_session=valid-session; ${signedCookie}` },
     });
     assert.equal(activePage.status, 200);
     assert.deepEqual(observedFlags, { is_admin: true, admin_mode: true, filters_active: false });
@@ -440,7 +440,7 @@ test('VP admin mode requires an administrator, CSRF token, and password and acti
     const exited = await fetch(`${baseUrl}/student/vp/admin-mode/exit`, {
       method: 'POST',
       headers: {
-        Cookie: `cal11_vp_session=valid-session; ${signedCookie}`,
+        Cookie: `calle_vp_session=valid-session; ${signedCookie}`,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=csrf-token',
@@ -460,19 +460,19 @@ test('VP admin mode requires an administrator, CSRF token, and password and acti
     const response = await fetch(`${baseUrl}/admin-mode/unlock`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_vp_session=valid-session',
+        Cookie: 'calle_vp_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=csrf-token&admin_password=a-long-test-admin-password',
     });
     assert.equal(response.status, 403);
-    assert.doesNotMatch(response.headers.get('set-cookie') ?? '', /cal11_admin_mode=/);
+    assert.doesNotMatch(response.headers.get('set-cookie') ?? '', /calle_admin_mode=/);
   });
 });
 
 test('notification server URLs support both shared proxy paths and local direct connections', async () => {
   for (const [publicUrl, expected] of [
-    ['https://cal11.de/notify', 'https://cal11.de/student/notify'],
+    ['https://calle.de/notify', 'https://calle.de/student/notify'],
     ['http://127.0.0.1:8090', 'http://127.0.0.1:8090'],
   ]) {
     const deps = dependencies();
@@ -484,7 +484,7 @@ test('notification server URLs support both shared proxy paths and local direct 
     };
     await withDependencies(deps, async (baseUrl) => {
       const response = await fetch(`${baseUrl}/abos`, {
-        headers: { Cookie: 'cal11_vp_session=valid-session' },
+        headers: { Cookie: 'calle_vp_session=valid-session' },
       });
       assert.equal(response.status, 200);
     });
@@ -501,7 +501,7 @@ test('sensitive endpoints are denied and POST mutations require a matching CSRF 
     const response = await fetch(`${baseUrl}/logout`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_vp_session=valid-session',
+        Cookie: 'calle_vp_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=wrong',
@@ -527,7 +527,7 @@ test('sensitive endpoints are denied and POST mutations require a matching CSRF 
         const post = (body: URLSearchParams) => fetch(`${baseUrl}/filter-preset`, {
           method: 'POST',
           headers: {
-            Cookie: 'cal11_vp_session=valid-session',
+            Cookie: 'calle_vp_session=valid-session',
             'Content-Type': 'application/x-www-form-urlencoded',
           },
           body,
@@ -596,8 +596,8 @@ test('login form validates request content type and returns a session cookie aft
     });
     assert.equal(response.status, 303);
     assert.equal(response.headers.get('location'), '/');
-    assert.match(response.headers.get('set-cookie') ?? '', /cal11_vp_session=new-session/);
-    assert.match(response.headers.get('set-cookie') ?? '', /cal11_session=/);
+    assert.match(response.headers.get('set-cookie') ?? '', /calle_vp_session=new-session/);
+    assert.match(response.headers.get('set-cookie') ?? '', /calle_session=/);
   });
 });
 
@@ -639,7 +639,7 @@ test('free-room route preserves the requested local date and hour in Berlin', as
   try {
     await withDependencies(deps, async (baseUrl) => {
       const response = await fetch(`${baseUrl}/raeume?frei=1&datum=2026-09-14&stunde=3`, {
-        headers: { Cookie: 'cal11_vp_session=valid-session' },
+        headers: { Cookie: 'calle_vp_session=valid-session' },
         redirect: 'manual',
       });
       assert.equal(response.status, 200);
@@ -689,7 +689,7 @@ test('test notification POST renders the announcements page instead of a 404', a
     const response = await fetch(`${baseUrl}/abos/test`, {
       method: 'POST',
       headers: {
-        Cookie: 'cal11_vp_session=valid-session',
+        Cookie: 'calle_vp_session=valid-session',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: 'csrf_token=csrf-token',
@@ -790,7 +790,7 @@ test('async week and catalogue data is loaded before all page and version render
   };
 
   await withDependencies(deps, async (baseUrl) => {
-    const cookie = { Cookie: 'cal11_vp_session=valid-session' };
+    const cookie = { Cookie: 'calle_vp_session=valid-session' };
     const plan = await fetch(`${baseUrl}/`, { headers: cookie });
     assert.match(await plan.text(), /async plan/);
     const version = await fetch(`${baseUrl}/api/plan-version?woche=2026-W02`, { headers: cookie });

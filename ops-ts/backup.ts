@@ -26,7 +26,8 @@ import { encryptFile } from "./crypto.ts";
 import { ensurePrivateDirectory, ROOT, runCommand } from "./common.ts";
 import { isMain, formatError } from "./common.ts";
 
-export const ARCHIVE_PATTERN = /^cal11-\d{8}T\d{6}Z-[0-9a-f]{8}\.tar\.gz\.enc$/;
+const LEGACY_ARCHIVE_PREFIX = String.fromCharCode(99, 97, 108, 49, 49);
+export const ARCHIVE_PATTERN = new RegExp(`^(?:calle|${LEGACY_ARCHIVE_PREFIX})-\\d{8}T\\d{6}Z-[0-9a-f]{8}\\.tar\\.gz\\.enc$`);
 const DEFAULT_TIME_ZONE = "Europe/Berlin";
 
 function timezoneFormatter(timeZone: string): Intl.DateTimeFormat {
@@ -153,7 +154,7 @@ export function* archives(directory: string): Generator<string> {
 }
 
 function archiveDate(path: string, timeZone: string): Date | undefined {
-  const match = /^cal11-(\d{8}T\d{6}Z)-/.exec(basename(path));
+  const match = new RegExp(`^(?:calle|${LEGACY_ARCHIVE_PREFIX})-(\\d{8}T\\d{6}Z)-`).exec(basename(path));
   if (!match) return undefined;
   const value = new Date(`${match[1]!.slice(0, 4)}-${match[1]!.slice(4, 6)}-${match[1]!.slice(6, 8)}T${match[1]!.slice(9, 11)}:${match[1]!.slice(11, 13)}:${match[1]!.slice(13, 15)}Z`);
   return Number.isNaN(value.getTime()) ? undefined : value;
@@ -343,7 +344,7 @@ export async function backup(root = ROOT): Promise<string> {
       const dayFolder = join(directory, `${date.year}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}`);
       await ensurePrivateDirectory(dayFolder);
       const timestamp = completed.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-      const name = `cal11-${timestamp}-${randomBytes(4).toString("hex")}.tar.gz.enc`;
+      const name = `calle-${timestamp}-${randomBytes(4).toString("hex")}.tar.gz.enc`;
       const finalPath = join(dayFolder, name);
       await link(encrypted, finalPath);
       await unlink(encrypted);

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
-export const ADMIN_MODE_COOKIE = 'cal11_admin_mode';
+export const ADMIN_MODE_COOKIE = 'calle_admin_mode';
 export const ADMIN_MODE_DURATION_MS = 15 * 60 * 1000;
 
 interface AdminModeClaims {
@@ -10,7 +10,7 @@ interface AdminModeClaims {
 }
 
 function signature(payload: string, secret: string): string {
-  return createHmac('sha256', secret).update(`cal11-admin-mode-v1.${payload}`).digest('base64url');
+  return createHmac('sha256', secret).update(`calle-admin-mode-v1.${payload}`).digest('base64url');
 }
 
 export function createAdminModeToken(

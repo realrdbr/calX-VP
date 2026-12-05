@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
+import { addDays, addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Copy } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Minus, Plus } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import InfoModal from '../components/InfoModal';
@@ -65,6 +65,7 @@ interface PlanPayload extends JsonRecord {
   subjectOptions: Array<{ key: string; label: string }>;
   weekPlans: Record<string, VpPlan | null>;
   filtersActive: boolean;
+  adminMode?: boolean;
   blockMode: boolean;
   errorMessage: string | null;
   csrfToken: string;
@@ -293,6 +294,34 @@ function ScheduleTable({
   const [mobileDay, setMobileDay] = useState(todayKey);
   const [showWeekOnMobile, setShowWeekOnMobile] = useState(false);
   const touchX = useRef<number | null>(null);
+  const [openInfoKey, setOpenInfoKey] = useState<string | null>(null);
+  const emptyPointerStart = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!openInfoKey) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      emptyPointerStart.current = target?.closest('.vp-lesson, .vp-day-info, .vp-mobile-row.has-info')
+        ? null
+        : { x: event.clientX, y: event.clientY };
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      const start = emptyPointerStart.current;
+      emptyPointerStart.current = null;
+      if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) return;
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest('.vp-lesson, .vp-day-info, .vp-mobile-row.has-info')) setOpenInfoKey(null);
+    };
+    const onPointerCancel = () => { emptyPointerStart.current = null; };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('pointerup', onPointerUp);
+    document.addEventListener('pointercancel', onPointerCancel);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('pointerup', onPointerUp);
+      document.removeEventListener('pointercancel', onPointerCancel);
+    };
+  }, [openInfoKey]);
 
   const activeMobileDay = days.includes(mobileDay) ? mobileDay : days.find(day => day === todayKey) ?? days[0];
   const activeMobileDayIndex = days.indexOf(activeMobileDay);
@@ -366,6 +395,10 @@ function ScheduleTable({
           if (Math.abs(dx) < 55) return;
           selectMobileDay(dx < 0 ? 1 : -1);
         }}
+        onClick={event => {
+          const target = event.target as HTMLElement;
+          if (!target.closest('.vp-mobile-row.has-info')) setOpenInfoKey(null);
+        }}
       >
         {/* Kompakte Tab-Leiste: Mo–Fr + Ganze Woche direkt daneben */}
         <div className="vp-mobile-tabs" role="tablist">
@@ -437,11 +470,27 @@ function ScheduleTable({
                     lesson.klassen?.length ? lesson.klassen.join(', ') : '',
                     lesson.beginn || lesson.ende ? `${lesson.beginn ?? ''}–${lesson.ende ?? ''}` : '',
                   ].filter(Boolean);
+                  const infoKey = `lesson:${activeMobileDay}:${period}:${index}:${lessonSubject(item, lesson)}`;
+                  const isInfoOpen = openInfoKey === infoKey;
 
                   return (
                     <div
-                      className={`vp-mobile-row ${status.toLowerCase()}`}
+                      className={`vp-mobile-row ${status.toLowerCase()}${lesson.info ? ' has-info' : ''}${isInfoOpen ? ' is-open' : ''}`}
                       key={`${period}-${index}-${lessonSubject(item, lesson)}`}
+                      role={lesson.info ? 'button' : undefined}
+                      tabIndex={lesson.info ? 0 : undefined}
+                      aria-expanded={lesson.info ? isInfoOpen : undefined}
+                      onClick={event => {
+                        if (!lesson.info) { setOpenInfoKey(null); return; }
+                        event.stopPropagation();
+                        setOpenInfoKey(current => current === infoKey ? null : infoKey);
+                      }}
+                      onKeyDown={event => {
+                        if (lesson.info && (event.key === 'Enter' || event.key === ' ')) {
+                          event.preventDefault();
+                          setOpenInfoKey(current => current === infoKey ? null : infoKey);
+                        }
+                      }}
                     >
                       <span className="vp-m-blk">{labelNum}</span>
                       <div className="vp-m-main">
@@ -450,7 +499,7 @@ function ScheduleTable({
                           {isChanged && <span className="vp-m-tag">{status}</span>}
                         </div>
                         {metaParts.length > 0 && <small>{metaParts.join(' · ')}</small>}
-                        {lesson.info && <p className="vp-m-info">{lesson.info}</p>}
+                        {lesson.info && isInfoOpen && <p className="vp-m-info">{lesson.info}</p>}
                       </div>
                       {roomText && (
                         <div className="vp-m-room">
@@ -467,8 +516,18 @@ function ScheduleTable({
         )}
       </section>
 
-      <div className={`vp-table-wrap vp-week-schedule${showWeekOnMobile ? ' is-mobile-visible' : ''}`}>
+      <div
+        className={`vp-table-wrap vp-week-schedule${showWeekOnMobile ? ' is-mobile-visible' : ''}`}
+        onClick={event => {
+          const target = event.target as HTMLElement;
+          if (!target.closest('.vp-lesson, .vp-day-info')) setOpenInfoKey(null);
+        }}
+      >
         <table className="vp-week-table">
+          <colgroup>
+            <col style={{ width: 58 }} />
+            {days.map(day => <col key={day} />)}
+          </colgroup>
           <thead>
             <tr>
               <th>{blockMode ? 'Block' : 'Std.'}</th>
@@ -477,7 +536,12 @@ function ScheduleTable({
                   <span>{dateLabel(day)}</span>
                   {plans[day]?.unterrichtsfrei && <small>Unterrichtsfrei</small>}
                   {plans[day]?.zeitstempel && <small>Planstand {formatTimestamp(plans[day]?.zeitstempel)}</small>}
-                  {plans[day]?.zusatzinfo && <details className="vp-day-info"><summary aria-label="Zusatzinfo">i</summary><p>{plans[day]?.zusatzinfo}</p></details>}
+                  {plans[day]?.zusatzinfo && (
+                    <details className="vp-day-info" open={openInfoKey === `day:${day}`}>
+                      <summary aria-label="Zusatzinfo" onClick={event => { event.preventDefault(); event.stopPropagation(); setOpenInfoKey(current => current === `day:${day}` ? null : `day:${day}`); }}>i</summary>
+                      <p>{plans[day]?.zusatzinfo}</p>
+                    </details>
+                  )}
                 </th>
               ))}
             </tr>
@@ -490,9 +554,11 @@ function ScheduleTable({
                   const combined = lessonsForPeriod(day, period);
                   return (
                     <td key={day} className={day === todayKey ? 'is-today' : ''}>
-                      {combined.map((lesson, index) => (
-                        <details className={`vp-lesson ${lessonStatus(lesson.lesson).toLowerCase()}`} key={`${period}-${index}-${lessonSubject(lesson.item, lesson.lesson)}`}>
-                          <summary>
+                      {combined.map((lesson, index) => {
+                        const infoKey = `lesson:${day}:${period}:${index}:${lessonSubject(lesson.item, lesson.lesson)}`;
+                        return (
+                        <details className={`vp-lesson ${lessonStatus(lesson.lesson).toLowerCase()}`} key={`${period}-${index}-${lessonSubject(lesson.item, lesson.lesson)}`} open={openInfoKey === infoKey}>
+                          <summary onClick={event => { event.preventDefault(); setOpenInfoKey(current => current === infoKey ? null : infoKey); }}>
                             <strong>{lessonSubject(lesson.item, lesson.lesson)}</strong>
                             <span>{lessonStatus(lesson.lesson)}</span>
                           </summary>
@@ -504,7 +570,8 @@ function ScheduleTable({
                             {lesson.lesson.info ? <span>{lesson.lesson.info}</span> : null}
                           </div>
                         </details>
-                      ))}
+                        );
+                      })}
                     </td>
                   );
                 })}
@@ -521,16 +588,22 @@ function WeekControls({
   date,
   onChange,
   children,
+  rangeLabel = false,
 }: {
   date: Date;
   onChange: (offset: number) => void;
   children?: ReactNode;
+  rangeLabel?: boolean;
 }) {
+  const shortDate = (value: Date) => format(value, 'dd. MMM yy', { locale: de }).replace(/(\p{L})\. /u, '$1 ');
+  const label = rangeLabel
+    ? `${shortDate(date)} - ${shortDate(addDays(date, 4))}`
+    : `KW ${getISOWeek(date)} · ${format(date, 'd. MMMM yyyy', { locale: de })}`;
   return (
     <div className="vp-week-toolbar">
       <div className="vp-week-selector">
         <button type="button" onClick={() => onChange(-1)} aria-label="Vorherige Woche"><ChevronLeft /></button>
-        <span>KW {getISOWeek(date)} · {format(date, 'd. MMMM yyyy', { locale: de })}</span>
+        <span>{label}</span>
         <button type="button" onClick={() => onChange(1)} aria-label="Nächste Woche"><ChevronRight /></button>
       </div>
       <button type="button" className="vp-today-button" onClick={() => onChange(0)}>Diese Woche</button>
@@ -563,6 +636,17 @@ export default function VpApp() {
   const [session, setSession] = useState<VpSession | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
   const [payload, setPayload] = useState<JsonRecord | null>(null);
+  const [filterViewOverride, setFilterViewOverride] = useState<{ adminMode: boolean; filtersActive: boolean } | null>(null);
+  const planAdminMode = typeof payload?.adminMode === 'boolean' ? payload.adminMode : null;
+  useEffect(() => {
+    if (planAdminMode !== null) setFilterViewOverride(null);
+  }, [planAdminMode]);
+  const payloadCache = useRef(new Map<string, JsonRecord>());
+  const payloadRef = useRef<JsonRecord | null>(null);
+  payloadRef.current = payload;
+  const prefetchingPages = useRef(new Map<string, Promise<JsonRecord>>());
+  const activePayloadKey = useRef<string | null>(null);
+  const filterMutationId = useRef(0);
   const [loading, setLoading] = useState(false);
   const [pageError, setPageError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
@@ -616,6 +700,8 @@ export default function VpApp() {
         return;
       }
       if (failure.status === 401) {
+        payloadCache.current.clear();
+        activePayloadKey.current = null;
         setSession(null);
         setSessionChecked(true);
         if (page === 'login') navigate(loginPageUrl, { replace: true });
@@ -651,16 +737,31 @@ export default function VpApp() {
       : page === 'teacher' ? 'teacher'
         : page === 'rooms' ? 'rooms' : 'subscriptions';
     const params = new URLSearchParams(location.search);
-    if (page === 'plan' || page === 'teacher' || page === 'rooms') {
+      if (page === 'plan' || page === 'teacher' || page === 'rooms') {
       if (!params.has('woche') && page !== 'rooms') params.set('woche', formatWeek(startOfISOWeek(new Date())));
     }
     const query = params.toString();
+    const cacheKey = `${session.user.username.toLocaleLowerCase()}|${endpoint}|${query}`;
+    activePayloadKey.current = cacheKey;
     let active = true;
-    setLoading(true);
-    setPayload(null);
+    const cachedPayload = payloadCache.current.get(cacheKey);
+    if (cachedPayload) {
+      payloadCache.current.delete(cacheKey);
+      payloadCache.current.set(cacheKey, cachedPayload);
+    }
+    setLoading(!cachedPayload);
+    setPayload(cachedPayload ?? null);
     setPageError('');
-    void requestJson<JsonRecord>(`${API_PATH}/${endpoint}${query ? `?${query}` : ''}`).then(value => {
+    const requestUrl = `${API_PATH}/${endpoint}${query ? `?${query}` : ''}`;
+    const pendingRequest = prefetchingPages.current.get(cacheKey);
+    void (pendingRequest ?? requestJson<JsonRecord>(requestUrl)).then(value => {
       if (!active) return;
+      if (params.has('fach') || params.has('fach_clear')) {
+        params.delete('fach');
+        params.delete('fach_clear');
+        navigate(`${path || APP_PATH}${params.size ? `?${params}` : ''}`, { replace: true });
+        return;
+      }
       const pagePayload = page === 'teacher' ? normalizeTeacherPayload(value) : value;
       const selectedWeek = typeof pagePayload.selectedDate === 'string' ? pagePayload.selectedDate
         : typeof pagePayload.date === 'string' ? pagePayload.date : null;
@@ -670,11 +771,16 @@ export default function VpApp() {
         navigate(`${path || APP_PATH}?${params.toString()}`, { replace: true });
         return;
       }
+      payloadCache.current.delete(cacheKey);
+      payloadCache.current.set(cacheKey, pagePayload);
+      while (payloadCache.current.size > 40) payloadCache.current.delete(payloadCache.current.keys().next().value!);
       setPayload(pagePayload);
     }).catch(reason => {
       if (!active) return;
       const failure = reason as Partial<ApiFailure>;
       if (failure.status === 401) {
+        payloadCache.current.clear();
+        activePayloadKey.current = null;
         setSession(null);
         navigate(`/login?${new URLSearchParams({
           username: routeUsername ?? '',
@@ -690,26 +796,118 @@ export default function VpApp() {
 
   useEffect(() => {
     if (!session || page === 'login' || page === 'pin') return;
-    const interval = window.setInterval(async () => {
+    const timers = new Map<Element, number>();
+    const warmTarget = (element: Element, delay: number) => {
+      const label = element.textContent?.trim().toLocaleLowerCase() ?? '';
+      const endpoint = label.includes('lehr') ? 'teacher' : label.includes('raum') ? 'rooms' : null;
+      if (!endpoint || endpoint === page) return;
+      const query = endpoint === 'teacher'
+        ? `woche=${encodeURIComponent(formatWeek(startOfISOWeek(new Date())))}` : '';
+      const key = `${session.user.username.toLocaleLowerCase()}|${endpoint}|${query}`;
+      if (payloadCache.current.has(key) || prefetchingPages.current.has(key)) return;
+      const timer = window.setTimeout(() => {
+        timers.delete(element);
+        const request = requestJson<JsonRecord>(`${API_PATH}/${endpoint}${query ? `?${query}` : ''}`);
+        prefetchingPages.current.set(key, request);
+        void request.then(value => {
+          const cached = endpoint === 'teacher' ? normalizeTeacherPayload(value) : value;
+          const resolvedWeek = typeof cached.selectedDate === 'string' ? cached.selectedDate
+            : typeof cached.date === 'string' ? cached.date : null;
+          const cacheKey = endpoint === 'teacher' && resolvedWeek
+            ? `${session.user.username.toLocaleLowerCase()}|teacher|woche=${encodeURIComponent(resolvedWeek)}` : key;
+          payloadCache.current.delete(cacheKey);
+          payloadCache.current.set(cacheKey, cached);
+          while (payloadCache.current.size > 40) payloadCache.current.delete(payloadCache.current.keys().next().value!);
+        }).catch(() => undefined).finally(() => {
+          prefetchingPages.current.delete(key);
+        });
+      }, delay);
+      timers.set(element, timer);
+    };
+    const findTarget = (target: EventTarget | null) => target instanceof Element
+      ? target.closest('.account-plan-subnav a, .dock-plan-submenu [data-dock-subpage]') : null;
+    const onPointerOver = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse') return;
+      const element = findTarget(event.target);
+      if (!element || (event.relatedTarget instanceof Node && element.contains(event.relatedTarget))) return;
+      warmTarget(element, 190);
+    };
+    const onPointerOut = (event: PointerEvent) => {
+      const element = findTarget(event.target);
+      if (!element || (event.relatedTarget instanceof Node && element.contains(event.relatedTarget))) return;
+      const timer = timers.get(element);
+      if (timer !== undefined) window.clearTimeout(timer);
+      timers.delete(element);
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const element = findTarget(event.target);
+      if (element) warmTarget(element, 0);
+    };
+    document.addEventListener('pointerover', onPointerOver);
+    document.addEventListener('pointerout', onPointerOut);
+    document.addEventListener('focusin', onFocusIn);
+    return () => {
+      document.removeEventListener('pointerover', onPointerOver);
+      document.removeEventListener('pointerout', onPointerOut);
+      document.removeEventListener('focusin', onFocusIn);
+      for (const timer of timers.values()) window.clearTimeout(timer);
+    };
+  }, [API_PATH, page, session]);
+
+  useEffect(() => {
+    if (!session || page === 'login' || page === 'pin') return;
+    let timer: number | null = null;
+    let stopped = false;
+    const search = new URLSearchParams(location.search);
+    const freeRoomView = page === 'rooms' && (search.has('datum') || search.get('frei') === '1');
+    const refreshVersion = async () => {
       try {
-        const search = new URLSearchParams(location.search);
-        const freeRoomView = page === 'rooms' && (search.has('datum') || search.get('frei') === '1');
+        if (document.visibilityState !== 'visible') return;
         const path = freeRoomView ? 'room-version' : 'plan-version';
+        const payloadRoomDate = (payloadRef.current as RoomsPayload | null)?.date;
+        const currentRoomDate = search.get('datum')
+          ?? (payloadRoomDate && /^\d{4}-\d{2}-\d{2}$/.test(payloadRoomDate) ? payloadRoomDate : null);
+        if (freeRoomView && !currentRoomDate) return;
         const query = freeRoomView
-          ? `datum=${encodeURIComponent(search.get('datum') ?? '')}`
+          ? `datum=${encodeURIComponent(currentRoomDate!)}`
           : `woche=${encodeURIComponent(search.get('woche') ?? formatWeek(startOfISOWeek(new Date())))}`;
         const response = await fetch(`${APP_PATH}/api/${path}?${query}`, { cache: 'no-store' });
         if (!response.ok) return;
-        const version = await response.json() as { version?: string };
-        const data = payload as { planVersion?: string; version?: string } | null;
+        const version = await response.json() as { version?: string; errorMessage?: string | null };
+        const data = payloadRef.current as { planVersion?: string; version?: string; errorMessage?: string | null } | null;
         if (data?.version && data.version !== version.version) setReloadKey(value => value + 1);
         if (data?.planVersion && data.planVersion !== version.version) setReloadKey(value => value + 1);
+        if (freeRoomView && version.errorMessage && !data?.errorMessage) setReloadKey(value => value + 1);
       } catch {
-        return;
+        // A temporary version-check failure does not interrupt the displayed plan.
       }
-    }, 5000);
-    return () => window.clearInterval(interval);
-  }, [APP_PATH, location.search, page, payload, session]);
+    };
+    const schedule = (delay?: number) => {
+      if (timer !== null) window.clearTimeout(timer);
+      if (stopped || document.visibilityState !== 'visible') return;
+      const current = payloadRef.current as { loading?: boolean } | null;
+      const waitingForRoomPlan = freeRoomView && current?.loading === true;
+      timer = window.setTimeout(async () => {
+        await refreshVersion();
+        if (waitingForRoomPlan) {
+          schedule(2000);
+        } else {
+          schedule(60_000);
+        }
+      }, delay ?? (waitingForRoomPlan ? 1000 : 60_000));
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') schedule(0);
+      else if (timer !== null) { window.clearTimeout(timer); timer = null; }
+    };
+    schedule(freeRoomView ? 1000 : undefined);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopped = true;
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [APP_PATH, location.search, page, reloadKey, session]);
 
   const navigateWithQuery = (updates: Record<string, string | null>, baseSearch = location.search) => {
     const params = new URLSearchParams(baseSearch);
@@ -732,6 +930,8 @@ export default function VpApp() {
     if (!session) return;
     try {
       await postApi('logout', new URLSearchParams({ csrf_token: session.csrfToken }));
+      payloadCache.current.clear();
+      activePayloadKey.current = null;
       setSession(null);
       navigate(`${APP_PATH}/login`, { replace: true });
     } catch (reason) {
@@ -757,6 +957,50 @@ export default function VpApp() {
     if (!session) return;
     await postApi('info/acknowledge', new URLSearchParams({ csrf_token: session.csrfToken }));
     setInfoAcknowledged(true);
+  };
+
+  const persistPlanFilters = (subjects: string[]) => {
+    if (!session || !planData?.selectedClass) return;
+    const mutationId = ++filterMutationId.current;
+    const payloadKey = activePayloadKey.current;
+    const previousSubjects = planData.selectedSubjects;
+    setPageError('');
+    setPayload(current => {
+      if (!current) return current;
+      const next = { ...current, selectedSubjects: subjects };
+      const usernamePrefix = `${session.user.username.toLocaleLowerCase()}|plan|`;
+      for (const [cacheKey, cached] of payloadCache.current) {
+        if (cacheKey.startsWith(usernamePrefix) && cached.selectedClass === planData.selectedClass) {
+          payloadCache.current.set(cacheKey, { ...cached, selectedSubjects: subjects });
+        }
+      }
+      const cacheKey = activePayloadKey.current;
+      if (cacheKey) payloadCache.current.set(cacheKey, next);
+      return next;
+    });
+    const body = new URLSearchParams({
+      csrf_token: session.csrfToken,
+      class_name: planData.selectedClass,
+    });
+    const selectedKeys = planData.subjectOptions
+      .filter(option => subjects.includes(option.label))
+      .map(option => option.key);
+    selectedKeys.forEach(key => body.append('subject_key', key));
+    void postApi('plan-filters', body).then(() => {
+      if (activePayloadKey.current !== payloadKey) return;
+      const params = new URLSearchParams(location.search);
+      if (params.has('fach') || params.has('fach_clear') || params.has('show_all')) {
+        params.delete('fach');
+        params.delete('fach_clear');
+        params.delete('show_all');
+        navigate(`${path || APP_PATH}${params.size ? `?${params}` : ''}`, { replace: true });
+      }
+    }).catch(reason => {
+      if (filterMutationId.current === mutationId && activePayloadKey.current === payloadKey) {
+        setPayload(current => current ? { ...current, selectedSubjects: previousSubjects } : current);
+      }
+      setPageError(reason instanceof Error ? reason.message : 'Die Fachfilter konnten nicht gespeichert werden.');
+    });
   };
 
   const changeWeek = (offset: number) => {
@@ -797,7 +1041,14 @@ export default function VpApp() {
       : <Navigate to={loginPageUrl} replace />;
   }
 
-  const planData = payload as PlanPayload | null;
+  const rawPlanData = payload as PlanPayload | null;
+  const rawAdminMode = rawPlanData?.adminMode === true;
+  const planData = rawPlanData ? {
+    ...rawPlanData,
+    filtersActive: filterViewOverride?.adminMode === rawAdminMode
+      ? filterViewOverride.filtersActive
+      : rawPlanData.filtersActive,
+  } : null;
   const teacherData = payload as TeacherPayload | null;
   const roomData = payload as RoomsPayload | null;
   const subscriptionData = payload as SubscriptionPayload | null;
@@ -814,17 +1065,10 @@ export default function VpApp() {
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
       <main className="vp-main">
         <header className="vp-page-header">
-          <div><p className="vp-eyebrow">calle · Vertretungsplan</p><h1>{pageTitle}</h1></div>
+          <div><p className="vp-eyebrow">{page === 'subscriptions' ? 'Mitteilungen' : page === 'teacher' ? 'Lehrkräfte' : page === 'rooms' ? 'Räume' : 'Klassen'}</p><h1>{pageTitle}</h1></div>
         </header>
-        {page !== 'subscriptions' && (
-          <nav className="vp-page-subnav" aria-label="Vertretungsplan-Bereiche">
-            <Link to={PAGE_PATHS.plan} aria-current={page === 'plan' ? 'page' : undefined}>Klassen</Link>
-            <Link to={PAGE_PATHS.teacher} aria-current={page === 'teacher' ? 'page' : undefined}>Lehrkräfte</Link>
-            <Link to={PAGE_PATHS.rooms} aria-current={page === 'rooms' ? 'page' : undefined}>Räume</Link>
-          </nav>
-        )}
         {pageError && <p className="vp-error" role="alert">{pageError}</p>}
-        {loading && <div className="vp-loading-inline" role="status">Daten werden geladen …</div>}
+        {loading && !(page === 'rooms' && (new URLSearchParams(location.search).has('datum') || new URLSearchParams(location.search).get('frei') === '1')) && <div className="vp-loading-inline" role="status">Daten werden geladen …</div>}
         {!loading && payload && page === 'plan' && planData && (
           <PlanView
             data={planData}
@@ -839,20 +1083,8 @@ export default function VpApp() {
               params.set('klasse', className);
               navigate(`${path || APP_PATH}?${params.toString()}`);
             }}
-            onFilter={(subjects) => {
-              const params = new URLSearchParams(location.search);
-              params.delete('fach');
-              params.set('woche', formatWeek(weekDate));
-              if (planData.selectedClass) params.set('klasse', planData.selectedClass);
-              if (planData.blockMode) params.set('block', '1');
-              else params.delete('block');
-              if (planData.filtersActive) params.delete('show_all');
-              else params.set('show_all', '1');
-              params.delete('fach_clear');
-              if (!subjects.length) params.set('fach_clear', '1');
-              subjects.forEach(subject => params.append('fach', subject));
-              navigate(`${path || APP_PATH}?${params.toString()}`);
-            }}
+            onFilter={persistPlanFilters}
+            onToggleFilters={() => setFilterViewOverride({ adminMode: planData.adminMode === true, filtersActive: !planData.filtersActive })}
           />
         )}
         {!loading && payload && page === 'teacher' && teacherData && (
@@ -870,6 +1102,7 @@ export default function VpApp() {
             schedule={roomSchedule}
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
+            onRetry={() => setReloadKey(value => value + 1)}
           />
         )}
         {!loading && payload && page === 'subscriptions' && subscriptionData && (
@@ -899,6 +1132,7 @@ function PlanView({
   onQuery,
   onClassChange,
   onFilter,
+  onToggleFilters,
 }: {
   data: PlanPayload;
   date: Date;
@@ -906,15 +1140,20 @@ function PlanView({
   onQuery: (values: Record<string, string | null>) => void;
   onClassChange: (className: string) => void;
   onFilter: (values: string[]) => void;
+  onToggleFilters: () => void;
 }) {
   const [filterValues, setFilterValues] = useState<string[]>(data.selectedSubjects);
+  const filterDetails = useRef<HTMLDetailsElement>(null);
   useEffect(() => setFilterValues(data.selectedSubjects), [data.selectedSubjects]);
-  const timestamp = useMemo(() => Object.values(data.weekPlans).flatMap(plan => plan?.zeitstempel ? [new Date(plan.zeitstempel).getTime()] : []), [data.weekPlans]);
-  const newest = timestamp.length ? formatTimestamp(new Date(Math.max(...timestamp)).toISOString()) : 'Keine Plandaten verfügbar';
   const submitFilters = () => {
     onFilter(filterValues);
+    if (filterDetails.current) filterDetails.current.open = false;
   };
   const changeClass = (className: string) => onClassChange(className);
+  const showPlus = data.adminMode ? !data.filtersActive : data.filtersActive;
+  const filterToggleLabel = data.filtersActive
+    ? 'Alle Fächer vorübergehend anzeigen'
+    : 'Gespeicherte Fachfilter vorübergehend aktivieren';
 
   return (
     <div className="vp-page-content">
@@ -929,8 +1168,7 @@ function PlanView({
         ) : <h2>Klasse auswählen</h2>}
         <label className="vp-toggle"><input type="checkbox" checked={data.blockMode} onChange={event => onQuery({ block: event.target.checked ? '1' : '0' })} /><span>Blöcke</span></label>
         <div className="vp-vp-week">
-          <WeekControls date={date} onChange={onWeek} />
-          <small>Neuester Planstand: {newest}</small>
+          <WeekControls date={date} onChange={onWeek} rangeLabel />
         </div>
       </section>
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
@@ -940,7 +1178,7 @@ function PlanView({
         <>
           {data.subjectOptions.length > 0 && (
             <section className="vp-card vp-filters">
-              <details>
+              <details ref={filterDetails}>
                 <summary>Fächer filtern</summary>
                 <div className="vp-subject-list">
                   {data.subjectOptions.map(option => (
@@ -949,14 +1187,21 @@ function PlanView({
                 </div>
                 <div className="vp-actions">
                   <button type="button" onClick={submitFilters}>Filter speichern</button>
-                  <button type="button" className="secondary" onClick={() => {
+                <button type="button" className="secondary" onClick={() => {
                     setFilterValues([]);
-                    onQuery({ fach_clear: '1' });
+                    onFilter([]);
+                    if (filterDetails.current) filterDetails.current.open = false;
                   }}>Filter löschen</button>
                 </div>
               </details>
-              <button type="button" className="vp-text-button" onClick={() => onQuery({ show_all: data.filtersActive ? '1' : null })}>
-                {data.filtersActive ? 'Ganzen Vertretungsplan anzeigen' : 'Gespeicherte Filter aktivieren'}
+              <button
+                type="button"
+                className="vp-filter-toggle"
+                onClick={onToggleFilters}
+                aria-label={filterToggleLabel}
+                title={`${filterToggleLabel} (bis zum Neuladen)`}
+              >
+                {showPlus ? <Plus aria-hidden="true" /> : <Minus aria-hidden="true" />}
               </button>
             </section>
           )}
@@ -1012,12 +1257,14 @@ function RoomsView({
   schedule,
   onWeek,
   onQuery,
+  onRetry,
 }: {
   data: RoomsPayload;
   date: Date;
   schedule: boolean;
   onWeek: (offset: number) => void;
   onQuery: (values: Record<string, string | null>) => void;
+  onRetry: () => void;
 }) {
   const rooms = useMemo(() => allRooms(
     data.weekPlans,
@@ -1043,7 +1290,7 @@ function RoomsView({
             <label className="vp-toggle"><input type="checkbox" checked={data.blockMode} onChange={event => onQuery({ block: event.target.checked ? '1' : '0' })} /><span>Blöcke</span></label>
             <div className="vp-vp-week">
               <WeekControls date={date} onChange={onWeek}>
-              <button type="button" className="vp-today-button" onClick={() => onQuery({ frei: '1', datum: new Date().toLocaleDateString('sv-SE'), stunde: String(hour) })}>Freie Räume</button>
+              <button type="button" className="vp-today-button" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
               </WeekControls>
               {data.missingWeekData && <small>Nicht alle Plandaten sind verfügbar.</small>}
             </div>
@@ -1058,9 +1305,13 @@ function RoomsView({
             <button type="button" onClick={() => onQuery({ frei: '1', datum: freeDate, stunde: String(hour) })}>Freie Räume anzeigen</button>
             <button type="button" className="secondary" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Zum Raumplan</button>
           </section>
-          {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
-          {data.loading ? <p className="vp-notice">Plandaten werden aktualisiert …</p> : (
-            <section className="vp-card">
+          {data.loading ? <section className="vp-card vp-room-loading" aria-label="Freie Räume"><h2>Freie Räume · {data.hour}. Stunde</h2></section> : (
+            data.errorMessage ? (
+              <section className="vp-room-error" role="alert">
+                <p>{data.errorMessage}</p>
+                <button type="button" onClick={onRetry}>Erneut versuchen</button>
+              </section>
+            ) : <section className="vp-card">
               <h2>Freie Räume · {data.hour}. Stunde</h2>
               <p className="vp-muted">{dateLabel(data.date, true)}{data.planDescription ? ` · ${data.planDescription}` : ''}</p>
               {data.freeRooms?.length ? <div className="vp-room-grid">{data.freeRooms.map(room => <span className="vp-room-card" key={room}>{room}</span>)}</div> : <p className="vp-empty">In dieser Stunde wurde kein freier Raum gefunden.</p>}

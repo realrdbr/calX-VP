@@ -41,9 +41,9 @@ Das Skript benötigt Node.js und liest die `.env` als Text; Werte daraus werden 
 Prüfen:
 
 ```sh
-systemctl status cal11-journal-retention.timer
-systemctl cat cal11-journal-retention.service
-journalctl -u cal11-journal-retention.service --since today
+systemctl status calle-journal-retention.timer
+systemctl cat calle-journal-retention.service
+journalctl -u calle-journal-retention.service --since today
 systemd-analyze cat-config systemd/journald.conf
 ```
 
@@ -53,7 +53,7 @@ Separate nginx-Dateilogs, rsyslog-Kopien und Backups unterliegen ihren eigenen H
 
 ## Verifikation
 
-Die Regressionstests prüfen PIN-Pflicht, Überschreibschutz, gelöschte und verschobene Termine, aktuelle Kurszuordnung sowie die sichere Erzeugung der Journal-Konfiguration. `tests/sql-privacy-pin.test.ts` läuft nur mit `CAL11_SQL_INTEGRATION=1` gegen die ausdrücklich isolierte Datenbank `regression` auf Host `database` und ist im normalen Testlauf deaktiviert.
+Die Regressionstests prüfen PIN-Pflicht, Überschreibschutz, gelöschte und verschobene Termine, aktuelle Kurszuordnung sowie die sichere Erzeugung der Journal-Konfiguration. `tests/sql-privacy-pin.test.ts` läuft nur mit `CALLE_SQL_INTEGRATION=1` gegen die ausdrücklich isolierte Datenbank `regression` auf Host `database` und ist im normalen Testlauf deaktiviert.
 
 Kalendererinnerungen werden nur zum errechneten Versandtermin mit einem Nachholfenster von 20 Minuten gesendet. Alte Erinnerungen werden nicht an späteren Tagen nachgeholt. Vor dem Versand werden aktueller Datensatz, Löschstatus, Kurszuordnung und Benachrichtigungseinstellungen erneut gelesen. Eine bereits zugestellte Push-Mitteilung kann dadurch nicht rückwirkend geändert werden.
 
@@ -105,7 +105,7 @@ Diese Tatsachen dürfen nicht durch erfundene Fristen oder Zusicherungen ersetzt
 `start-all` richtet neben journald `/etc/logrotate.d/nginx` ein und aktiviert den
 vorhandenen `logrotate.timer`. Voraussetzung ist ein installiertes logrotate-Paket
 mit systemd-Timer. Die vorherige nginx-Rotationsregel wird einmalig nach
-`/etc/nginx-logrotate.cal11-original` gesichert. Eine Friständerung oder diese neue
+`/etc/nginx-logrotate.calle-original` gesichert. Eine Friständerung oder diese neue
 Regel ändert den Fingerabdruck und löst die Einrichtung erneut aus.
 
 Erfasst werden ausschließlich reguläre nginx-Logpfade `/var/log/nginx/*.log`.

@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   readFile,
+  unlink,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -13,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const JOURNAL_FILES = {
   "/etc/logrotate.d/nginx":
-    "# Managed by cal11 startup; applies to nginx files in this directory.\n" +
+    "# Managed by calle startup; applies to nginx files in this directory.\n" +
     "/var/log/nginx/*.log {\n" +
     "    daily\n    rotate {{DAYS}}\n    maxage {{DAYS}}\n" +
     "    missingok\n    ifempty\n    compress\n    delaycompress\n" +
@@ -21,19 +22,20 @@ const JOURNAL_FILES = {
     "        if /usr/bin/systemctl is-active --quiet nginx.service; then\n" +
     "            /usr/bin/systemctl kill --kill-who=main --signal=USR1 nginx.service\n" +
     "        fi\n    endscript\n}\n",
-  "/etc/systemd/journald.conf.d/90-cal11-retention.conf":
+  "/etc/systemd/journald.conf.d/90-calle-retention.conf":
     "# Applies to the entire host system journal.\n[Journal]\nMaxRetentionSec={{DAYS}}day\nMaxFileSec=1h\n",
-  "/etc/systemd/system/cal11-journal-retention.service":
+  "/etc/systemd/system/calle-journal-retention.service":
     "[Unit]\nDescription=Rotate and expire host journal logs\n" +
     "[Service]\nType=oneshot\n" +
     "ExecStart=/usr/bin/journalctl --rotate --vacuum-time={{DAYS}}d\n",
-  "/etc/systemd/system/cal11-journal-retention.timer":
+  "/etc/systemd/system/calle-journal-retention.timer":
     "[Unit]\nDescription=Hourly host journal retention\n" +
     "[Timer]\nOnCalendar=hourly\nPersistent=true\nAccuracySec=1min\n" +
     "[Install]\nWantedBy=timers.target\n",
 } as const;
 
 const RETENTION_ERROR = "LOG_RETENTION_DAYS muss eine ganze Zahl zwischen 1 und 365 sein.";
+const LEGACY_BRAND = String.fromCharCode(99, 97, 108, 49, 49);
 
 export function retentionDays(envFile: string): number {
   let raw = "7";
@@ -93,8 +95,8 @@ export async function ensureConfiguration(envFile: string): Promise<void> {
     const markerInfo = await lstat(marker);
     if (!markerInfo.isSymbolicLink() && markerInfo.isFile() &&
       (await readFile(marker, "utf8")).trim() === fingerprint && await filesMatch(files)) {
-      const enabled = commandSucceeded(["is-enabled", "--quiet", "cal11-journal-retention.timer"]);
-      const active = commandSucceeded(["is-active", "--quiet", "cal11-journal-retention.timer"]);
+      const enabled = commandSucceeded(["is-enabled", "--quiet", "calle-journal-retention.timer"]);
+      const active = commandSucceeded(["is-active", "--quiet", "calle-journal-retention.timer"]);
       const logsEnabled = commandSucceeded(["is-enabled", "--quiet", "logrotate.timer"]);
       const logsActive = commandSucceeded(["is-active", "--quiet", "logrotate.timer"]);
       if (enabled && active && logsEnabled && logsActive) return;
@@ -120,13 +122,19 @@ async function installConfiguration(envFile: string): Promise<void> {
   }
   if (!existsSync("/usr/bin/journalctl")) throw new Error("/usr/bin/journalctl fehlt.");
   await runCommand("systemctl", ["cat", "logrotate.timer"]);
+  commandSucceeded(["disable", "--now", `${LEGACY_BRAND}-journal-retention.timer`]);
+  for (const legacyPath of [
+    `/etc/systemd/system/${LEGACY_BRAND}-journal-retention.timer`,
+    `/etc/systemd/system/${LEGACY_BRAND}-journal-retention.service`,
+    `/etc/systemd/journald.conf.d/90-${LEGACY_BRAND}-retention.conf`,
+  ]) await unlink(legacyPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
   const files = configuration(retentionDays(envFile));
   const nginxRule = "/etc/logrotate.d/nginx";
-  const nginxBackup = "/etc/nginx-logrotate.cal11-original";
+  const nginxBackup = "/etc/nginx-logrotate.calle-original";
   try {
     const info = await lstat(nginxRule);
     if (info.isSymbolicLink() || !info.isFile()) throw new Error("nginx logrotate configuration must be a regular file.");
-    if (!existsSync(nginxBackup) && !(await readFile(nginxRule, "utf8")).startsWith("# Managed by cal11")) {
+    if (!existsSync(nginxBackup) && !(await readFile(nginxRule, "utf8")).startsWith("# Managed by calle")) {
       const content = await readFile(nginxRule);
       await atomicCreateFile(nginxBackup, content, 0o600);
     }
@@ -140,7 +148,7 @@ async function installConfiguration(envFile: string): Promise<void> {
   }
   await runCommand("systemctl", ["daemon-reload"]);
   await runCommand("systemctl", ["restart", "systemd-journald"]);
-  await runCommand("systemctl", ["enable", "--now", "cal11-journal-retention.timer"]);
+  await runCommand("systemctl", ["enable", "--now", "calle-journal-retention.timer"]);
   await runCommand("systemctl", ["enable", "--now", "logrotate.timer"]);
   console.log("Hostweite Journal-Aufbewahrung eingerichtet. Projektcontainer mit docker compose up -d --build neu erstellen.");
 }

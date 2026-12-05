@@ -1,4 +1,4 @@
-# cal11 Fusion-Stack (Kalender + Vertretungsplan + ntfy)
+# calle Fusion-Stack (Kalender + Vertretungsplan + ntfy)
 
 Dieses Repository betreibt beide Anwendungen gemeinsam:
 
@@ -53,9 +53,9 @@ npm ci
 
 Die gemeinsamen URLs laufen über den Kalender-Einstieg:
 
-- Kalender: `http://localhost:${CAL11_PORT}/<username>/calendar`
-- Vertretungsplan: `http://localhost:${CAL11_PORT}/<username>/vp`
-- ntfy: `http://localhost:${CAL11_PORT}/<username>/notify`
+- Kalender: `http://localhost:${CALLE_PORT}/<username>/calendar`
+- Vertretungsplan: `http://localhost:${CALLE_PORT}/<username>/vp`
+- ntfy: `http://localhost:${CALLE_PORT}/<username>/notify`
 
 `DB_HOST=mariadb` ist nur innerhalb des Docker-Netzes erreichbar. Für den Host-Start müssen MariaDB bereits laufen und `DB_HOST=127.0.0.1` sowie `DB_PORT=3306` in `.env` gesetzt sein. Wenn MariaDB aus Compose verwendet werden soll:
 
@@ -86,8 +86,8 @@ docker compose logs --tail=100 mariadb app
 Hinweise:
 
 - Caddy startet dabei **nicht** automatisch.
-- Kalender, VP und ntfy werden im Docker-Stack ausschließlich über `CAL11_PORT` veröffentlicht. VP- und ntfy-Backends bleiben im internen Docker-Netz; dieselbe Datenbank-Session ermöglicht den gemeinsamen Login.
-- `./start-all.sh calendar-only` startet nur den Kalender; `./start-all.sh vp-only` startet nur den Vertretungsplan. Beide Modi veröffentlichen denselben einzelnen `CAL11_PORT`.
+- Kalender, VP und ntfy werden im Docker-Stack ausschließlich über `CALLE_PORT` veröffentlicht. VP- und ntfy-Backends bleiben im internen Docker-Netz; dieselbe Datenbank-Session ermöglicht den gemeinsamen Login.
+- `./start-all.sh calendar-only` startet nur den Kalender; `./start-all.sh vp-only` startet nur den Vertretungsplan. Beide Modi veröffentlichen denselben einzelnen `CALLE_PORT`.
 - Nach Codeänderungen den Stack mit `./start-all.sh docker` neu starten; das Skript baut die Container mit `--build` neu. Ein bereits laufender alter Prozess auf Port 3000 muss beendet werden, bevor der neue Stack denselben Port belegen kann.
 - Die Host-Systemjournal-Konfiguration wird auf einem passenden Linux-Host eingerichtet; in einer Container-Umgebung wird sie übersprungen.
 - `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`).
@@ -110,7 +110,7 @@ Bei Docker/MariaDB-Setup werden Admin-Aufrufe auf dem Host automatisch in den `a
 
 ### DNS vorbereiten
 
-Lege einen A/AAAA-Record für `cal11.de` auf deinen Server. Kalender, VP und
+Lege einen A/AAAA-Record für `calle.de` auf deinen Server. Kalender, VP und
 ntfy werden anschließend über denselben Host und Port erreicht:
 `/<username>/calendar`, `/<username>/vp/...` und `/<username>/notify/...`.
 
@@ -124,11 +124,11 @@ ntfy werden anschließend über denselben Host und Port erreicht:
 Mindestens:
 
 ```dotenv
-CALENDAR_PUBLIC_URL=https://cal11.de
-VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de
-NTFY_PUBLIC_URL=https://cal11.de/notify
+CALENDAR_PUBLIC_URL=https://calle.de
+VERTRETUNGSPLAN_PUBLIC_URL=https://calle.de
+NTFY_PUBLIC_URL=https://calle.de/notify
 # ntfy base URL is the origin only; unlike NTFY_PUBLIC_URL, it has no /notify path.
-NTFY_BASE_URL=https://cal11.de
+NTFY_BASE_URL=https://calle.de
 NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
 TLS_EMAIL=deine-mail@beispiel.de
@@ -154,10 +154,10 @@ Bei einem anderen Proxy, musst du das Template nutzen und mit ./start-all.sh doc
 Prüfen:
 
 ```bash
-curl -I https://cal11.de
-curl -I https://cal11.de/alice/calendar
-curl -I https://cal11.de/alice/vp/
-curl -I https://cal11.de/alice/notify/v1/health
+curl -I https://calle.de
+curl -I https://calle.de/alice/calendar
+curl -I https://calle.de/alice/vp/
+curl -I https://calle.de/alice/notify/v1/health
 ```
 
 ## 7) Alternative Proxy-Templates
@@ -190,7 +190,7 @@ Für `./start-all.sh docker-proxy` (Caddy) beziehungsweise `./start-all.sh docke
 (mit eigenem Reverse Proxy) gehören diese Werte in die `.env` im Projektverzeichnis:
 
 ```dotenv
-NTFY_PUBLIC_URL=https://cal11.de/notify
+NTFY_PUBLIC_URL=https://calle.de/notify
 NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_BEHIND_PROXY=true
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
@@ -204,10 +204,10 @@ COOKIE_SECURE=true
 ```
 
 Die öffentliche URL muss vom Handy erreichbar sein und mit DNS, TLS und dem
-Reverse Proxy übereinstimmen. `proxy/Caddyfile` verwendet `cal11.de`; einen
+Reverse Proxy übereinstimmen. `proxy/Caddyfile` verwendet `calle.de`; einen
 anderen gemeinsamen Host dort ebenfalls anpassen. `TLS_EMAIL` für Caddy setzen.
 Der Host-Reverse-Proxy leitet alle Webpfade an den Kalender-Einstieg auf
-`127.0.0.1:${CAL11_PORT}`; dieser proxyt VP und ntfy intern. Der VP-Container
+`127.0.0.1:${CALLE_PORT}`; dieser proxyt VP und ntfy intern. Der VP-Container
 sendet über `http://ntfy-delivery` im dedizierten internen Netzwerk, unabhängig
 vom öffentlichen Port. Compose setzt diesen Versandweg fest; `NTFY_INTERNAL_URL`
 in der `.env` gilt nur für lokale Ausführung/Sonderinstallationen. Ohne externen
@@ -368,7 +368,7 @@ Ein DNS-Fehler beim Upstream `ntfy.sh` kann zusätzlich iOS-Push verhindern, obw
 der eigene ntfy-Server die Nachricht angenommen hat.
 
 Der öffentliche Web-Einstieg ist der einzige veröffentlichte App-Port.
-Der Caddy-Container erreicht den Kalender-Einstieg über `cal11_net`; Host-nginx
+Der Caddy-Container erreicht den Kalender-Einstieg über `calle_net`; Host-nginx
 erreicht ihn über `127.0.0.1`. VP und ntfy haben im Docker-Stack keine
 Host-Portfreigabe. Die Anmeldung, Schlüssel und
 persönlichen ntfy-Zugangsdaten werden durch diese Änderung nicht ersetzt.

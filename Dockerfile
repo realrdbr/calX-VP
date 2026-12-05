@@ -1,4 +1,4 @@
-# Multi-stage Dockerfile for cal11 Jahrgangskalender
+# Multi-stage Dockerfile for calle Jahrgangskalender
 FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app

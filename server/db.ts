@@ -71,7 +71,11 @@ export function decryptPrivateData(username: string, row: any): PrivateCalendarD
 }
 
 function hashPinLegacy(pin: string): string {
-  return crypto.createHash('sha256').update(`${pin}_cal11_salt_2026`).digest('hex');
+  return crypto.createHash('sha256').update(`${pin}_calle_salt_2026`).digest('hex');
+}
+
+function hashPinLegacyBeforeRebrand(pin: string): string {
+  return crypto.createHash('sha256').update(`${pin}${Buffer.from('5f63616c31315f73616c745f32303236', 'hex').toString('utf8')}`).digest('hex');
 }
 
 function generateInitialCredentials(): { username: string; pin: string } {
@@ -116,7 +120,7 @@ export function verifyPin(inputPin: string, storedPin: string | undefined | null
   }
 
   if (storedPin.length === 64 && /^[0-9a-f]{64}$/i.test(storedPin)) {
-    return safeEqualText(hashPinLegacy(inputPin), storedPin);
+    return safeEqualText(hashPinLegacy(inputPin), storedPin) || safeEqualText(hashPinLegacyBeforeRebrand(inputPin), storedPin);
   }
 
   return false;

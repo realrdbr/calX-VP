@@ -55,9 +55,9 @@ export function getRoomPlanVersion<Plan extends { zeitstempel?: Date | string | 
 
 export function describeRoomPlan(plan: { week_type?: string; zeitstempel?: Date | string | null } | null | undefined): string {
   if (!plan) return '';
-  if (plan.week_type) return 'Grundlage: normaler Stundenplan';
+  if (plan.week_type) return '';
   const stamp = plan.zeitstempel ? new Date(plan.zeitstempel) : null;
-  return `Grundlage: Vertretungsplan${stamp && !Number.isNaN(stamp.getTime()) ? ` ${formatDate(stamp, true)} ${String(stamp.getHours()).padStart(2, '0')}:${String(stamp.getMinutes()).padStart(2, '0')}` : ''}`;
+  return `Vertretungsplan${stamp && !Number.isNaN(stamp.getTime()) ? ` ${formatDate(stamp, true)} ${String(stamp.getHours()).padStart(2, '0')}:${String(stamp.getMinutes()).padStart(2, '0')}` : ''}`;
 }
 
 export function getRoomQuality(room: number, options: Pick<RoomsPageOptions, 'goodRooms' | 'mediumRooms' | 'badRooms'> = {}): RoomQuality {

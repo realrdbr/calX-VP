@@ -50,11 +50,11 @@ export function renderLegalPage(options: LegalPageOptions = {}): string {
   const title = imprint ? 'Anbieterkennzeichnung gemäß § 5 DDG' : info ? 'Info' : 'Datenschutzerklärung';
   let content: string;
   if (imprint) {
-    content = `<h2>Anbieter und Kontakt</h2><p>${escapeHtml(env.PRIVACY_CONTROLLER ?? 'Vom Betreiber noch zu ergänzen')}</p><p>${escapeHtml(env.PRIVACY_ADDRESS ?? 'Vom Betreiber noch zu ergänzen')}</p><p>E-Mail: ${escapeHtml(env.SUPPORT_MAIL ?? 'support@cal11.de')}</p><p>Die Projektsoftware steht unter der European Union Public Licence (EUPL) 1.2. Eingebundene Bibliotheken unterliegen ihren jeweiligen Lizenzen.</p><p>Privat betriebenes Kalender- und Vertretungsplanprojekt. Keine offizielle Verbindung mit dem Gymnasium Olbernhau.</p><p><a href="https://github.com/realrdbr/calX-VP" rel="noopener noreferrer">Quellcode auf GitHub</a></p>`;
+    content = `<h2>Anbieter und Kontakt</h2><p>${escapeHtml(env.PRIVACY_CONTROLLER ?? 'Vom Betreiber noch zu ergänzen')}</p><p>${escapeHtml(env.PRIVACY_ADDRESS ?? 'Vom Betreiber noch zu ergänzen')}</p><p>E-Mail: ${escapeHtml(env.SUPPORT_MAIL ?? 'support@calle.de')}</p><p>Die Projektsoftware steht unter der European Union Public Licence (EUPL) 1.2. Eingebundene Bibliotheken unterliegen ihren jeweiligen Lizenzen.</p><p>Privat betriebenes Kalender- und Vertretungsplanprojekt. Keine offizielle Verbindung mit dem Gymnasium Olbernhau.</p><p><a href="https://github.com/realrdbr/calX-VP" rel="noopener noreferrer">Quellcode auf GitHub</a></p>`;
   } else if (info || infoAckRequired) {
     const data = options.infoData ?? INFO;
     content = data.paragraphs.map(paragraph => `<p>${escapeHtml(paragraph)}</p>`).join('');
-    content += `<p>${escapeHtml(data.supportPrefix)} ${escapeHtml(env.SUPPORT_MAIL ?? 'support@cal11.de')}.</p>`;
+    content += `<p>${escapeHtml(data.supportPrefix)} ${escapeHtml(env.SUPPORT_MAIL ?? 'support@calle.de')}.</p>`;
     content += `<p><a href="${escapeHtml(data.repository)}" rel="noopener noreferrer">Quellcode auf GitHub</a></p><p>${escapeHtml(data.license)}</p>`;
   } else {
     content = legalData(options).map(({ title: heading, body }) =>

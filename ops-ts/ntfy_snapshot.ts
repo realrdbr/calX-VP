@@ -18,7 +18,7 @@ export async function writeNtfySnapshot(
   sourceDirectory = "/var/lib/ntfy",
   output: Writable = process.stdout,
 ): Promise<void> {
-  const temporary = await mkdtemp(join(tmpdir(), "cal11-ntfy-snapshot-"));
+  const temporary = await mkdtemp(join(tmpdir(), "calle-ntfy-snapshot-"));
   await chmod(temporary, 0o700);
   try {
     for (const name of ["auth.db", "cache.db"]) {

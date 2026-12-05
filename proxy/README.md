@@ -3,12 +3,12 @@
 Der Proxy stellt Kalender, Vertretungsplan und ntfy über einen öffentlichen
 Host und Port bereit:
 
-- `https://cal11.de/<username>/calendar`
-- `https://cal11.de/<username>/vp/` (Klassen)
-- `https://cal11.de/<username>/vp/lehrer`
-- `https://cal11.de/<username>/vp/raeume`
-- `https://cal11.de/<username>/vp/abos`
-- `https://cal11.de/<username>/notify/<topic>`
+- `https://calle.de/<username>/calendar`
+- `https://calle.de/<username>/vp/` (Klassen)
+- `https://calle.de/<username>/vp/lehrer`
+- `https://calle.de/<username>/vp/raeume`
+- `https://calle.de/<username>/vp/abos`
+- `https://calle.de/<username>/notify/<topic>`
 
 Kalender, VP und ntfy bleiben interne Dienste. Sämtliche Web-Routen durchlaufen
 den Kalender-Einstieg; der VP- und Kalender-Login teilt Sessions, während
@@ -20,10 +20,10 @@ In `.env` dieselbe öffentliche Origin für Kalender und VP sowie den
 ntfy-Basispfad setzen:
 
 ```dotenv
-CALENDAR_PUBLIC_URL=https://cal11.de
-VERTRETUNGSPLAN_PUBLIC_URL=https://cal11.de
-NTFY_PUBLIC_URL=https://cal11.de/notify
-NTFY_BASE_URL=https://cal11.de
+CALENDAR_PUBLIC_URL=https://calle.de
+VERTRETUNGSPLAN_PUBLIC_URL=https://calle.de
+NTFY_PUBLIC_URL=https://calle.de/notify
+NTFY_BASE_URL=https://calle.de
 NTFY_BEHIND_PROXY=true
 APP_BIND_HOST=127.0.0.1
 COOKIE_SECURE=true
@@ -32,7 +32,7 @@ COOKIE_DOMAIN=
 
 `COOKIE_DOMAIN` bleibt leer: alle Anwendungen laufen auf demselben Host.
 Setze `TLS_EMAIL` für Caddy. Die
-mitgelieferten Proxydateien verwenden `cal11.de` als Beispielhostname; bei
+mitgelieferten Proxydateien verwenden `calle.de` als Beispielhostname; bei
 einem anderen Host müssen sie entsprechend angepasst und die TLS-Zertifikate
 für genau diesen Host eingerichtet werden.
 `NTFY_PUBLIC_URL` enthält den öffentlichen `/notify`-Pfad der App; `NTFY_BASE_URL`
@@ -46,7 +46,7 @@ Die ntfy-App benötigt weiterhin die eigenen Zugangsdaten des Nutzers.
 ## Ports und Start
 
 Die öffentlichen Hostports 80/443 gehören ausschließlich dem Reverse Proxy.
-Alle Webpfade werden an denselben App-Einstieg auf `CAL11_PORT` weitergereicht.
+Alle Webpfade werden an denselben App-Einstieg auf `CALLE_PORT` weitergereicht.
 Die App proxyt VP und ntfy im internen Docker-Netz; Compose veröffentlicht
 keine direkten Host-Ports für diese Backends.
 
@@ -83,7 +83,7 @@ aufgelöst; für Host-nginx bleibt die konkrete Docker-Gateway-Adresse
 freigegeben. Proxy und CDN müssen eingehende Forwarding-Header überschreiben;
 keine ganzen privaten Netze pauschal als vertrauenswürdig konfigurieren.
 
-Die bisherigen öffentlichen Hosts `vp.cal11.de` und `notify.cal11.de` sind
+Die bisherigen öffentlichen Hosts `vp.calle.de` und `notify.calle.de` sind
 nicht mehr Teil der Proxyvorlagen. Alte URLs werden gemäß Migrationsvorgabe
 nicht weitergeleitet.
 

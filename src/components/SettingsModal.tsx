@@ -1,4 +1,5 @@
 import { useState, FormEvent } from 'react';
+import type { CSSProperties } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES } from '../types';
 import { createPrivateCategory, deletePrivateCategory, submitFeedback } from '../lib/api';
 import { X, Check, AlertCircle, Trash2, Plus } from 'lucide-react';
@@ -9,10 +10,9 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   display?: 'modal' | 'page';
-  isAdmin?: boolean;
-  onOpenAdmin?: () => void;
   onLogout?: () => void;
   onThemeModeChange?: (themeMode: 'system' | 'light' | 'dark') => void;
+  onAccentColorChange?: (color: string) => void;
   preferences: UserPreferences;
   hasPin?: boolean;
   initialCourses?: string[];
@@ -31,10 +31,9 @@ export default function SettingsModal({
   isOpen,
   onClose,
   display = 'modal',
-  isAdmin = false,
-  onOpenAdmin,
   onLogout,
   onThemeModeChange,
+  onAccentColorChange,
   preferences,
   hasPin,
   initialCourses = [],
@@ -143,6 +142,7 @@ export default function SettingsModal({
         oldPin.trim() !== '' ? oldPin.trim() : undefined
       );
       onThemeModeChange?.(themeMode);
+      onAccentColorChange?.(accentColor);
       if (!isPage) onClose();
     } catch (reason) {
       setSaveError(reason instanceof Error ? reason.message : 'Einstellungen konnten nicht gespeichert werden.');
@@ -228,7 +228,7 @@ export default function SettingsModal({
     <div
       className={isPage ? 'calle-settings-page' : 'cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4'}
       data-theme={isDark ? 'dark' : 'light'}
-      style={{ '--cal-pink': accentColor } as React.CSSProperties}
+      style={{ '--cal-pink': accentColor } as CSSProperties}
     >
       <div className={isPage ? 'calle-settings-wrap' : 'cal-modal-panel calle-settings-modal'}>
         <header className="calle-set-head">
@@ -311,25 +311,14 @@ export default function SettingsModal({
                   </label>
                 </div>
 
-                {isAdmin && onOpenAdmin && (
-                  <button type="button" className="calle-soft-btn" onClick={onOpenAdmin}>
-                    Administration öffnen
-                  </button>
-                )}
               </div>
             )}
 
             {activeTab === 'design' && (
               <div className="calle-set-card">
-                <div className="calle-set-intro">
-                  <h3>Aussehen</h3>
-                  <p>Farbmodus, Akzentfarbe und eigene Kategoriefarben.</p>
-                </div>
-
                 <div className="calle-set-row">
                   <div>
                     <strong>Erscheinungsbild</strong>
-                    <small>System, Hell oder Dunkel</small>
                   </div>
                   <div className="calle-seg">
                     {(['system', 'light', 'dark'] as const).map(m => (
@@ -351,7 +340,6 @@ export default function SettingsModal({
                 <div className="calle-set-row">
                   <div>
                     <strong>Akzentfarbe</strong>
-                    <small>Buttons, aktive Tabs & Icon-Akzente</small>
                   </div>
                   <div className="calle-swatches">
                     {ACCENT_PRESETS.map(hex => (
