@@ -1,15 +1,34 @@
-import { useId } from 'react';
+import { useId, type CSSProperties } from 'react';
 
 interface Props {
   className?: string;
   animated?: boolean;
+  withIntro?: boolean;
+  blinking?: boolean;
+  width?: number | string;
+  height?: number | string;
+  onBg?: string;
 }
 
-export default function CalleLogo({ className = '', animated = false }: Props) {
+export default function CalleLogo({
+  className = '',
+  animated = false,
+  withIntro = false,
+  blinking = false,
+  width,
+  height,
+  onBg = 'var(--cal-bg)',
+}: Props) {
   const clipPrefix = `calle-${useId().replace(/:/g, '')}`;
+  const logoStyle: CSSProperties & { '--logo-bg': string } = {
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    '--logo-bg': onBg,
+  };
   return (
     <svg
-      className={`calle-logo ${animated ? 'is-animated' : ''} ${className}`}
+      className={`calle-logo logo ${animated || withIntro ? 'is-animated' : ''} ${withIntro ? 'with-intro' : ''} ${blinking ? 'is-blinking' : ''} ${className}`}
+      style={logoStyle}
       viewBox="0 0 198 80"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
@@ -20,14 +39,14 @@ export default function CalleLogo({ className = '', animated = false }: Props) {
         <clipPath id={`${clipPrefix}-left`}><rect x="0" y="0" width="102" height="80" /></clipPath>
         <clipPath id={`${clipPrefix}-right`}><rect x="133" y="0" width="70" height="80" /></clipPath>
       </defs>
-      <g clipPath={`url(#${clipPrefix}-left)`}>
+      <g clipPath={withIntro ? `url(#${clipPrefix}-left)` : undefined}>
         <g className="letters-left">
           <path d="M44 40.5A13.25 13.25 0 1 0 44 57.5" className="ink" strokeWidth="7.5" strokeLinecap="round" />
           <circle className="ink" cx="70" cy="49" r="13.25" strokeWidth="7.5" />
           <path d="M83.25 35.75v26.5" className="ink" strokeWidth="7.5" strokeLinecap="round" />
         </g>
       </g>
-      <g clipPath={`url(#${clipPrefix}-right)`}>
+      <g clipPath={withIntro ? `url(#${clipPrefix}-right)` : undefined}>
         <g className="letters-right">
           <path d="M149.5 49h25.75a13.25 13.25 0 1 0-3.25 9" className="ink" strokeWidth="7.5" strokeLinecap="round" strokeLinejoin="round" />
         </g>

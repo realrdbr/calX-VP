@@ -175,6 +175,28 @@ test('React plan API serializes Map and Date values and preserves selected class
   });
 });
 
+test('React teacher API keeps lesson data map-shaped when plan loading fails', async () => {
+  const deps = dependencies();
+  deps.data.loadTeacherPageData = async () => {
+    throw new Error('test plan-load failure');
+  };
+
+  await withDependencies(deps, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/student/vp/api/react/teacher?woche=2026-W02`, {
+      headers: { Cookie: 'cal11_vp_session=valid-session' },
+    });
+    assert.equal(response.status, 200);
+    const payload = await response.json() as {
+      availableTeachers: unknown;
+      teacherLessons: unknown;
+      errorMessage: string;
+    };
+    assert.deepEqual(payload.availableTeachers, []);
+    assert.deepEqual(payload.teacherLessons, {});
+    assert.match(payload.errorMessage, /test plan-load failure/);
+  });
+});
+
 test('React VP login keeps the username step, authenticates the PIN, and returns a session cookie', async () => {
   const deps = dependencies();
   deps.store.getLoginIdentity = async (username) => [username, true];

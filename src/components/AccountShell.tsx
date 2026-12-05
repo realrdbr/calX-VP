@@ -29,6 +29,7 @@ export default function AccountShell() {
   const navigate = useNavigate();
   const encodedUsername = encodeURIComponent(username);
   const [vpOnly, setVpOnly] = useState(false);
+  const [accessLoaded, setAccessLoaded] = useState(false);
   const [csrfToken, setCsrfToken] = useState('');
   const [accountStatusError, setAccountStatusError] = useState('');
   const [logoutError, setLogoutError] = useState('');
@@ -57,6 +58,8 @@ export default function AccountShell() {
 
   useEffect(() => {
     let active = true;
+    setAccessLoaded(false);
+    setAccountStatusError('');
     const loadAccount = async () => {
       try {
         const calendarResponse = await fetch(`${calendarUrl}/api/session`, {
@@ -64,9 +67,13 @@ export default function AccountShell() {
           cache: 'no-store',
         });
         if (calendarResponse.ok) {
-          const value = await calendarResponse.json() as { user?: { preferences?: { themeMode?: unknown } } };
+          const value = await calendarResponse.json() as {
+            user?: { preferences?: { themeMode?: unknown }; status?: unknown; vpOnly?: unknown };
+          };
           if (!active) return;
-          setVpOnly(false);
+          const accountIsVpOnly = value.user?.status === 'VP_ONLY' || value.user?.vpOnly === true;
+          setVpOnly(accountIsVpOnly);
+          setAccessLoaded(true);
           const savedTheme = value.user?.preferences?.themeMode;
           if (isThemeMode(savedTheme)) setThemeModeState(savedTheme);
           return;
@@ -89,6 +96,7 @@ export default function AccountShell() {
         };
         if (!active) return;
         setVpOnly(Boolean(value.user?.vpOnly));
+        setAccessLoaded(true);
         if (typeof value.csrfToken === 'string') setCsrfToken(value.csrfToken);
       } catch (reason) {
         if (active) {
@@ -104,6 +112,14 @@ export default function AccountShell() {
     setThemeModeState(next);
     localStorage.setItem(`calle-theme:${username}`, next);
   }, [username]);
+  const homeUrl = vpOnly ? vpUrl : calendarUrl;
+  const vpNavigationActive = vpRoute && (!notificationRoute || vpOnly);
+
+  useEffect(() => {
+    if (accessLoaded && vpOnly && !vpRoute) {
+      navigate(vpUrl, { replace: true });
+    }
+  }, [accessLoaded, navigate, vpOnly, vpRoute, vpUrl]);
 
   const logout = async () => {
     if (logoutBusy) return;
@@ -137,14 +153,14 @@ export default function AccountShell() {
   return (
     <div className="account-shell" data-theme={isDark ? 'dark' : 'light'}>
       <aside className="account-sidebar">
-        <Link className="account-brand" to={calendarUrl} aria-label="calle – Kalender">
-          <CalleLogo className="account-logo" />
+        <Link className="account-brand" to={homeUrl} aria-label={vpOnly ? 'calle – Vertretungsplan' : 'calle – Kalender'}>
+          <CalleLogo className="account-logo" onBg="var(--shell-bg)" />
         </Link>
         <nav className="account-nav" aria-label="Hauptnavigation">
-          {!vpOnly && <Link className={`account-nav-link${!vpRoute ? ' is-active' : ''}`} to={calendarUrl}><CalleIcon name="calendar" />Kalender</Link>}
-          {VERTRETUNGSPLAN_ENABLED && !vpOnly && <Link className={`account-nav-link${vpRoute && !notificationRoute ? ' is-active' : ''}`} to={vpUrl}><CalleIcon name="plan" />Vertretungsplan</Link>}
-          {VERTRETUNGSPLAN_ENABLED && <Link className={`account-nav-link${notificationRoute ? ' is-active' : ''}`} to={notificationsUrl}><CalleIcon name="notifications" />Benachrichtigungen</Link>}
-          {!vpOnly && <Link className={`account-nav-link${location.pathname === settingsUrl || location.pathname === `/${encodedUsername}/admin` ? ' is-active' : ''}`} to={settingsUrl}><CalleIcon name="settings" />Einstellungen</Link>}
+          {accessLoaded && !vpOnly && <Link className={`account-nav-link${!vpRoute ? ' is-active' : ''}`} to={calendarUrl}><CalleIcon name="calendar" />Kalender</Link>}
+          {accessLoaded && VERTRETUNGSPLAN_ENABLED && <Link className={`account-nav-link${vpNavigationActive ? ' is-active' : ''}`} to={vpUrl}><CalleIcon name="plan" />Vertretungsplan</Link>}
+          {accessLoaded && VERTRETUNGSPLAN_ENABLED && !vpOnly && <Link className={`account-nav-link${notificationRoute ? ' is-active' : ''}`} to={notificationsUrl}><CalleIcon name="notifications" />Benachrichtigungen</Link>}
+          {accessLoaded && !vpOnly && <Link className={`account-nav-link${location.pathname === settingsUrl || location.pathname === `/${encodedUsername}/admin` ? ' is-active' : ''}`} to={settingsUrl}><CalleIcon name="settings" />Einstellungen</Link>}
         </nav>
         <div className="account-sidebar-bottom">
           <nav className="account-legal-links" aria-label="Rechtliches">

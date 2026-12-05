@@ -30,13 +30,19 @@ export default function AccountPage() {
       setPageError('');
       try {
         const sharedSession = await fetchCurrentSession();
-        const sessionUsername = sharedSession?.user?.username as string | undefined;
+        const sessionUser = sharedSession?.user as User | undefined;
+        const sessionUsername = sessionUser?.username;
         if (sessionUsername) {
           if (sessionUsername.toLowerCase() !== username.toLowerCase()) {
-            navigate(`/${encodeURIComponent(sessionUsername)}/calendar`, { replace: true });
+            const destination = sessionUser.status === 'VP_ONLY' ? 'vp/' : 'calendar';
+            navigate(`/${encodeURIComponent(sessionUsername)}/${destination}`, { replace: true });
             return;
           }
-          if (active) setUser(sharedSession.user as User);
+          if (sessionUser.status === 'VP_ONLY') {
+            navigate(`/${encodeURIComponent(sessionUsername)}/vp/`, { replace: true });
+            return;
+          }
+          if (active) setUser(sessionUser);
           return;
         }
 
@@ -157,7 +163,7 @@ export default function AccountPage() {
   };
 
   if (loading) {
-    return <div className="account-page-status" role="status">Kalender wird geladen …</div>;
+    return <div className="account-page-status" role="status">Konto wird geladen …</div>;
   }
 
   if (isBlocked) {

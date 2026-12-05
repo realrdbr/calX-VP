@@ -19,7 +19,9 @@ test('login return path rejects external and other-account destinations', () => 
 
 test('VP-only accounts always return to the VP and honor feature availability', () => {
   assert.equal(getAccountDestination('Mia', '/Mia/settings', true, true, origin), '/Mia/vp/');
-  assert.equal(getAccountDestination('Mia', '/Mia/vp', true, false, origin), '/Mia/calendar');
+  assert.equal(getAccountDestination('Mia', '/Mia/calendar', true, true, origin), '/Mia/vp/');
+  assert.equal(getAccountDestination('Mia', '/Mia/vp/abos', true, true, origin), '/Mia/vp/');
+  assert.equal(getAccountDestination('Mia', '/Mia/vp', true, false, origin), '/Mia/vp/');
 });
 
 test('calendar API requests keep the username prefix across client-side app routes', () => {

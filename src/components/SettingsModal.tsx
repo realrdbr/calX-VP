@@ -263,31 +263,23 @@ export default function SettingsModal({
   return (
     <div className={isPage ? `settings-page ${theme.bgModal} ${theme.textMain}` : `cal-modal fixed inset-0 z-50 flex items-center justify-center ${theme.overlay} p-3 sm:p-4`}>
       <div
-        className={`cal-modal-panel ${theme.bgModal} ${isPage ? 'settings-page-panel' : 'shadow-lg w-full max-w-[880px] max-h-[92vh] border rounded-lg'} ${theme.border} flex flex-col md:flex-row overflow-hidden`}
+        className={`cal-modal-panel ${theme.bgModal} ${isPage ? 'settings-page-panel' : 'shadow-lg w-full max-w-[880px] max-h-[92vh] border rounded-lg'} ${theme.border} flex flex-col overflow-hidden`}
       >
-        {/* MOBILE TOP HEADER */}
-        <div className={`flex items-center justify-between px-4 py-3.5 border-b ${theme.border} md:hidden ${theme.bgSidebar}`}>
-          <div className="flex items-center gap-2">
-            <span className={`font-bold text-base ${theme.textMain}`}>Einstellungen</span>
-          </div>
+        <div className={`flex items-center justify-between px-4 sm:px-6 py-3.5 border-b ${theme.border} ${theme.bgModal}`}>
+          <h2 className={`font-bold text-lg ${theme.textMain}`}>Einstellungen</h2>
           <button
             type="button"
             onClick={isPage ? onClose : requestClose}
-            aria-label="Schließen"
+            aria-label={isPage ? 'Zurück' : 'Schließen'}
             className={`p-1.5 rounded-lg ${theme.bgHover} ${theme.textMuted} hover:${theme.textMain} transition-colors`}
           >
             {isPage ? <span className="settings-back-label">Zurück</span> : <X className="w-5 h-5" />}
           </button>
         </div>
 
-        {/* SIDEBAR TABS */}
         <div
-          className={`w-full md:w-60 ${theme.bgSidebar} border-b md:border-b-0 md:border-r ${theme.border} flex flex-row md:flex-col shrink-0 overflow-x-auto p-1.5 md:p-3 gap-1`}
+          className={`w-full ${theme.bgSidebar} border-b ${theme.border} flex flex-row shrink-0 overflow-x-auto p-2 sm:px-4 gap-1.5`}
         >
-          <div className={`hidden md:block px-3 py-3 font-bold text-lg ${theme.textMain} border-b ${theme.border} mb-2`}>
-            Einstellungen
-          </div>
-
           {tabList.map((tab) => {
             const isActive = activeTab === tab.id;
             return (
@@ -295,7 +287,8 @@ export default function SettingsModal({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center justify-center md:justify-start px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl transition-all whitespace-nowrap ${
+                aria-pressed={isActive}
+                className={`flex shrink-0 items-center justify-center px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-full transition-all whitespace-nowrap ${
                   isActive
                     ? 'shadow-xs border'
                     : `${theme.textMuted} ${theme.bgHover} border border-transparent`
@@ -314,26 +307,11 @@ export default function SettingsModal({
 
         {/* CONTENT & FORM AREA */}
         <div className="flex-1 flex flex-col min-h-0">
-          {/* DESKTOP TOP HEADER */}
-          <div className={`hidden md:flex items-center justify-between px-6 py-4 border-b ${theme.border} ${theme.bgModal}`}>
-            <h2 className={`text-base font-bold ${theme.textMain}`}>
-              {tabList.find((t) => t.id === activeTab)?.label}
-            </h2>
-            <button
-              type="button"
-              onClick={isPage ? onClose : requestClose}
-              aria-label="Schließen"
-              className={`p-1.5 rounded-lg ${theme.bgHover} ${theme.textFaint} hover:${theme.textMain} transition-colors`}
-            >
-              {isPage ? <span className="settings-back-label">Zurück zum Kalender</span> : <X className="w-5 h-5" />}
-            </button>
-          </div>
-
           <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 md:p-8">
               {/* TAB 1: KURSE */}
               {activeTab === 'kurse' && (
-                <div className="space-y-4 animate-in fade-in duration-200">
+                <div className="settings-tab-content space-y-4 animate-in fade-in duration-200">
                   <div className="mb-2">
                     <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain}`}>Kurswahl</h3>
                     <p className={`text-xs sm:text-sm ${theme.textFaint} mt-1`}>
@@ -349,7 +327,7 @@ export default function SettingsModal({
 
               {/* TAB 2: SICHERHEIT */}
               {activeTab === 'allgemein' && (
-                <div className="space-y-6 animate-in fade-in duration-200">
+                <div className="settings-tab-content space-y-6 animate-in fade-in duration-200">
                   <div>
                     <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain} mb-1`}>Sicherheit</h3>
                     <p className={`text-xs sm:text-sm ${theme.textFaint}`}>
@@ -404,7 +382,7 @@ export default function SettingsModal({
 
               {/* TAB 3: AUSSEHEN */}
               {activeTab === 'design' && (
-                <div className="space-y-6 animate-in fade-in duration-200 max-w-lg">
+                <div className="settings-tab-content space-y-6 animate-in fade-in duration-200 max-w-lg">
                   <div>
                     <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain}`}>Aussehen</h3>
                   </div>
@@ -511,7 +489,7 @@ export default function SettingsModal({
               )}
 
               {activeTab === 'kategorien' && (
-                <div className="space-y-5 animate-in fade-in duration-200 max-w-lg">
+                <div className="settings-tab-content space-y-5 animate-in fade-in duration-200 max-w-lg">
                   <div>
                     <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain}`}>Private Kategorien</h3>
                     <p className={`text-xs sm:text-sm ${theme.textFaint} mt-1`}>Nur du kannst diese Kategorien und ihre Termine sehen. Maximal 5 Kategorien.</p>
@@ -541,7 +519,7 @@ export default function SettingsModal({
 
               {/* TAB 5: KRITIK */}
               {activeTab === 'feedback' && (
-                <div className="space-y-5 animate-in fade-in duration-200 max-w-lg">
+                <div className="settings-tab-content space-y-5 animate-in fade-in duration-200 max-w-lg">
                   <div>
                     <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain} mb-1`}>Kritik</h3>
                     <p className={`text-xs sm:text-sm ${theme.textFaint}`}>

@@ -41,7 +41,6 @@
 .account-logo { width: 104px; height: 43px; }
 .account-nav { display: grid; gap: 3px; }
 .account-nav-link {
-  --cut-c: transparent;
   display: flex;
   min-height: 42px;
   align-items: center;
@@ -52,13 +51,17 @@
   font-size: 14px;
   font-weight: 650;
   text-decoration: none;
-  transition: background .15s ease, color .15s ease;
+  transition: background .15s ease, color .15s ease, transform .15s ease;
 }
-.account-nav-link .calle-icon { width: 19px; height: 19px; flex: none; }
-.account-nav-link:hover { --cut-c: var(--shell-field); background: var(--shell-field); color: var(--shell-text); }
-.account-nav-link.is-active { --cut-c: var(--cal-pink); background: var(--cal-pink); color: #fff; }
-.account-nav-link.is-active .ac { stroke: #fff; }
-.account-nav-link.is-active .ac-f { fill: #fff; }
+.account-nav-link .calle-icon { width: 19px; height: 19px; flex: none; transition: transform .18s ease; }
+.account-nav-link:hover { transform: translateX(2px); background: var(--shell-field); color: var(--shell-text); }
+.account-nav-link:hover .calle-icon { transform: scale(1.08); }
+.account-nav-link.is-active {
+  background: color-mix(in srgb, var(--cal-pink) 12%, var(--shell-surface));
+  color: var(--shell-text);
+}
+.account-nav-link.is-active .ac { stroke: var(--cal-pink); }
+.account-nav-link.is-active .ac-f { fill: var(--cal-pink); }
 .account-sidebar-bottom { display: grid; gap: 12px; margin-top: auto; }
 .account-legal-links { display: grid; gap: 2px; padding: 12px 10px; border-top: 1px solid var(--shell-border); }
 .account-legal-links a {

@@ -7,7 +7,7 @@ export function getAccountDestination(
 ): string {
   const accountPath = `/${encodeURIComponent(username)}`;
   const calendarPath = `${accountPath}/calendar`;
-  if (vpOnly) return vpEnabled ? `${accountPath}/vp/` : calendarPath;
+  if (vpOnly) return `${accountPath}/vp/`;
   if (!requestedPath) return calendarPath;
 
   try {

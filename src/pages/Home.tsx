@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { checkUser, registerUser, loginUser, loginVpUser, fetchCurrentSession, fetchLoginLockSeconds } from '../lib/api';
 import { saveStoredSession } from '../lib/auth';
 import { getAccountDestination } from '../lib/accountNavigation';
-import { ArrowRight, ChevronLeft, AlertCircle } from 'lucide-react';
+import { ArrowRight, ChevronLeft, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import AuthFooter from '../components/AuthFooter';
 import LoginLockNotice from '../components/LoginLockNotice';
 import CalleLogo from '../components/CalleLogo';
@@ -17,6 +17,7 @@ export default function Home() {
   const requestedPath = initialQuery.get('next');
   const [name, setName] = useState(initialQuery.get('username') ?? '');
   const [pin, setPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [vpOnly, setVpOnly] = useState(false);
   const [error, setError] = useState('');
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -24,7 +25,23 @@ export default function Home() {
   const [lockUntil, setLockUntil] = useState<number | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
   const pinSubmission = useRef(false);
+  const [logoBlinking, setLogoBlinking] = useState(false);
+  const logoBlinkTimer = useRef<number | null>(null);
   const lockSeconds = lockUntil === null ? 0 : Math.max(0, Math.ceil((lockUntil - clockNow) / 1000));
+
+  const triggerLogoBlink = () => {
+    setLogoBlinking(false);
+    if (logoBlinkTimer.current !== null) window.clearTimeout(logoBlinkTimer.current);
+    window.requestAnimationFrame(() => setLogoBlinking(true));
+    logoBlinkTimer.current = window.setTimeout(() => {
+      setLogoBlinking(false);
+      logoBlinkTimer.current = null;
+    }, 320);
+  };
+
+  useEffect(() => () => {
+    if (logoBlinkTimer.current !== null) window.clearTimeout(logoBlinkTimer.current);
+  }, []);
 
   const startLockCountdown = (seconds: number) => {
     setClockNow(Date.now());
@@ -134,7 +151,9 @@ export default function Home() {
         setVpOnly(accountIsVpOnly);
         if (check.requiresPin) {
           setStep(2);
+          triggerLogoBlink();
         } else {
+          triggerLogoBlink();
           await completeLogin(name.trim(), undefined, accountIsVpOnly);
         }
       } else {
@@ -170,6 +189,7 @@ export default function Home() {
   const submitPin = async () => {
     if (pinSubmission.current || pin.length !== 4 || loading || lockSeconds > 0) return;
     pinSubmission.current = true;
+    triggerLogoBlink();
     setError('');
     setLoading(true);
     try {
@@ -196,9 +216,8 @@ export default function Home() {
     <div className="auth-page">
       <main className="auth-card">
         <header className="auth-heading">
-          <CalleLogo className="auth-logo" animated />
+          <CalleLogo className="auth-logo" withIntro blinking={logoBlinking} />
           <h1>Jahrgangskalender</h1>
-          <p>Dein Schulalltag auf einen Blick.</p>
         </header>
 
         <div className="auth-content">
@@ -210,7 +229,7 @@ export default function Home() {
           )}
 
           {step !== 3 ? (
-            <form onSubmit={step === 2 ? handleLoginWithPin : handleNext} className={`auth-form ${step === 2 ? 'is-validated' : ''}`}>
+            <form onSubmit={step === 2 ? handleLoginWithPin : handleNext} className={`auth-form ${step === 2 ? 'is-validated' : ''} ${error && lockSeconds <= 0 ? 'has-error' : ''}`}>
               <div className="auth-field">
                 <CalleIcon name="user" />
                 <input
@@ -219,9 +238,11 @@ export default function Home() {
                   value={name}
                   onChange={(e) => {
                     setName(e.target.value);
+                    setError('');
                     if (step === 2) {
                       setStep(1);
                       setPin('');
+                      setShowPin(false);
                       setError('');
                       setVpOnly(false);
                     }
@@ -251,9 +272,10 @@ export default function Home() {
                   <div className="auth-field">
                     <CalleIcon name="lock" />
                     <input
-                      type="password"
+                      type={showPin ? 'text' : 'password'}
                       id="pin"
                       maxLength={4}
+                      inputMode="numeric"
                       value={pin}
                       onChange={(e) => {
                         setPin(e.target.value.replace(/\D/g, '').slice(0, 4));
@@ -265,6 +287,15 @@ export default function Home() {
                       autoFocus
                       disabled={lockSeconds > 0}
                     />
+                    <button
+                      type="button"
+                      className="auth-visibility"
+                      aria-label={showPin ? 'PIN verbergen' : 'PIN anzeigen'}
+                      aria-pressed={showPin}
+                      onClick={() => setShowPin(value => !value)}
+                    >
+                      {showPin ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                    </button>
                   </div>
                   <button
                     type="submit"

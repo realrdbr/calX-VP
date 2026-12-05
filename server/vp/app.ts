@@ -1596,6 +1596,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           weekPlans: jsonSafe(pageData.weekPlans),
           nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
           availableTeachers: [],
+          teacherLessons: {},
           errorMessage: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
           csrfToken: session.csrf_token,
         }, 200, headers);
