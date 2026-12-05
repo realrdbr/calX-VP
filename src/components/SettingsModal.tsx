@@ -2,6 +2,8 @@ import { useState, FormEvent } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES } from '../types';
 import { createPrivateCategory, deletePrivateCategory, submitFeedback } from '../lib/api';
 import { X, Check, AlertCircle, Trash2, Plus } from 'lucide-react';
+import LegalLinks from './LegalLinks';
+import CalleIcon from './CalleIcon';
 
 interface Props {
   isOpen: boolean;
@@ -9,6 +11,7 @@ interface Props {
   display?: 'modal' | 'page';
   isAdmin?: boolean;
   onOpenAdmin?: () => void;
+  onLogout?: () => void;
   onThemeModeChange?: (themeMode: 'system' | 'light' | 'dark') => void;
   preferences: UserPreferences;
   hasPin?: boolean;
@@ -22,12 +25,15 @@ interface Props {
   onCategoriesChanged?: () => Promise<void> | void;
 }
 
+const ACCENT_PRESETS = ['#f42b6a', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6'];
+
 export default function SettingsModal({
   isOpen,
   onClose,
   display = 'modal',
   isAdmin = false,
   onOpenAdmin,
+  onLogout,
   onThemeModeChange,
   preferences,
   hasPin,
@@ -51,35 +57,34 @@ export default function SettingsModal({
   const [categoryColor, setCategoryColor] = useState('#64748b');
   const [categoryError, setCategoryError] = useState('');
 
-  // Feedback state
   const [feedbackText, setFeedbackText] = useState('');
   const [feedbackStatus, setFeedbackStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const isPage = display === 'page';
 
-  // Design / Allgemein State
   const [darkMode, setDarkMode] = useState(preferences.darkMode);
   const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>(preferences.themeMode || 'system');
-  const [accentColor, setAccentColor] = useState(preferences.accentColor);
+  const [accentColor, setAccentColor] = useState(preferences.accentColor || '#f42b6a');
   const [colorKlausur, setColorKlausur] = useState(preferences.colorKlausur || '#e65176');
   const [colorHausaufgabe, setColorHausaufgabe] = useState(preferences.colorHausaufgabe || '#59b3cb');
   const [colorSonstiges, setColorSonstiges] = useState(preferences.colorSonstiges || '#3d60c7');
   const [colorFerien, setColorFerien] = useState(preferences.colorFerien || '#f1c40f');
-  
-  // Category colors map (holds ONLY explicit user custom overrides)
-  const [categoryColors, setCategoryColors] = useState<Record<string, string>>(() => {
-    return preferences.categoryColors ? { ...preferences.categoryColors } : {};
-  });
+  const [categoryColors, setCategoryColors] = useState<Record<string, string>>(() =>
+    preferences.categoryColors ? { ...preferences.categoryColors } : {}
+  );
 
   const [oldPin, setOldPin] = useState('');
   const [newPin, setNewPin] = useState('');
 
-  // Courses State - normalize legacy IDs like 'Chor' -> 'CHO'
   const normalizedInitial = (initialCourses || []).map(id => id === 'Chor' ? 'CHO' : id);
   const [selectedCourses, setSelectedCourses] = useState<Set<string>>(new Set(normalizedInitial));
 
   if (!isOpen) return null;
+
+  const isDark = themeMode === 'system'
+    ? (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+    : themeMode === 'dark';
 
   const requestClose = () => {
     if (forcePinChange) {
@@ -93,12 +98,7 @@ export default function SettingsModal({
   const toggleCourse = (id: string) => {
     const targetId = id === 'Chor' ? 'CHO' : id;
     const newSelected = new Set<string>();
-    
-    selectedCourses.forEach(item => {
-      const norm = item === 'Chor' ? 'CHO' : item;
-      newSelected.add(norm);
-    });
-
+    selectedCourses.forEach(item => newSelected.add(item === 'Chor' ? 'CHO' : item));
     if (newSelected.has(targetId)) {
       newSelected.delete(targetId);
       if (targetId === 'CHO') newSelected.delete('Chor');
@@ -128,19 +128,19 @@ export default function SettingsModal({
     try {
       await onSave(
         {
-        darkMode,
-        themeMode,
-        accentColor,
-        colorKlausur: categoryColors['KLAUSUR'] || colorKlausur,
-        colorHausaufgabe: categoryColors['HAUSAUFGABE'] || colorHausaufgabe,
-        colorSonstiges: categoryColors['SONSTIGES'] || colorSonstiges,
-        colorFerien: categoryColors['FERIEN'] || colorFerien,
-        categoryColors,
-        forcePinChange: false
-      },
-      newPin.trim() !== '' ? newPin.trim() : undefined,
-      Array.from(selectedCourses),
-      oldPin.trim() !== '' ? oldPin.trim() : undefined
+          darkMode,
+          themeMode,
+          accentColor,
+          colorKlausur: categoryColors['KLAUSUR'] || colorKlausur,
+          colorHausaufgabe: categoryColors['HAUSAUFGABE'] || colorHausaufgabe,
+          colorSonstiges: categoryColors['SONSTIGES'] || colorSonstiges,
+          colorFerien: categoryColors['FERIEN'] || colorFerien,
+          categoryColors,
+          forcePinChange: false
+        },
+        newPin.trim() !== '' ? newPin.trim() : undefined,
+        Array.from(selectedCourses),
+        oldPin.trim() !== '' ? oldPin.trim() : undefined
       );
       onThemeModeChange?.(themeMode);
       if (!isPage) onClose();
@@ -158,11 +158,8 @@ export default function SettingsModal({
       await submitFeedback(username, feedbackText.trim());
       setFeedbackStatus('success');
       setFeedbackText('');
-      setTimeout(() => {
-        setFeedbackStatus('idle');
-      }, 3000);
-    } catch (e) {
-      console.error('Failed to submit feedback:', e);
+      setTimeout(() => setFeedbackStatus('idle'), 3000);
+    } catch {
       setFeedbackStatus('error');
     }
   };
@@ -192,67 +189,34 @@ export default function SettingsModal({
     }
   };
 
-  const lks = allCourses.filter((c) => c.type === 'LK');
-  const gks = allCourses.filter((c) => c.type === 'GK');
-  const ags = allCourses.filter((c) => c.type === 'AG');
+  const lks = allCourses.filter(c => c.type === 'LK');
+  const gks = allCourses.filter(c => c.type === 'GK');
+  const ags = allCourses.filter(c => c.type === 'AG');
 
-  const isDark = themeMode === 'system'
-    ? (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-    : themeMode === 'dark';
-  const theme = {
-    bgModal: isDark ? 'bg-[#1d1d22]' : 'bg-white',
-    bgSidebar: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
-    bgHover: isDark ? 'hover:bg-[#2c2c35]' : 'hover:bg-[#f0f0f3]',
-    bgInput: isDark ? 'bg-[#131317]' : 'bg-white',
-    border: isDark ? 'border-[#2c2c35]' : 'border-[#dcdce3]',
-    borderInput: isDark ? 'border-[#4c4c5c]' : 'border-[#dcdce3]',
-    textMain: isDark ? 'text-[#fff]' : 'text-[#18181b]',
-    textMuted: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
-    textFaint: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
-    overlay: isDark ? 'bg-black/70' : 'bg-black/50'
-  };
-
-  const tabList: Array<{ id: 'kurse' | 'allgemein' | 'design' | 'kategorien' | 'feedback'; label: string }> = [
+  const tabList: Array<{ id: typeof activeTab; label: string }> = [
     { id: 'kurse', label: 'Meine Kurse' },
     { id: 'allgemein', label: hasPin ? 'PIN ändern' : 'PIN vergeben' },
     { id: 'design', label: 'Aussehen' },
-    { id: 'kategorien', label: 'Meine Kategorien' },
+    { id: 'kategorien', label: 'Kategorien' },
     { id: 'feedback', label: 'Kritik' }
   ];
 
   const renderCourseSection = (title: string, courses: Course[]) => (
-    <div className="mb-6">
-      <h4 className={`text-xs font-bold ${theme.textMuted} mb-3 uppercase tracking-wider`}>{title}</h4>
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-        {courses.map((course) => {
+    <div className="calle-set-group">
+      <h4>{title}</h4>
+      <div className="calle-course-grid">
+        {courses.map(course => {
           const isSelected = selectedCourses.has(course.id);
           return (
             <button
               key={course.id}
               type="button"
               onClick={() => toggleCourse(course.id)}
-              className={`text-left p-2.5 rounded-md border transition-colors cursor-pointer ${
-                isSelected
-                  ? 'border-opacity-100 shadow-xs'
-                  : `${isDark ? 'bg-[#222] border-[#383838] hover:border-[#555]' : 'bg-white border-[#e5e7eb] hover:border-[#cbd5e1]'}`
-              }`}
-              style={{
-                backgroundColor: isSelected ? `${accentColor}18` : undefined,
-                borderColor: isSelected ? accentColor : undefined
-              }}
+              className={`calle-course-chip ${isSelected ? 'is-on' : ''}`}
+              style={isSelected ? { borderColor: accentColor, backgroundColor: `${accentColor}1c`, color: accentColor } : undefined}
             >
-              <div
-                className="font-semibold text-sm leading-snug"
-                style={{ color: isSelected ? accentColor : isDark ? '#eee' : '#1f2937' }}
-              >
-                {course.name}
-              </div>
-              <div
-                className={`text-xs mt-0.5 ${isSelected ? 'opacity-90 font-medium' : theme.textFaint}`}
-                style={{ color: isSelected ? accentColor : undefined }}
-              >
-                {course.teacher}
-              </div>
+              <strong>{course.name}</strong>
+              <span>{course.teacher}</span>
             </button>
           );
         })}
@@ -261,339 +225,292 @@ export default function SettingsModal({
   );
 
   return (
-    <div className={isPage ? `settings-page ${theme.bgModal} ${theme.textMain}` : `cal-modal fixed inset-0 z-50 flex items-center justify-center ${theme.overlay} p-3 sm:p-4`}>
-      <div
-        className={`cal-modal-panel ${theme.bgModal} ${isPage ? 'settings-page-panel' : 'shadow-lg w-full max-w-[880px] max-h-[92vh] border rounded-lg'} ${theme.border} flex flex-col overflow-hidden`}
-      >
-        <div className={`flex items-center justify-between px-4 sm:px-6 py-3.5 border-b ${theme.border} ${theme.bgModal}`}>
-          <h2 className={`font-bold text-lg ${theme.textMain}`}>Einstellungen</h2>
-          <button
-            type="button"
-            onClick={isPage ? onClose : requestClose}
-            aria-label={isPage ? 'Zurück' : 'Schließen'}
-            className={`p-1.5 rounded-lg ${theme.bgHover} ${theme.textMuted} hover:${theme.textMain} transition-colors`}
-          >
-            {isPage ? <span className="settings-back-label">Zurück</span> : <X className="w-5 h-5" />}
-          </button>
+    <div
+      className={isPage ? 'calle-settings-page' : 'cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4'}
+      data-theme={isDark ? 'dark' : 'light'}
+      style={{ '--cal-pink': accentColor } as React.CSSProperties}
+    >
+      <div className={isPage ? 'calle-settings-wrap' : 'cal-modal-panel calle-settings-modal'}>
+        <header className="calle-set-head">
+          <div>
+            <h2>Einstellungen</h2>
+            <span className="calle-set-user">{username}</span>
+          </div>
+          {!isPage && (
+            <button type="button" onClick={requestClose} className="calle-set-close" aria-label="Schließen">
+              <X className="w-5 h-5" />
+            </button>
+          )}
+        </header>
+
+        <div className="calle-set-tabs" role="tablist">
+          {tabList.map(t => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.id}
+              className={`calle-set-tab ${activeTab === t.id ? 'is-on' : ''}`}
+              onClick={() => setActiveTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
 
-        <div
-          className={`w-full ${theme.bgSidebar} border-b ${theme.border} flex flex-row shrink-0 overflow-x-auto p-2 sm:px-4 gap-1.5`}
-        >
-          {tabList.map((tab) => {
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                aria-pressed={isActive}
-                className={`flex shrink-0 items-center justify-center px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-full transition-all whitespace-nowrap ${
-                  isActive
-                    ? 'shadow-xs border'
-                    : `${theme.textMuted} ${theme.bgHover} border border-transparent`
-                }`}
-                style={{
-                  backgroundColor: isActive ? `${accentColor}15` : undefined,
-                  borderColor: isActive ? accentColor : 'transparent',
-                  color: isActive ? accentColor : undefined
-                }}
-              >
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* CONTENT & FORM AREA */}
-        <div className="flex-1 flex flex-col min-h-0">
-          <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6 md:p-8">
-              {/* TAB 1: KURSE */}
-              {activeTab === 'kurse' && (
-                <div className="settings-tab-content space-y-4 animate-in fade-in duration-200">
-                  <div className="mb-2">
-                    <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain}`}>Kurswahl</h3>
-                    <p className={`text-xs sm:text-sm ${theme.textFaint} mt-1`}>
-                      Wähle alle deine LKs, GKs und AGs aus, um die zugehörigen Termine im Kalender zu sehen.
-                    </p>
-                  </div>
-
-                  {renderCourseSection('Leistungskurse (LK)', lks)}
-                  {renderCourseSection('Grundkurse (GK)', gks)}
-                  {renderCourseSection('Arbeitsgemeinschaften (AG)', ags)}
+        <form onSubmit={handleSubmit} className="calle-set-form">
+          <div className="calle-set-scroll">
+            {activeTab === 'kurse' && (
+              <div className="calle-set-card">
+                <div className="calle-set-intro">
+                  <h3>Kurswahl</h3>
+                  <p>Wähle deine LKs, GKs und AGs für Kalender und Vertretungsplan.</p>
                 </div>
-              )}
+                {renderCourseSection('Leistungskurse (LK)', lks)}
+                {renderCourseSection('Grundkurse (GK)', gks)}
+                {renderCourseSection('Arbeitsgemeinschaften (AG)', ags)}
+              </div>
+            )}
 
-              {/* TAB 2: SICHERHEIT */}
-              {activeTab === 'allgemein' && (
-                <div className="settings-tab-content space-y-6 animate-in fade-in duration-200">
-                  <div>
-                    <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain} mb-1`}>Sicherheit</h3>
-                    <p className={`text-xs sm:text-sm ${theme.textFaint}`}>
-                      Schütze deinen Kalender-Account mit einem persönlichen PIN-Code.
-                    </p>
-                  </div>
-                  <div className="max-w-xs space-y-4">
-                    {hasPin && !forcePinChange && (
-                      <div>
-                        <label className={`block text-xs sm:text-sm font-semibold ${theme.textMuted} mb-1.5`}>
-                          Aktueller PIN-Code
-                        </label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          pattern="[0-9]{4}"
-                          autoComplete="current-password"
-                          maxLength={4}
-                          value={oldPin}
-                          onChange={(e) => setOldPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
-                          placeholder="••••"
-                          className={`w-full px-4 py-2.5 ${theme.bgInput} border ${theme.borderInput} ${theme.textMain} rounded-xl focus:outline-none transition-colors tracking-[0.5em] text-lg text-center placeholder-opacity-40`}
-                        />
-                      </div>
-                    )}
+            {activeTab === 'allgemein' && (
+              <div className="calle-set-card">
+                <div className="calle-set-intro">
+                  <h3>Sicherheit</h3>
+                  <p>Schütze deinen Account mit einem 4-stelligen PIN-Code.</p>
+                </div>
 
-                    <div>
-                      <label className={`block text-xs sm:text-sm font-semibold ${theme.textMuted} mb-1.5`}>
-                        {forcePinChange ? 'Neue persönliche PIN festlegen' : hasPin ? 'Neuer PIN-Code (optional)' : '4-stelliger PIN-Code festlegen'}
-                      </label>
+                <div className="calle-pin-fields">
+                  {hasPin && !forcePinChange && (
+                    <label className="calle-field">
+                      <span>Aktueller PIN-Code</span>
                       <input
                         type="password"
                         inputMode="numeric"
                         pattern="[0-9]{4}"
-                        autoComplete="new-password"
+                        autoComplete="current-password"
                         maxLength={4}
-                        value={newPin}
-                        onChange={(e) => setNewPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
+                        value={oldPin}
+                        onChange={e => setOldPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
                         placeholder="••••"
-                        className={`w-full px-4 py-2.5 ${theme.bgInput} border ${theme.borderInput} ${theme.textMain} rounded-xl focus:outline-none transition-colors tracking-[0.5em] text-lg text-center placeholder-opacity-40`}
-                        style={{ borderBottomColor: newPin.length > 0 ? accentColor : undefined }}
                       />
-                    </div>
-                    {isAdmin && onOpenAdmin && (
-                      <button type="button" className="settings-admin-link" onClick={onOpenAdmin}>
-                        Administration öffnen
-                      </button>
-                    )}
-                  </div>
+                    </label>
+                  )}
+
+                  <label className="calle-field">
+                    <span>{forcePinChange ? 'Neue persönliche PIN festlegen' : hasPin ? 'Neuer PIN-Code (optional)' : '4-stelliger PIN-Code'}</span>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]{4}"
+                      autoComplete="new-password"
+                      maxLength={4}
+                      value={newPin}
+                      onChange={e => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                    />
+                  </label>
                 </div>
-              )}
 
-              {/* TAB 3: AUSSEHEN */}
-              {activeTab === 'design' && (
-                <div className="settings-tab-content space-y-6 animate-in fade-in duration-200 max-w-lg">
+                {isAdmin && onOpenAdmin && (
+                  <button type="button" className="calle-soft-btn" onClick={onOpenAdmin}>
+                    Administration öffnen
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'design' && (
+              <div className="calle-set-card">
+                <div className="calle-set-intro">
+                  <h3>Aussehen</h3>
+                  <p>Farbmodus, Akzentfarbe und eigene Kategoriefarben.</p>
+                </div>
+
+                <div className="calle-set-row">
                   <div>
-                    <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain}`}>Aussehen</h3>
+                    <strong>Erscheinungsbild</strong>
+                    <small>System, Hell oder Dunkel</small>
                   </div>
-
-                  <div
-                    className={`flex flex-col sm:flex-row sm:items-center justify-between p-4 ${theme.bgInput} rounded-md border ${theme.borderInput} gap-3`}
-                  >
-                    <div className={`text-sm font-bold ${theme.textMain}`}>Erscheinungsbild</div>
-                    
-                    <div
-                      className={`inline-flex p-1 rounded-xl shrink-0 self-start sm:self-auto transition-colors ${
-                        isDark ? 'bg-[#181818] border border-[#333]' : 'bg-[#e5e7eb] border border-[#d1d5db]'
-                      }`}
-                    >
+                  <div className="calle-seg">
+                    {(['system', 'light', 'dark'] as const).map(m => (
                       <button
+                        key={m}
                         type="button"
-                        onClick={() => { setThemeMode('system'); setDarkMode(window.matchMedia('(prefers-color-scheme: dark)').matches); }}
-                        className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                          themeMode === 'system'
-                            ? 'bg-white text-gray-900 shadow-xs'
-                            : `${theme.textMuted} hover:${theme.textMain}`
-                        }`}
-                      >
-                        System
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => { setThemeMode('light'); setDarkMode(false); }}
-                        className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${themeMode === 'light' ? 'bg-white text-gray-900 shadow-xs' : `${theme.textMuted} hover:${theme.textMain}`}`}
-                      >Hell</button>
-                      <button
-                        type="button"
-                        onClick={() => { setThemeMode('dark'); setDarkMode(true); }}
-                        className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                          themeMode === 'dark'
-                            ? 'text-white shadow-xs'
-                            : `${theme.textMuted} hover:${theme.textMain}`
-                        }`}
-                        style={{
-                          backgroundColor: themeMode === 'dark' ? accentColor : 'transparent'
+                        className={themeMode === m ? 'is-on' : ''}
+                        onClick={() => {
+                          setThemeMode(m);
+                          setDarkMode(m === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark');
                         }}
                       >
-                        Dunkel
+                        {m === 'system' ? 'Auto' : m === 'light' ? 'Hell' : 'Dunkel'}
                       </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <h4 className={`font-bold text-xs ${theme.textMuted} mb-3 uppercase tracking-wider`}>
-                      Persönliche Farben
-                    </h4>
-                    <div className="space-y-2.5">
-                      <div
-                        className={`flex items-center justify-between p-3 ${theme.bgInput} rounded-xl border ${theme.borderInput}`}
-                      >
-                        <label className={`text-xs sm:text-sm font-medium ${theme.textMain}`}>Haupt-Akzentfarbe</label>
-                        <input
-                          type="color"
-                          value={accentColor}
-                          onChange={(e) => setAccentColor(e.target.value)}
-                          className="w-8 h-8 cursor-pointer rounded-lg border-0 p-0 bg-transparent"
-                        />
-                      </div>
-
-                      {categories.map(cat => {
-                        const isOverridden = !!categoryColors[cat.id];
-                        const currentColor = categoryColors[cat.id] || cat.color || '#3d60c7';
-
-                        return (
-                          <div
-                            key={cat.id}
-                            className={`flex items-center justify-between p-3 ${theme.bgInput} rounded-xl border ${theme.borderInput}`}
-                          >
-                            <label className={`text-xs sm:text-sm font-medium ${theme.textMain}`}>{cat.name}</label>
-                            
-                            <div className="flex items-center gap-2">
-                              {isOverridden && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const next = { ...categoryColors };
-                                    delete next[cat.id];
-                                    setCategoryColors(next);
-                                  }}
-                                  title="Auf Standard zurücksetzen"
-                                  className={`text-xs ${theme.textFaint} hover:${theme.textMain} underline cursor-pointer`}
-                                >
-                                  Zurücksetzen
-                                </button>
-                              )}
-                              <input
-                                type="color"
-                                value={currentColor}
-                                onChange={(e) => handleCategoryColorChange(cat.id, e.target.value)}
-                                className="w-8 h-8 cursor-pointer rounded-lg border-0 p-0 bg-transparent"
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'kategorien' && (
-                <div className="settings-tab-content space-y-5 animate-in fade-in duration-200 max-w-lg">
-                  <div>
-                    <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain}`}>Private Kategorien</h3>
-                    <p className={`text-xs sm:text-sm ${theme.textFaint} mt-1`}>Nur du kannst diese Kategorien und ihre Termine sehen. Maximal 5 Kategorien.</p>
-                  </div>
-                  {categoryError && <div className="p-3 rounded-md border border-red-300 bg-red-50 text-red-700 text-sm">{categoryError}</div>}
-                  <div className="flex items-end gap-2">
-                    <label className={`flex-1 text-xs font-semibold ${theme.textMuted}`}>Name
-                      <input maxLength={64} value={categoryName} onChange={event => setCategoryName(event.target.value)} className={`mt-1 w-full px-3 py-2 ${theme.bgInput} border ${theme.borderInput} ${theme.textMain} rounded-md`} />
-                    </label>
-                    <label className={`text-xs font-semibold ${theme.textMuted}`}>Farbe
-                      <input type="color" value={categoryColor} onChange={event => setCategoryColor(event.target.value)} className="mt-1 block w-10 h-10 border-0 bg-transparent" />
-                    </label>
-                    <button type="button" disabled={!categoryName.trim() || privateCategories.length >= 5} onClick={handleCreatePrivateCategory} className="h-10 px-3 rounded-md text-white disabled:opacity-40" style={{ backgroundColor: accentColor }}><Plus className="w-4 h-4" /></button>
-                  </div>
-                  <div className="space-y-2">
-                    {privateCategories.map(category => (
-                      <div key={category.id} className={`flex items-center gap-3 p-3 border ${theme.borderInput} rounded-md ${theme.bgInput}`}>
-                        <span className="w-3 h-3 rounded-sm" style={{ backgroundColor: category.color }} />
-                        <span className={`flex-1 text-sm font-semibold ${theme.textMain}`}>{category.name}</span>
-                        <button type="button" onClick={() => handleDeletePrivateCategory(category)} className="p-1.5 text-red-600" aria-label={`${category.name} löschen`}><Trash2 className="w-4 h-4" /></button>
-                      </div>
                     ))}
-                    {!privateCategories.length && <p className={`text-sm ${theme.textFaint}`}>Noch keine privaten Kategorien angelegt.</p>}
                   </div>
                 </div>
-              )}
 
-              {/* TAB 5: KRITIK */}
-              {activeTab === 'feedback' && (
-                <div className="settings-tab-content space-y-5 animate-in fade-in duration-200 max-w-lg">
+                <div className="calle-set-row">
                   <div>
-                    <h3 className={`font-bold text-xl sm:text-2xl ${theme.textMain} mb-1`}>Kritik</h3>
-                    <p className={`text-xs sm:text-sm ${theme.textFaint}`}>
-                      Gib direktes Feedback, melde gefundene Bugs oder schlage neue Funktionen für den Jahrgangskalender vor.
-                    </p>
+                    <strong>Akzentfarbe</strong>
+                    <small>Buttons, aktive Tabs & Icon-Akzente</small>
                   </div>
-
-                  <div className="flex flex-col space-y-3.5">
-                    <label className={`text-xs sm:text-sm font-semibold ${theme.textMuted}`}>
-                      Deine Nachricht (wird als {username} gespeichert)
-                    </label>
-                    <textarea
-                      value={feedbackText}
-                      onChange={(e) => setFeedbackText(e.target.value)}
-                      placeholder="Was läuft noch nicht rund? Welche Features fehlen dir?"
-                      rows={4}
-                      className={`w-full px-4 py-3 ${theme.bgInput} border ${theme.borderInput} ${theme.textMain} rounded-xl focus:outline-none transition-colors resize-none text-sm`}
-                      style={{ borderBottomColor: feedbackText.length > 0 ? accentColor : undefined }}
-                    />
-
-                    <div className="flex items-center gap-3">
+                  <div className="calle-swatches">
+                    {ACCENT_PRESETS.map(hex => (
                       <button
+                        key={hex}
                         type="button"
-                        onClick={handleFeedbackSubmit}
-                        disabled={feedbackStatus === 'sending' || !feedbackText.trim()}
-                        className="py-2.5 px-5 text-white text-xs sm:text-sm font-semibold rounded-xl transition-all disabled:opacity-50 flex items-center gap-2 shadow-xs"
-                        style={{ backgroundColor: accentColor }}
-                      >
-                        {feedbackStatus === 'sending' ? (
-                          'Wird gesendet...'
-                        ) : feedbackStatus === 'success' ? (
-                          <>
-                            <Check className="w-4 h-4" /> Gesendet
-                          </>
-                        ) : (
-                          'Absenden'
-                        )}
-                      </button>
-
-                      {feedbackStatus === 'success' && (
-                        <span className="text-xs text-emerald-600 font-medium">Vielen Dank für deine Rückmeldung!</span>
-                      )}
-                      {feedbackStatus === 'error' && (
-                        <span className="text-xs text-rose-600 font-medium flex items-center gap-1">
-                          <AlertCircle className="w-4 h-4" /> Fehler beim Senden. Bitte erneut versuchen.
-                        </span>
-                      )}
-                    </div>
+                        className={`calle-swatch ${accentColor.toLowerCase() === hex ? 'is-on' : ''}`}
+                        style={{ backgroundColor: hex }}
+                        onClick={() => setAccentColor(hex)}
+                        aria-label={`Akzent ${hex}`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={accentColor}
+                      onChange={e => setAccentColor(e.target.value)}
+                      className="calle-color-input"
+                      title="Eigene Farbe"
+                    />
                   </div>
                 </div>
-              )}
+
+                <div className="calle-set-group">
+                  <h4>Kategoriefarben</h4>
+                  <div className="calle-cat-colors">
+                    {categories.map(cat => {
+                      const isOverridden = !!categoryColors[cat.id];
+                      const currentColor = categoryColors[cat.id] || cat.color || '#3d60c7';
+                      return (
+                        <div key={cat.id} className="calle-set-row">
+                          <span>{cat.name}</span>
+                          <div className="flex items-center gap-2">
+                            {isOverridden && (
+                              <button
+                                type="button"
+                                className="calle-reset-link"
+                                onClick={() => {
+                                  const next = { ...categoryColors };
+                                  delete next[cat.id];
+                                  setCategoryColors(next);
+                                }}
+                              >
+                                Standard
+                              </button>
+                            )}
+                            <input
+                              type="color"
+                              value={currentColor}
+                              onChange={e => handleCategoryColorChange(cat.id, e.target.value)}
+                              className="calle-color-input"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'kategorien' && (
+              <div className="calle-set-card">
+                <div className="calle-set-intro">
+                  <h3>Private Kategorien</h3>
+                  <p>Nur für dich sichtbar. Maximal 5 private Kategorien.</p>
+                </div>
+
+                {categoryError && <div className="calle-err">{categoryError}</div>}
+
+                <div className="calle-cat-add">
+                  <input
+                    maxLength={64}
+                    placeholder="Neue Kategorie…"
+                    value={categoryName}
+                    onChange={e => setCategoryName(e.target.value)}
+                  />
+                  <input
+                    type="color"
+                    value={categoryColor}
+                    onChange={e => setCategoryColor(e.target.value)}
+                    className="calle-color-input"
+                  />
+                  <button
+                    type="button"
+                    className="calle-primary-pill"
+                    disabled={!categoryName.trim() || privateCategories.length >= 5}
+                    onClick={handleCreatePrivateCategory}
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="calle-cat-list">
+                  {privateCategories.map(cat => (
+                    <div key={cat.id} className="calle-set-row">
+                      <span className="flex items-center gap-2 font-semibold">
+                        <i className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: cat.color }} />
+                        {cat.name}
+                      </span>
+                      <button type="button" onClick={() => handleDeletePrivateCategory(cat)} className="text-rose-500 p-1" aria-label={`${cat.name} löschen`}>
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                  {!privateCategories.length && <p className="calle-muted-note">Noch keine privaten Kategorien angelegt.</p>}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'feedback' && (
+              <div className="calle-set-card">
+                <div className="calle-set-intro">
+                  <h3>Kritik & Ideen</h3>
+                  <p>Nachricht wird als {username} gespeichert.</p>
+                </div>
+                <textarea
+                  value={feedbackText}
+                  onChange={e => setFeedbackText(e.target.value)}
+                  placeholder="Was läuft noch nicht rund? Welche Features fehlen dir?"
+                  rows={4}
+                  className="calle-textarea"
+                />
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleFeedbackSubmit}
+                    disabled={feedbackStatus === 'sending' || !feedbackText.trim()}
+                    className="calle-primary-pill"
+                  >
+                    {feedbackStatus === 'sending' ? 'Sendet…' : feedbackStatus === 'success' ? <><Check className="w-4 h-4" /> Gesendet</> : 'Absenden'}
+                  </button>
+                  {feedbackStatus === 'error' && (
+                    <span className="text-xs text-rose-500 flex items-center gap-1"><AlertCircle className="w-4 h-4" /> Fehler beim Senden.</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="calle-set-actions">
+              {saveError && <p className="calle-err">{saveError}</p>}
+              <button type="submit" disabled={saving} className="calle-primary-pill">
+                {saving ? 'Speichert…' : 'Änderungen speichern'}
+              </button>
             </div>
 
-            {/* MODAL FOOTER */}
-            <div className={`flex items-center justify-end p-4 sm:p-5 border-t ${theme.border} ${theme.bgModal} gap-2`}>
-              {saveError && <p className="settings-save-error" role="alert">{saveError}</p>}
-              <button
-                type="button"
-                onClick={requestClose}
-                className={`px-5 py-2.5 text-xs sm:text-sm font-semibold ${theme.textMuted} ${theme.bgHover} rounded-xl transition-colors cursor-pointer`}
-              >
-                {isPage ? 'Verwerfen' : 'Abbrechen'}
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-6 py-2.5 text-xs sm:text-sm font-bold text-white rounded-xl transition-opacity hover:opacity-90 shadow-xs cursor-pointer"
-                style={{ backgroundColor: accentColor }}
-              >
-                {saving ? 'Speichert …' : 'Speichern'}
-              </button>
-            </div>
-          </form>
-        </div>
+            {/* Mobil-Bereich für Abmelden & Rechtliches (da oberes Menü entfällt) */}
+            {isPage && (
+              <div className="calle-set-mobile-foot">
+                {onLogout && (
+                  <button type="button" className="calle-logout-pill" onClick={onLogout}>
+                    <CalleIcon name="logout" />
+                    Abmelden ({username})
+                  </button>
+                )}
+                <LegalLinks themeMode={isDark ? 'dark' : 'light'} />
+              </div>
+            )}
+          </div>
+        </form>
       </div>
     </div>
   );

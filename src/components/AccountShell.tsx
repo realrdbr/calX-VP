@@ -4,7 +4,7 @@ import CalleIcon from './CalleIcon';
 import CalleLogo from './CalleLogo';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import { clearStoredSession } from '../lib/auth';
-import './account-shell.css';
+import BottomDock from './BottomDock';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -41,6 +41,7 @@ export default function AccountShell() {
     const saved = localStorage.getItem(`calle-theme:${username}`);
     return isThemeMode(saved) ? saved : 'system';
   });
+
   const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
   const calendarUrl = `/${encodedUsername}/calendar`;
   const vpUrl = `/${encodedUsername}/vp/`;
@@ -48,13 +49,6 @@ export default function AccountShell() {
   const settingsUrl = `/${encodedUsername}/settings`;
   const vpRoute = useMemo(() => location.pathname.startsWith(`/${encodedUsername}/vp`), [encodedUsername, location.pathname]);
   const notificationRoute = location.pathname.startsWith(notificationsUrl);
-
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const update = () => setSystemPrefersDark(media.matches);
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -108,10 +102,18 @@ export default function AccountShell() {
     return () => { active = false; };
   }, [calendarUrl, encodedUsername, vpUrl]);
 
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const update = () => setSystemPrefersDark(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
   const setThemeMode = useCallback((next: ThemeMode) => {
     setThemeModeState(next);
     localStorage.setItem(`calle-theme:${username}`, next);
   }, [username]);
+
   const homeUrl = vpOnly ? vpUrl : calendarUrl;
   const vpNavigationActive = vpRoute && (!notificationRoute || vpOnly);
 
@@ -152,34 +154,84 @@ export default function AccountShell() {
 
   return (
     <div className="account-shell" data-theme={isDark ? 'dark' : 'light'}>
-      <aside className="account-sidebar">
-        <Link className="account-brand" to={homeUrl} aria-label={vpOnly ? 'calle – Vertretungsplan' : 'calle – Kalender'}>
-          <CalleLogo className="account-logo" onBg="var(--shell-bg)" />
-        </Link>
-        <nav className="account-nav" aria-label="Hauptnavigation">
-          {accessLoaded && !vpOnly && <Link className={`account-nav-link${!vpRoute ? ' is-active' : ''}`} to={calendarUrl}><CalleIcon name="calendar" />Kalender</Link>}
-          {accessLoaded && VERTRETUNGSPLAN_ENABLED && <Link className={`account-nav-link${vpNavigationActive ? ' is-active' : ''}`} to={vpUrl}><CalleIcon name="plan" />Vertretungsplan</Link>}
-          {accessLoaded && VERTRETUNGSPLAN_ENABLED && !vpOnly && <Link className={`account-nav-link${notificationRoute ? ' is-active' : ''}`} to={notificationsUrl}><CalleIcon name="notifications" />Benachrichtigungen</Link>}
-          {accessLoaded && !vpOnly && <Link className={`account-nav-link${location.pathname === settingsUrl || location.pathname === `/${encodedUsername}/admin` ? ' is-active' : ''}`} to={settingsUrl}><CalleIcon name="settings" />Einstellungen</Link>}
+      <aside className="account-sidebar" aria-label="Hauptnavigation">
+        <div className="account-brand">
+          <Link to={homeUrl} aria-label="calle Startseite">
+            <CalleLogo className="account-logo" />
+          </Link>
+        </div>
+
+        <nav className="account-nav">
+          {!vpOnly && (
+            <Link
+              to={calendarUrl}
+              className={`account-nav-link ${!vpRoute && !location.pathname.startsWith(settingsUrl) ? 'is-active' : ''}`}
+            >
+              <CalleIcon name="calendar" />
+              <span>Kalender</span>
+            </Link>
+          )}
+          {VERTRETUNGSPLAN_ENABLED && (
+            <>
+              <Link
+                to={vpUrl}
+                className={`account-nav-link ${vpNavigationActive ? 'is-active' : ''}`}
+              >
+                <CalleIcon name="plan" />
+                <span>Vertretungsplan</span>
+              </Link>
+              <Link
+                to={notificationsUrl}
+                className={`account-nav-link ${notificationRoute ? 'is-active' : ''}`}
+              >
+                <CalleIcon name="notifications" />
+                <span>Mitteilungen</span>
+              </Link>
+            </>
+          )}
+          {!vpOnly && (
+            <Link
+              to={settingsUrl}
+              className={`account-nav-link ${location.pathname.startsWith(settingsUrl) ? 'is-active' : ''}`}
+            >
+              <CalleIcon name="settings" />
+              <span>Einstellungen</span>
+            </Link>
+          )}
         </nav>
+
         <div className="account-sidebar-bottom">
-          <nav className="account-legal-links" aria-label="Rechtliches">
-            <Link to="/impressum">Impressum</Link>
-            <Link to="/datenschutz">Datenschutzerklärung</Link>
-          </nav>
           <div className="account-user-bar">
-            <span className="account-user-name"><CalleIcon name="user" /><span>{username}</span></span>
-            <button type="button" className="account-logout" onClick={() => void logout()} disabled={logoutBusy} aria-label="Abmelden" title="Abmelden">
+            <div className="account-user-name">
+              <CalleIcon name="user" />
+              <span>{username}</span>
+            </div>
+            <button
+              type="button"
+              className="account-logout"
+              onClick={logout}
+              disabled={logoutBusy}
+              title="Abmelden"
+              aria-label="Abmelden"
+            >
               <CalleIcon name="logout" />
             </button>
           </div>
-          {accountStatusError && <p className="account-logout-error" role="status">{accountStatusError}</p>}
-          {logoutError && <p className="account-logout-error" role="alert">{logoutError}</p>}
+          {logoutError && <p className="account-logout-error">{logoutError}</p>}
+          <div className="account-legal-links">
+            <Link to="/info">Info</Link>
+            <Link to="/impressum">Impressum</Link>
+            <Link to="/datenschutz">Datenschutzerklärung</Link>
+          </div>
         </div>
       </aside>
+
       <main className="account-shell-content">
+        {accountStatusError && <p className="account-logout-error">{accountStatusError}</p>}
         <Outlet context={{ username, vpOnly, themeMode, setThemeMode } satisfies AccountShellContext} />
       </main>
+
+      <BottomDock username={username} vpOnly={vpOnly} />
     </div>
   );
 }

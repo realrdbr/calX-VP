@@ -153,7 +153,62 @@ export default function AccountShell() {
 
   return (
     <div className="account-shell" data-theme={isDark ? 'dark' : 'light'}>
+      {/* Desktop-Sidebar (wird auf Mobile automatisch per CSS ausgeblendet) */}
+      <aside className="account-sidebar" aria-label="Hauptnavigation">
+        <div className="account-brand">
+          <Link to={homeUrl} aria-label="calle Startseite">
+            <CalleLogo className="account-logo" />
+          </Link>
+        </div>
+
+        <nav className="account-nav">
+          {!vpOnly && (
+            <Link to={calendarUrl} className={`account-nav-link ${!vpRoute && !location.pathname.startsWith(settingsUrl) ? 'is-active' : ''}`}>
+              <CalleIcon name="calendar" />
+              <span>Kalender</span>
+            </Link>
+          )}
+          {VERTRETUNGSPLAN_ENABLED && (
+            <>
+              <Link to={vpUrl} className={`account-nav-link ${vpNavigationActive ? 'is-active' : ''}`}>
+                <CalleIcon name="plan" />
+                <span>Vertretungsplan</span>
+              </Link>
+              <Link to={notificationsUrl} className={`account-nav-link ${notificationRoute ? 'is-active' : ''}`}>
+                <CalleIcon name="notifications" />
+                <span>Mitteilungen</span>
+              </Link>
+            </>
+          )}
+          {!vpOnly && (
+            <Link to={settingsUrl} className={`account-nav-link ${location.pathname.startsWith(settingsUrl) ? 'is-active' : ''}`}>
+              <CalleIcon name="settings" />
+              <span>Einstellungen</span>
+            </Link>
+          )}
+        </nav>
+
+        <div className="account-sidebar-bottom">
+          <div className="account-user-bar">
+            <div className="account-user-name">
+              <CalleIcon name="user" />
+              <span>{username}</span>
+            </div>
+            <button type="button" className="account-logout" onClick={logout} disabled={logoutBusy} title="Abmelden" aria-label="Abmelden">
+              <CalleIcon name="logout" />
+            </button>
+          </div>
+          {logoutError && <p className="account-logout-error">{logoutError}</p>}
+          <div className="account-legal-links">
+            <Link to="/info">Info</Link>
+            <Link to="/impressum">Impressum</Link>
+            <Link to="/datenschutz">Datenschutzerklärung</Link>
+          </div>
+        </div>
+      </aside>
+
       <main className="account-shell-content">
+        {accountStatusError && <p className="account-logout-error">{accountStatusError}</p>}
         <Outlet context={{ username, vpOnly, themeMode, setThemeMode } satisfies AccountShellContext} />
       </main>
 
