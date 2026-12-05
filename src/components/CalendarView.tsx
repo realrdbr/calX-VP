@@ -73,6 +73,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const [infoAcknowledged, setInfoAcknowledged] = useState(!!user.infoAcknowledged);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isMobileMonthOpen, setIsMobileMonthOpen] = useState(false);
+  const [todayPanelCollapsed, setTodayPanelCollapsed] = useState(false);
   const [adminMode, setAdminMode] = useState(false);
   const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
   const [edgeSwipePreview, setEdgeSwipePreview] = useState<{ edge: EdgeSwipeDirection; distance: number; armed: boolean } | null>(null);
@@ -633,6 +634,31 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   }));
   const allDayHeight = Math.max(48, ...allDayBars.map(bar => (bar.lane + 1) * 44 + 8));
 
+  // Zeitabhängiges Label für die Tagesübersicht (ab 17:00 → nächster Tag, WE → Montag)
+  const SWITCH_HOUR = 17;
+  const panelTarget = useMemo(() => {
+    const now = new Date();
+    let target = new Date(now);
+    if (now.getHours() >= SWITCH_HOUR) target.setDate(target.getDate() + 1);
+    const td = target.getDay(); // 0=So, 6=Sa
+    if (td === 6) target.setDate(target.getDate() + 2);
+    else if (td === 0) target.setDate(target.getDate() + 1);
+    const isToday = target.toDateString() === now.toDateString();
+    const isTomorrow = target.getDate() === now.getDate() + 1 && target.getMonth() === now.getMonth();
+    let label = 'Heute';
+    if (!isToday) {
+      if (target.getDay() === 1 && (now.getDay() === 5 || now.getDay() === 6 || now.getDay() === 0)) label = 'Montag';
+      else if (isTomorrow) label = 'Übersicht Morgen';
+      else label = ['Sonntag','Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag'][target.getDay()];
+    }
+    return { target, label, isToday };
+  }, []);
+
+  const panelTargetKey = format(panelTarget.target, 'yyyy-MM-dd');
+  const panelTargetEvents = calendarEvents
+    .filter(event => event.date <= panelTargetKey && (event.endDate || event.date) >= panelTargetKey)
+    .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+
   return (
     <div className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Main Content */}
@@ -677,7 +703,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
             <div className="mobile-calendar-title">
               <div>
                 <span>Kalender</span>
-                <h1>{format(currentDate, 'MMMM yyyy', { locale: de })}</h1>
+                <span className="mobile-month-name">{format(currentDate, 'MMMM yyyy', { locale: de })}</span>
               </div>
               <div className="mobile-top-actions">
                 {!isReadOnly && (
@@ -804,20 +830,6 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           </section>
 
           <div className="desktop-calendar">
-            <div className="calendar-legend-strip" aria-label="Kalenderlegende">
-              {displayCategories.map(category => (
-                <button
-                  type="button"
-                  className={`calendar-legend-item ${hiddenCategories.has(category.id) ? 'is-off' : ''}`}
-                  key={category.id}
-                  aria-pressed={!hiddenCategories.has(category.id)}
-                  onClick={() => toggleCategory(category.id)}
-                >
-                  <i style={{ backgroundColor: getEventTypeStyle(category.id).backgroundColor }} />
-                  {category.name}
-                </button>
-              ))}
-            </div>
             {edgeSwipePreview && (
               <div
                 className={`pointer-events-none fixed top-1/2 z-[70] grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full text-white shadow-xl ring-1 ring-white/30 transition-[opacity,transform] duration-75 ${
@@ -930,6 +942,20 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
               </div>
             ) : (
               <div className="calendar-month-grid">
+                <div className="calendar-legend-strip calendar-legend-in-grid" aria-label="Kalenderlegende">
+                  {displayCategories.map(category => (
+                    <button
+                      type="button"
+                      className={`calendar-legend-item ${hiddenCategories.has(category.id) ? 'is-off' : ''}`}
+                      key={category.id}
+                      aria-pressed={!hiddenCategories.has(category.id)}
+                      onClick={() => toggleCategory(category.id)}
+                    >
+                      <i style={{ backgroundColor: getEventTypeStyle(category.id).backgroundColor }} />
+                      {category.name}
+                    </button>
+                  ))}
+                </div>
                 <div className={`calendar-month-header ${theme.bgGridHeader}`}>
                   <span className="calendar-month-weeknumber" aria-hidden="true" />
                   {['Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.'].map((day, index) => (
@@ -994,16 +1020,30 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
               </div>
             )}
           </div>
-          <aside className="calendar-today-panel" aria-label="Heutige Tagesübersicht">
+          <aside className={`calendar-today-panel ${todayPanelCollapsed ? 'is-collapsed' : ''}`} aria-label="Tagesübersicht">
             <header className="calendar-today-heading">
-              <span>Heute</span>
-              <h2>{format(todayDate, 'EEEE, d. MMMM', { locale: de })}</h2>
+              <div className="calendar-today-heading-top">
+                <span>{panelTarget.label}</span>
+                <button
+                  type="button"
+                  className="calendar-today-collapse"
+                  onClick={() => setTodayPanelCollapsed(c => !c)}
+                  aria-expanded={!todayPanelCollapsed}
+                  aria-label={todayPanelCollapsed ? 'Tagesübersicht einblenden' : 'Tagesübersicht ausblenden'}
+                  title={todayPanelCollapsed ? 'Einblenden' : 'Ausblenden'}
+                >
+                  <svg viewBox="0 0 24 24" className="collapse-icon"><path d="M9 18l6-6-6-6"/></svg>
+                </button>
+              </div>
+              <strong>{format(panelTarget.target, 'EEEE, d. MMMM', { locale: de })}</strong>
             </header>
+            {!todayPanelCollapsed && (
+            <>
             {loading ? (
               <p className="calendar-today-empty">Termine werden geladen …</p>
-            ) : todayEvents.length ? (
+            ) : panelTargetEvents.length ? (
               <div className="calendar-today-list">
-                {todayEvents.map(event => {
+                {panelTargetEvents.map(event => {
                   const categoryName = categories.find(category => category.id === event.type)?.name;
                   return (
                     <button
@@ -1028,7 +1068,14 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                 })}
               </div>
             ) : (
-              <p className="calendar-today-empty">Heute sind keine Termine eingetragen.</p>
+              <p className="calendar-today-empty">Keine Termine eingetragen.</p>
+            )}
+            {/* VP-Stundenplan (wird über VP-API geladen, hier als Platzhalter) */}
+            <div className="calendar-today-vp">
+              <h3 className="calendar-today-vp-title">Stundenplan</h3>
+              <p className="calendar-today-vp-hint">Vertretungsplan-Daten werden geladen …</p>
+            </div>
+            </>
             )}
           </aside>
         </div>

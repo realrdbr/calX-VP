@@ -1065,7 +1065,7 @@ export default function VpApp() {
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
       <main className="vp-main">
         <header className="vp-page-header">
-          <div><p className="vp-eyebrow">{page === 'subscriptions' ? 'Mitteilungen' : page === 'teacher' ? 'Lehrkräfte' : page === 'rooms' ? 'Räume' : 'Klassen'}</p><h1>{pageTitle}</h1></div>
+          <div><p className="vp-eyebrow">{page === 'subscriptions' ? 'Mitteilungen' : page === 'teacher' ? 'Lehrkräfte' : page === 'rooms' ? 'Räume' : 'Klassen'}</p></div>
         </header>
         {pageError && <p className="vp-error" role="alert">{pageError}</p>}
         {loading && !(page === 'rooms' && (new URLSearchParams(location.search).has('datum') || new URLSearchParams(location.search).get('frei') === '1')) && <div className="vp-loading-inline" role="status">Daten werden geladen …</div>}
@@ -1305,14 +1305,14 @@ function RoomsView({
             <button type="button" onClick={() => onQuery({ frei: '1', datum: freeDate, stunde: String(hour) })}>Freie Räume anzeigen</button>
             <button type="button" className="secondary" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Zum Raumplan</button>
           </section>
-          {data.loading ? <section className="vp-card vp-room-loading" aria-label="Freie Räume"><h2>Freie Räume · {data.hour}. Stunde</h2></section> : (
+{data.loading ? <section className="vp-card vp-room-loading" aria-label="Freie Räume"><strong>Freie Räume · {data.hour}. Stunde</strong></section> : (
             data.errorMessage ? (
               <section className="vp-room-error" role="alert">
                 <p>{data.errorMessage}</p>
                 <button type="button" onClick={onRetry}>Erneut versuchen</button>
               </section>
             ) : <section className="vp-card">
-              <h2>Freie Räume · {data.hour}. Stunde</h2>
+              <strong>Freie Räume · {data.hour}. Stunde</strong>
               <p className="vp-muted">{dateLabel(data.date, true)}{data.planDescription ? ` · ${data.planDescription}` : ''}</p>
               {data.freeRooms?.length ? <div className="vp-room-grid">{data.freeRooms.map(room => <span className="vp-room-card" key={room}>{room}</span>)}</div> : <p className="vp-empty">In dieser Stunde wurde kein freier Raum gefunden.</p>}
             </section>
@@ -1337,6 +1337,8 @@ function SubscriptionsView({
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [copiedTopic, setCopiedTopic] = useState(false);
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({ stunden: true, faecher: false, kalender: false, ntfy: false });
+  const toggleSection = (key: string) => setOpenSections(prev => ({ ...prev, [key]: !prev[key] }));
   const firstClass = data.selectedClasses[0] ?? data.classOptions[0] ?? '';
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -1386,21 +1388,30 @@ function SubscriptionsView({
       {data.error && <p className="vp-error" role="alert">{data.error}</p>}
       <form className="vp-settings-form" onSubmit={event => void submit(event)}>
         <input type="hidden" name="csrf_token" value={csrfToken} />
-        <section className="vp-card vp-settings-card">
-          <div className="vp-card-heading"><p className="vp-eyebrow">Stunden</p><h2>Benachrichtigungen</h2></div>
+        <section className={`vp-card vp-settings-card ${openSections.stunden ? 'is-open' : ''}`}>
+          <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('stunden')} aria-expanded={openSections.stunden}>
+            <div><p className="vp-eyebrow">Stunden</p><strong>Benachrichtigungen</strong></div>
+            <svg className="vp-collapse-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div className="vp-collapse-body">
           <label className="vp-checkbox-row"><input type="checkbox" name="lesson_notifications_enabled" defaultChecked={data.settings.lesson_notifications_enabled} /><span>Stundenbenachrichtigungen aktiv</span></label>
           <div className="vp-time-grid">
             {data.settings.lesson_notification_times.map((time, index) => (
               <label key={`${index}-${time}`}>{index === 0 ? 'Tagesübersicht' : `Nächste Stunde ${index}`}
                 <input type="time" name="lesson_notification_time" defaultValue={time} required step="60" />
-                {index === 0 && <span className="vp-checkbox-row"><input type="checkbox" name="daily_summary_day_before" defaultChecked={data.settings.daily_summary_day_before} /><span>Am Vortag erinnern</span></span>}
+                {index === 0 && <span className="vp-checkbox-row vp-highlight-row"><input type="checkbox" name="daily_summary_day_before" defaultChecked={data.settings.daily_summary_day_before} /><span>Am Vortag erinnern</span></span>}
               </label>
             ))}
           </div>
+          </div>
         </section>
         <section className="vp-settings-grid">
-          <article className="vp-card vp-settings-card">
-            <div className="vp-card-heading"><p className="vp-eyebrow">Fächer</p><h2>Je Klasse</h2></div>
+          <article className={`vp-card vp-settings-card ${openSections.faecher ? 'is-open' : ''}`}>
+            <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('faecher')} aria-expanded={openSections.faecher}>
+              <div><p className="vp-eyebrow">Fächer</p><strong>Je Klasse</strong></div>
+              <svg className="vp-collapse-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <div className="vp-collapse-body">
             <p className="vp-muted">Wähle die Klassen und Fächer aus, für die du Mitteilungen erhalten möchtest.</p>
             <div className="vp-choice-grid">
               {data.classOptions.map(name => <label className="vp-choice" key={name}><input type="checkbox" name="class_name" value={name} defaultChecked={data.selectedClasses.includes(name)} /><span>{name}</span></label>)}
@@ -1420,10 +1431,15 @@ function SubscriptionsView({
               <legend>Lehrkräfte</legend>
               {data.teacherOptions.map(name => <label className="vp-checkbox-row" key={name}><input type="checkbox" name="teacher_name" value={name} defaultChecked={data.selectedTeachers.includes(name)} /><span>{name}</span></label>)}
             </fieldset>
+            </div>
           </article>
           {!data.user?.vpOnly && (
-            <article className="vp-card vp-settings-card">
-              <div className="vp-card-heading"><p className="vp-eyebrow">Kalender</p><h2>Erinnerungen</h2></div>
+            <article className={`vp-card vp-settings-card ${openSections.kalender ? 'is-open' : ''}`}>
+              <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('kalender')} aria-expanded={openSections.kalender}>
+                <div><p className="vp-eyebrow">Kalender</p><strong>Erinnerungen</strong></div>
+                <svg className="vp-collapse-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div className="vp-collapse-body">
               <label className="vp-checkbox-row"><input type="checkbox" name="calendar_notifications_enabled" defaultChecked={data.settings.calendar_notifications_enabled} /><span>Kalender-Benachrichtigungen aktiv</span></label>
               {data.eventTypeOptions.map(option => (
                 <div className="vp-event-setting" key={option.id}>
@@ -1432,11 +1448,16 @@ function SubscriptionsView({
                   <label>Tage vorher<input type="number" min="0" max="30" name={`calendar_notification_days_before__${encodeURIComponent(option.id)}`} defaultValue={data.settings.calendar_notification_days_before_by_type?.[option.id] ?? data.settings.calendar_notification_days_before} required /></label>
                 </div>
               ))}
+              </div>
             </article>
           )}
         </section>
-        <section className="vp-card vp-settings-card">
-          <div className="vp-card-heading"><p className="vp-eyebrow">ntfy</p><h2>App verbinden</h2></div>
+        <section className={`vp-card vp-settings-card ${openSections.ntfy ? 'is-open' : ''}`}>
+          <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('ntfy')} aria-expanded={openSections.ntfy}>
+            <div><p className="vp-eyebrow">ntfy</p><strong>App verbinden</strong></div>
+            <svg className="vp-collapse-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div className="vp-collapse-body">
           <div className="vp-ntfy-topic-row">
             <div className="vp-ntfy-topic-value">
               <span>Dein ntfy-Topic</span>
@@ -1454,6 +1475,7 @@ function SubscriptionsView({
           </div>
           <p><a href={`${data.ntfy.publicUrl.replace(/\/+$/, '')}/${encodeURIComponent(data.ntfy.topic)}`} target="_blank" rel="noreferrer">Abonnement-Adresse öffnen</a></p>
           <button type="button" className="vp-secondary-button" disabled={busy} onClick={() => void sendTest()}>Testbenachrichtigung senden</button>
+          </div>
         </section>
         <div className="vp-save-row"><button type="submit" disabled={busy}>{busy ? 'Wird gespeichert …' : 'Änderungen speichern'}</button></div>
       </form>
