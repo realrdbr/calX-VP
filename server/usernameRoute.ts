@@ -10,6 +10,18 @@ const vpBootstrapPages = new Set(['/', '/login', '/datenschutz', '/impressum', '
 const vpBootstrapApis = new Set(['/api/check', '/api/login-lock', '/api/session', '/api/legal']);
 const vpReactPages = new Set(['/', '/lehrer', '/raeume', '/abos', '/login', '/pin-aendern']);
 
+export function isAccountReactPageRoute(requestUrl: string): boolean {
+  const pathname = requestUrl.split('?', 1)[0]!;
+  const match = /^\/([^/]+)(?:\/(calendar|settings|admin))?\/?$/.exec(pathname);
+  if (!match) return false;
+  try {
+    const username = decodeURIComponent(match[1]!);
+    return /^[\p{L}\p{N}][\p{L}\p{N}._-]{2,63}$/u.test(username);
+  } catch {
+    return false;
+  }
+}
+
 export function isVpReactPageRoute(requestUrl: string): boolean {
   const route = normalizeUsernameRoute(requestUrl, 'vp');
   return !!route && vpReactPages.has(route.rewrittenUrl.split('?', 1)[0]!);

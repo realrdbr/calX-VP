@@ -1,6 +1,6 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import * as React from 'react';
-import { lazy, Suspense, useLocation } from 'react';
+import { lazy, Suspense } from 'react';
 import Legal from './pages/Legal';
 import Home from './pages/Home';
 import AccountPage from './pages/AccountPage';

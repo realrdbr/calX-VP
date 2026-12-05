@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  isAccountReactPageRoute,
   isSharedVpBootstrapRoute,
   isVpReactPageRequest,
   isVpReactPageRoute,
@@ -8,6 +9,18 @@ import {
   normalizeUsernameRoute,
   prefixRootRelativeUrls,
 } from '../server/usernameRoute.ts';
+
+test('account pages are valid SPA fallback routes without admitting nested paths', () => {
+  assert.equal(isAccountReactPageRoute('/student'), true);
+  assert.equal(isAccountReactPageRoute('/student/'), true);
+  assert.equal(isAccountReactPageRoute('/student/calendar'), true);
+  assert.equal(isAccountReactPageRoute('/student/settings'), true);
+  assert.equal(isAccountReactPageRoute('/student/admin'), true);
+  assert.equal(isAccountReactPageRoute('/student/settings?tab=design'), true);
+  assert.equal(isAccountReactPageRoute('/student/settings/extra'), false);
+  assert.equal(isAccountReactPageRoute('/student/calendar/api/events'), false);
+  assert.equal(isAccountReactPageRoute('/invalid%2Fuser/settings'), false);
+});
 
 test('username routes preserve query strings while stripping only the service prefix', () => {
   assert.deepEqual(normalizeUsernameRoute('/Student/calendar/api/events?week=1', 'calendar'), {

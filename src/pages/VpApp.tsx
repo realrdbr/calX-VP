@@ -868,12 +868,6 @@ export default function VpApp() {
           />
         )}
       </main>
-      <nav className={`vp-mobile-dock${session.user.vpOnly ? ' is-vp-only' : ''}`} aria-label="Schnellnavigation">
-        {!session.user.vpOnly && <Link to={calendarPath}><CalleIcon name="calendar" /><span>Kalender</span></Link>}
-        <Link to={PAGE_PATHS.plan} aria-current={selectedPage === 'plan' ? 'page' : undefined}><CalleIcon name="plan" /><span>Plan</span></Link>
-        <Link to={PAGE_PATHS.subscriptions} aria-current={selectedPage === 'subscriptions' ? 'page' : undefined}><CalleIcon name="notifications" /><span>Mitteilungen</span></Link>
-        <button type="button" onClick={() => setMobileMenuOpen(true)}><CalleIcon name="settings" /><span>Menü</span></button>
-      </nav>
       <InfoModal
         isOpen={infoOpen || !infoAcknowledged}
         required={!infoAcknowledged}

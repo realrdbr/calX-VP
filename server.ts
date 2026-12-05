@@ -4,7 +4,7 @@ import { permitsPinSetupRequest, requiresPersonalPin } from './server/pinPolicy'
 import legalDefaults from './public/legal-defaults.json';
 import privacySections from './public/privacy.json';
 import { setVisibleEventCompletion } from "./server/eventCompletion";
-import { isSharedVpBootstrapRoute, isVpReactPageRequest, isVpReactPageRoute, normalizeNtfyRoute, normalizeUsernameRoute } from './server/usernameRoute';
+import { isAccountReactPageRoute, isSharedVpBootstrapRoute, isVpReactPageRequest, isVpReactPageRoute, normalizeNtfyRoute, normalizeUsernameRoute } from './server/usernameRoute';
 import { attachLocalProxyUpgrades, createLocalServiceProxy } from './server/localServiceProxy';
 import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from './server/sessionCookies';
 import {
@@ -185,7 +185,7 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-      res.setHeader('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-${scriptNonce}'`);
+      res.setHeader('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'nonce-${scriptNonce}'`);
     }
     next();
   });
@@ -1177,7 +1177,8 @@ async function startServer() {
         return res.status(404).type('text/plain').send('Nicht gefunden');
       }
       const isVpReactRoute = isVpReactPageRoute(req.path);
-      if (!['/', '/datenschutz', '/impressum', '/info'].includes(req.path) && !isVpReactRoute
+      const isAccountReactRoute = isAccountReactPageRoute(req.path);
+      if (!['/', '/datenschutz', '/impressum', '/info'].includes(req.path) && !isVpReactRoute && !isAccountReactRoute
         && req.path.split('/').filter(Boolean).length > 1) {
         return res.status(404).type('text/plain').send('Nicht gefunden');
       }
@@ -1199,6 +1200,7 @@ async function startServer() {
       const html = indexHtmlTemplate.includes('</head>')
         ? indexHtmlTemplate.replace('</head>', `${runtimeConfigScript}</head>`)
         : `${runtimeConfigScript}${indexHtmlTemplate}`;
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(html);
     });
