@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "../public/legal-ui.css";
 @import "./calle.css";
+@import "./design.css";
 
 @view-transition { navigation: auto; }
 ::view-transition-old(page-dock) { animation: dock-page-exit .18s ease both; }

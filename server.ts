@@ -1164,6 +1164,26 @@ async function startServer() {
     res.status(400).json({ error: 'Invalid payload' });
   });
 
+  // Free rooms API endpoint
+  app.get('/api/vp-free-rooms', requireAuth, async (req, res) => {
+    try {
+      const date = String(req.query.date || '');
+      const hour = parseInt(String(req.query.hour || ''), 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(hour) || hour < 1 || hour > 12) {
+        return res.status(400).json({ error: 'Invalid date or hour.' });
+      }
+      const runningInDocker = fs.existsSync('/.dockerenv');
+      const publicPort = (process.env.CALLE_PORT || '3000').trim();
+      const vpBase = `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`;
+      const username = String((req as any).authenticatedUser);
+      const vpUrl = `${vpBase}/${encodeURIComponent(username)}/vp/api/raeume/frei?datum=${encodeURIComponent(date)}&stunde=${hour}`;
+      const vpResponse = await fetch(vpUrl, { headers: { Accept: 'application/json' } });
+      if (!vpResponse.ok) return res.status(vpResponse.status).json({ error: 'Free rooms unavailable.' });
+      const data = await vpResponse.json() as { freeRooms?: (string | number)[] };
+      res.json({ rooms: (data.freeRooms || []).map(String) });
+    } catch (err) { console.error('Free rooms fetch failed:', err); res.status(502).json({ error: 'Service unreachable.' }); }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

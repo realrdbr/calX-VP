@@ -1,0 +1,43 @@
+/* ============================================================
+   calle Design Overrides – Layered ON TOP of existing CSS
+   ============================================================ */
+
+/* Add missing design tokens that the existing --cal-* system doesn't cover */
+:root, .account-shell, .cal-app {
+  --chg-bg: #fde4ec;
+  --chg-tx: #9d174d;
+  --today-bg: #fff0f4;
+  --fold: #b4b4c2;
+  --ease: cubic-bezier(.22, 1, .36, 1);
+}
+[data-theme="dark"] {  --chg-bg: #3b1924;  --chg-tx: #ffb3c8;  --today-bg: #2a1a22;  --fold: #9b9ba8; }
+
+/* Icon layer classes */
+.ico .ink { stroke: currentColor; fill: none; }
+.ico .ink-f { fill: currentColor; stroke: none; }
+.ico .ac { stroke: var(--cal-pink, var(--accent)); fill: none; }
+.ico .ac-f { fill: var(--cal-pink, var(--accent)); stroke: none; }
+.ico .cut { stroke: var(--cut-c, var(--cal-bg)); fill: none; }
+.ico .cut-f { fill: var(--cut-c, var(--cal-bg)); stroke: none; }
+
+/* Enhanced sidebar nav button */
+.account-nav-link { --cut-c: var(--cal-bg); transition: background .15s, color .15s, transform .15s, border-color .15s, box-shadow .15s; }
+.account-nav-link:hover { --cut-c: var(--cal-field); }
+.account-nav-link.is-active { --cut-c: var(--cal-pink); }
+
+/* Enhanced logo colors */
+.calle-logo .cal-back { fill: #c81e57; stroke: var(--cal-bg); }
+.calle-logo .cal-sheet { fill: var(--cal-text); stroke: var(--cal-bg); }
+.calle-logo .cal-head { fill: var(--cal-pink); stroke: var(--cal-bg); }
+.calle-logo .cal-peg { fill: var(--cal-text); stroke: var(--cal-bg); }
+.calle-logo .cal-fold { fill: var(--cal-border-strong); }
+.calle-logo .l-bar { stroke: var(--cal-bg); }
+.calle-logo .l-left, .calle-logo .l-right { stroke: var(--cal-bg); }
+
+/* Better dock styling */
+.dock { box-shadow: 0 12px 30px rgba(0,0,0,.22); }
+
+/* Responsive utilities */
+@media (min-width: 901px) { .mobile-only { display: none !important; } }
+@media (max-width: 900px) { .desktop-only { display: none !important; } }
+.hide { display: none !important; }
