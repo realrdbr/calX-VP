@@ -12,6 +12,7 @@ import {
   encryptFernet,
   encryptPrivateData,
   hashAccountPin,
+  hashSharedPin,
   legacyPinHash,
   validateUsername,
   verifyAccountPin,
@@ -226,4 +227,108 @@ test('input validation trims accepted usernames and rejects invalid names', () =
   assert.equal(validateUsername('  Gustav_11 '), 'Gustav_11');
   assert.throws(() => validateUsername('ab'));
   assert.throws(() => validateUsername('bad/name'));
+});
+
+test('MySQL mode authenticates normal calendar users against shared users.pin even when vp_users.pin_hash is empty', async () => {
+  const encryptedNtfy = encryptFernet('ntfy-secret', fernetKey);
+  const calendarUsers = new Map<string, { username: string; pin: string | null; status: string; class_name: string; preferences: string }>([
+    ['max', { username: 'max', pin: hashSharedPin('1234'), status: 'ACTIVE', class_name: '11', preferences: JSON.stringify({ vpBlockMode: false, vpShowTimes: true }) }],
+    ['blocked_user', { username: 'blocked_user', pin: hashSharedPin('1234'), status: 'BLOCKED', class_name: '11', preferences: '{}' }],
+    ['no_pin', { username: 'no_pin', pin: null, status: 'ACTIVE', class_name: '11', preferences: '{}' }],
+  ]);
+  const vpUsers = new Map<string, Record<string, unknown>>([
+    ['max', {
+      id: 1,
+      username: 'max',
+      pin_hash: '',
+      class_name: '11',
+      active: 1,
+      ntfy_topic: 'vp-max',
+      ntfy_username: 'vp_max',
+      ntfy_password_encrypted: encryptedNtfy,
+      info_acknowledged: 1,
+      vp_only: 0,
+      vp_only_pin_hash: null,
+      vp_only_active: null,
+      must_change_pin: null,
+    }],
+  ]);
+  let nextVpId = 2;
+
+  const store = Object.create(AccountStore.prototype) as AccountStore;
+  const internals = store as unknown as {
+    backend: { kind: 'mysql' };
+    encryptionKey: string;
+    ready: Promise<void>;
+    pool: unknown;
+  };
+  internals.backend = { kind: 'mysql' };
+  internals.encryptionKey = fernetKey;
+  internals.ready = Promise.resolve();
+  internals.pool = {
+    async getConnection() {
+      return {
+        async beginTransaction() {},
+        async commit() {},
+        async rollback() {},
+        release() {},
+        async query(sql: string, params: unknown[] = []) {
+          if (sql.includes('FROM vp_login_attempts')) return [[]];
+          if (sql.includes('INSERT INTO vp_login_attempts')) return [{ affectedRows: 1, insertId: 0 }];
+          if (sql.includes('FROM vp_users p LEFT JOIN vp_only_users o')) {
+            const key = String(params[0] ?? '').toLowerCase();
+            const row = vpUsers.get(key);
+            return [row ? [{ ...row }] : []];
+          }
+          if (sql.includes('FROM users WHERE LOWER(username)=LOWER(?)')) {
+            const key = String(params[0] ?? '').toLowerCase();
+            const row = calendarUsers.get(key);
+            return [row ? [{ ...row }] : []];
+          }
+          if (sql.startsWith('INSERT INTO vp_users')) {
+            const username = String(params[0] ?? '');
+            const key = username.toLowerCase();
+            const existing = vpUsers.get(key);
+            if (!existing) {
+              vpUsers.set(key, {
+                id: nextVpId++,
+                username,
+                pin_hash: '',
+                class_name: String(params[1] ?? '11'),
+                active: 1,
+                ntfy_topic: String(params[2] ?? ''),
+                ntfy_username: String(params[3] ?? ''),
+                ntfy_password_encrypted: params[4],
+                info_acknowledged: 0,
+                vp_only: 0,
+                vp_only_pin_hash: null,
+                vp_only_active: null,
+                must_change_pin: null,
+              });
+            }
+            return [{ affectedRows: 1, insertId: existing ? Number(existing.id) : nextVpId - 1 }];
+          }
+          throw new Error(`Unexpected SQL in test: ${sql}`);
+        },
+      };
+    },
+  };
+
+  const maxUser = await store.authenticate('max', '1234', '127.0.0.10');
+  assert.equal(maxUser?.username, 'max');
+  assert.equal(maxUser?.vp_only, false);
+  assert.equal(maxUser?.must_change_pin, false);
+  assert.equal(maxUser?.vp_block_mode, false);
+  assert.equal(maxUser?.vp_show_times, true);
+
+  assert.equal(await store.authenticate('max', '9999', '127.0.0.11'), null);
+  assert.equal(await store.authenticate('blocked_user', '1234', '127.0.0.12'), null);
+
+  assert.equal(await store.authenticate('no_pin', '1234', '127.0.0.13'), null);
+  const noPinUser = await store.authenticate('no_pin', '', '127.0.0.14');
+  assert.equal(noPinUser?.username, 'no_pin');
+  assert.equal(noPinUser?.must_change_pin, true);
+  const noPinAgain = await store.authenticate('no_pin', '', '127.0.0.15');
+  assert.equal(noPinAgain?.username, 'no_pin');
+  assert.equal(noPinAgain?.must_change_pin, true);
 });

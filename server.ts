@@ -323,13 +323,13 @@ async function startServer() {
     const origin = req.get('Origin');
     if (!origin) return next();
     try {
-      const allowed = new Set([process.env.CALENDAR_PUBLIC_URL]
+      const allowed = new Set([process.env.CALENDAR_PUBLIC_URL, process.env.VERTRETUNGSPLAN_PUBLIC_URL]
         .filter(Boolean).map(value => new URL(String(value)).origin));
       const requestHost = req.get('host')?.toLowerCase();
       const parsedOrigin = new URL(origin);
-      const sameHostOrigin = parsedOrigin.host.toLowerCase() === requestHost
-        && parsedOrigin.protocol === `${req.protocol}:`;
-      if (!allowed.has(origin) && !sameHostOrigin) return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' });
+      const sameHostOrigin = ['http:', 'https:'].includes(parsedOrigin.protocol)
+        && parsedOrigin.host.toLowerCase() === requestHost;
+      if (!allowed.has(parsedOrigin.origin) && !sameHostOrigin) return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' });
     } catch { return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' }); }
     next();
   });

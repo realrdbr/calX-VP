@@ -1145,11 +1145,13 @@ export class AccountStore {
         FROM ${this.table('users')} p LEFT JOIN vp_only_users o ON o.user_id=p.id
         WHERE ${this.backend.kind === 'sqlite' ? 'p.username=? COLLATE NOCASE' : 'LOWER(p.username)=LOWER(?)'}`, [normalized]);
       let row = userRows.rows[0];
+      let calendarRow: Row | undefined;
       if (!row && this.backend.kind === 'mysql') {
-        const calendar = (await db.query('SELECT username,pin,status,class_name FROM users WHERE LOWER(username)=LOWER(?)', [normalized])).rows[0];
-        if (calendar && calendar.status !== 'BLOCKED' && (!calendar.pin || verifySharedPin(pin, asString(calendar.pin)))) {
-          const calendarUsername = asString(calendar.username);
-          const resolvedClass = asString(calendar.class_name || process.env.VP_DEFAULT_CLASS || '11').trim() || '11';
+        calendarRow = (await db.query('SELECT username,pin,status,class_name,preferences FROM users WHERE LOWER(username)=LOWER(?)', [normalized])).rows[0];
+        const calendarPin = asString(calendarRow?.pin);
+        if (calendarRow && calendarRow.status !== 'BLOCKED' && (calendarPin ? verifySharedPin(pin, calendarPin) : pin.length === 0)) {
+          const calendarUsername = asString(calendarRow.username);
+          const resolvedClass = asString(calendarRow.class_name || process.env.VP_DEFAULT_CLASS || '11').trim() || '11';
           const ntfyPassword = randomBytes(24).toString('base64url');
           await db.query(`INSERT INTO vp_users(username,pin_hash,class_name,active,ntfy_topic,ntfy_username,ntfy_password_encrypted,created_at)
             VALUES(?,'',?,1,?,?,?,?) ON DUPLICATE KEY UPDATE username=VALUES(username)`, [
@@ -1162,22 +1164,29 @@ export class AccountStore {
           ]);
           row = (await db.query(`SELECT p.*,o.pin_hash AS vp_only_pin_hash,o.active AS vp_only_active,o.must_change_pin,o.info_acknowledged,0 AS vp_only
             FROM vp_users p LEFT JOIN vp_only_users o ON o.user_id=p.id WHERE LOWER(p.username)=LOWER(?)`, [calendarUsername])).rows[0];
-          if (row) {
-            row.calendar_username = calendarUsername;
-            row.calendar_pin = calendar.pin;
-          }
         }
       }
       let valid = false;
       if (row && asBoolean(row.active) && (row.vp_only === 0 || asBoolean(row.vp_only_active))) {
-        const stored = asBoolean(row.vp_only) ? asString(row.vp_only_pin_hash) : asString(row.pin_hash);
-        if (asBoolean(row.vp_only) && !stored && asBoolean(row.must_change_pin)) valid = pin.length === 0;
-        else valid = (await verifyAccountPin(stored, pin)).valid;
-        if (valid && !asBoolean(row.vp_only) && this.backend.kind === 'mysql') {
-          const calendar = await db.query('SELECT pin,status FROM users WHERE LOWER(username)=LOWER(?)', [normalized]);
-          const calendarPin = asString(calendar.rows[0]?.pin);
-          valid = (!calendar.rows[0] || calendar.rows[0]?.status !== 'BLOCKED') && (!calendarPin || verifySharedPin(pin, calendarPin));
-          if (valid && row.pin_hash) await db.query('UPDATE vp_users SET pin_hash="" WHERE id=?', [row.id]);
+        if (asBoolean(row.vp_only)) {
+          const stored = asString(row.vp_only_pin_hash);
+          if (!stored && asBoolean(row.must_change_pin)) valid = pin.length === 0;
+          else valid = (await verifyAccountPin(stored, pin)).valid;
+        } else if (this.backend.kind === 'mysql') {
+          calendarRow ??= (await db.query('SELECT pin,status,preferences FROM users WHERE LOWER(username)=LOWER(?)', [normalized])).rows[0];
+          if (calendarRow) {
+            const calendarPin = asString(calendarRow.pin);
+            valid = calendarRow.status !== 'BLOCKED' && (calendarPin ? verifySharedPin(pin, calendarPin) : pin.length === 0);
+            if (valid) {
+              row.must_change_pin = !calendarPin || parseJsonObject(calendarRow.preferences).forcePinChange === true ? 1 : 0;
+              row.calendar_preferences = calendarRow.preferences;
+              if (row.pin_hash) await db.query('UPDATE vp_users SET pin_hash="" WHERE id=?', [row.id]);
+            }
+          } else {
+            valid = (await verifyAccountPin(asString(row.pin_hash), pin)).valid;
+          }
+        } else {
+          valid = (await verifyAccountPin(asString(row.pin_hash), pin)).valid;
         }
       }
       await db.query(`INSERT INTO ${this.table('attempts')}(username,ip_address,attempted_at,successful) VALUES(?,?,?,?)`, [normalized, ipAddress, dbTime(), valid]);

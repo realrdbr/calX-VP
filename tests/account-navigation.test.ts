@@ -10,6 +10,10 @@ test('login return path retains an allowed page for the same account', () => {
     getAccountDestination('Mia', '/Mia/vp/abos?filter=1#ntfy', false, true, origin),
     '/Mia/vp/abos?filter=1#ntfy',
   );
+  assert.equal(
+    getAccountDestination('mia', '/Mia/vp/abos?filter=1#ntfy', false, true, origin),
+    '/mia/vp/abos?filter=1#ntfy',
+  );
 });
 
 test('login return path rejects external and other-account destinations', () => {

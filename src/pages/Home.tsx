@@ -51,7 +51,6 @@ export default function Home() {
   };
 
   useEffect(() => {
-    if (!requestedUsername) return;
     let disposed = false;
     const refreshLock = async () => {
       try {
@@ -86,16 +85,18 @@ export default function Home() {
       try {
         const session = await fetchCurrentSession();
         if (!disposed && session?.user?.username
-          && session.user.username.toLocaleLowerCase() === requestedUsername) {
-          navigate(getAccountDestination(session.user.username, requestedPath, false, VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+          && (!requestedUsername || session.user.username.toLocaleLowerCase() === requestedUsername)) {
+          navigate(getAccountDestination(session.user.username, requestedPath, session.user.status === 'VP_ONLY', VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
           return;
         }
-        const vpResponse = await fetch('/vp/api/react/session', { credentials: 'same-origin', cache: 'no-store' });
-        if (vpResponse.ok) {
-          const value = await vpResponse.json() as { user?: { username?: string; vpOnly?: boolean } };
-          if (!disposed && value.user?.username
-            && value.user.username.toLocaleLowerCase() === requestedUsername) {
-            navigate(getAccountDestination(value.user.username, requestedPath, Boolean(value.user.vpOnly), VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+        if (requestedUsername) {
+          const vpResponse = await fetch(`/${encodeURIComponent(requestedUsername)}/vp/api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
+          if (vpResponse.ok) {
+            const value = await vpResponse.json() as { user?: { username?: string; vpOnly?: boolean } };
+            if (!disposed && value.user?.username
+              && value.user.username.toLocaleLowerCase() === requestedUsername) {
+              navigate(getAccountDestination(value.user.username, requestedPath, Boolean(value.user.vpOnly), VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+            }
           }
         }
       } catch {} finally { checking = false; }
@@ -230,11 +231,12 @@ export default function Home() {
                 onChange={(e) => {
                   setName(e.target.value);
                   setError('');
-                  if (step === 2) {
+                  if (step !== 1) {
                     setStep(1);
                     setPin('');
                     setShowPin(false);
                     setVpOnly(false);
+                    vpOnlyRef.current = false;
                   }
                 }}
                 placeholder="Benutzername"

@@ -102,8 +102,11 @@ export default function AccountShell() {
           return;
         }
         const vpResponse = await fetch(`${vpUrl}api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
-        if (!vpResponse.ok) {
-          if (active && vpResponse.status !== 401 && vpResponse.status !== 403) setAccountStatusError('Der Sitzungsstatus konnte nicht geprüft werden.');
+        if (!vpResponse.ok && vpResponse.status !== 428) {
+          if (active) {
+            if (vpResponse.status !== 401 && vpResponse.status !== 403) setAccountStatusError('Der Sitzungsstatus konnte nicht geprüft werden.');
+            setAccessLoaded(true);
+          }
           return;
         }
         if (!active) return;

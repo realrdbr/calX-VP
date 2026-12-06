@@ -140,7 +140,12 @@ test('React VP API returns JSON auth errors and session metadata without exposin
     });
     assert.equal(sessionResponse.status, 200);
     assert.deepEqual(await sessionResponse.json(), {
-      user: { username: 'student', className: '10a', vpOnly: false },
+      user: {
+        username: 'student',
+        className: '10a',
+        vpOnly: false,
+        displayPreferences: { vpBlockMode: true, vpShowTimes: false },
+      },
       csrfToken: 'csrf-token',
       infoAcknowledged: true,
     });
