@@ -601,6 +601,45 @@
   border-radius: 999px !important;
   background: var(--cal-surface) !important;
 }
+.cal-view-switch {
+  min-height: 38px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--cal-border);
+  border-radius: 999px;
+  background: var(--cal-surface);
+  color: var(--cal-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.cal-view-switch > span { transition: color .16s ease, transform .16s ease; }
+.cal-view-switch > span.is-selected { color: var(--cal-text); transform: scale(1.03); }
+.cal-view-switch > button {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  flex: none;
+  padding: 3px;
+  border: 1px solid var(--cal-border);
+  border-radius: 999px;
+  background: var(--cal-field);
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease;
+}
+.cal-view-switch > button > span {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--cal-surface);
+  box-shadow: 0 1px 3px #0003;
+  transform: translateX(0);
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1), background .18s ease;
+}
+.cal-view-switch.is-month > button { border-color: var(--cal-pink); background: var(--cal-pink); }
+.cal-view-switch.is-month > button > span { background: #fff; transform: translateX(16px); }
+.cal-view-switch > button:focus-visible { outline: 2px solid var(--cal-pink); outline-offset: 3px; }
 .calendar-nav button,
 .cal-toolbar > div[class*="border"] button { min-height: 34px; }
 .calendar-nav svg { width: 16px; height: 16px; }
@@ -639,7 +678,7 @@
 .mobile-calendar { display: none; }
 .calendar-today-panel { display: none; }
 
-@media (min-width: 1280px) {
+@media (min-width: 1600px) {
   .calendar-content.has-today-agenda .calendar-month-grid { margin: 0; }
   .calendar-content.has-today-agenda {
     display: grid;
@@ -649,10 +688,12 @@
     padding: 18px 20px 24px;
   }
   .desktop-calendar { min-width: 0; min-height: 0; flex: none; }
+  .calendar-content.has-today-agenda > .desktop-calendar { position: relative; z-index: 1; }
   .desktop-calendar > div[class*="min-w-"] { min-width: 0; margin: 0; }
   .desktop-calendar .calendar-week { min-width: 0; }
   .calendar-today-panel {
     position: sticky;
+    z-index: 21;
     top: 12px;
     display: grid;
     min-width: 0;
@@ -682,7 +723,7 @@
 .calendar-today-collapse:hover { background: var(--cal-field); color: var(--cal-text); }
 .calendar-today-collapse .collapse-icon { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .3s ease; }
 .calendar-today-panel.is-collapsed .collapse-icon { transform: rotate(180deg); }
-.calendar-today-panel.is-collapsed { grid-template-rows: auto 1fr; }
+.calendar-today-panel.is-collapsed { grid-template-rows: auto; }
 .calendar-today-panel.is-collapsed > :not(.calendar-today-heading) { display: none; }
 .calendar-today-vp { border-top: 1px solid var(--cal-border); padding-top: 12px; }
 .calendar-today-vp-title { margin: 0 0 8px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--cal-muted); }
@@ -712,6 +753,118 @@
 .cal-modal .cal-modal-panel input:not([type="checkbox"]),
 .cal-modal .cal-modal-panel select,
 .cal-modal .cal-modal-panel textarea { border-radius: 12px; }
+.cal-modal .event-modal-panel { width: min(100%, 720px); max-width: 720px; max-height: min(92dvh, 900px); }
+.cal-modal .event-modal-panel { border-radius: 26px; box-shadow: 0 8px 0 color-mix(in srgb, var(--cal-bg) 85%, #000), 0 28px 75px #0005; }
+.cal-modal .event-modal-panel > .border-b { padding: 18px 22px; }
+.cal-modal .event-modal-panel > .border-b h2 { font-size: 21px; }
+.cal-modal .event-modal-form { display: grid; gap: 16px; padding: clamp(16px, 2.4vw, 26px); overscroll-behavior: contain; }
+.cal-modal .event-modal-form label { line-height: 1.35; }
+.cal-modal .event-modal-form input:not([type="checkbox"]),
+.cal-modal .event-modal-form select,
+.cal-modal .event-modal-form textarea { min-height: 44px; }
+.cal-modal .event-modal-form textarea { min-height: 88px; }
+.cal-modal .event-modal-form > div:not(.event-modal-fields):not(.event-modal-actions):not([role="alert"]) { padding: 12px; border: 1px solid var(--cal-border); border-radius: 18px; background: color-mix(in srgb, var(--cal-surface) 72%, var(--cal-bg)); }
+.cal-modal .event-modal-form input:not([type="checkbox"]),
+.cal-modal .event-modal-form select,
+.cal-modal .event-modal-form textarea { border-radius: 13px; box-shadow: inset 0 1px 2px #0000000c, 0 3px 0 var(--cal-bg); }
+.cal-modal .event-field-card { min-width: 0; padding: 14px; border: 1px solid var(--cal-border); border-radius: 18px; background: color-mix(in srgb, var(--cal-surface) 72%, var(--cal-bg)); }
+.cal-modal .event-field-card > label,
+.cal-modal .event-field-card > div > label { display: block; margin-bottom: 7px; color: var(--cal-muted); font-size: 12px; font-weight: 750; }
+.cal-modal .event-modal-dates,
+.cal-modal .event-modal-assignment { gap: 14px; }
+.cal-modal .event-modal-time-field { display: grid; gap: 12px; }
+.cal-modal .event-modal-time-field > div:first-child { margin: 0; }
+.cal-modal .event-modal-time-fields { border-style: solid; border-radius: 14px; background: var(--cal-bg); }
+.cal-modal .event-modal-time-toggle,
+.cal-modal .event-modal-secondary,
+.cal-modal .event-modal-primary,
+.cal-modal .event-modal-delete,
+.cal-modal .event-modal-panel > .border-b > button {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--cal-border);
+  border-radius: 13px;
+  box-shadow: 0 4px 0 var(--cal-bg);
+  font-weight: 750;
+  transition: transform .15s ease, box-shadow .15s ease, background .15s ease, border-color .15s ease;
+}
+.cal-modal .event-modal-time-toggle { padding: 0 14px; background: var(--cal-surface); color: var(--cal-text); }
+.cal-modal .event-modal-time-toggle.is-active { border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: 0 4px 0 var(--cal-bg); }
+.cal-modal .event-modal-secondary { background: var(--cal-surface); }
+.cal-modal .event-modal-primary { min-width: 132px; border-color: var(--cal-pink); box-shadow: 0 4px 0 var(--cal-bg); }
+.cal-modal .event-modal-delete { border-color: color-mix(in srgb, #dc2626 45%, var(--cal-border)); background: color-mix(in srgb, #dc2626 9%, var(--cal-surface)); color: #dc2626; }
+.cal-modal .event-modal-delete.is-confirming { background: color-mix(in srgb, #dc2626 18%, var(--cal-surface)); }
+.cal-modal .event-attachment-remove { display: grid; width: 34px; min-height: 34px; flex: none; place-items: center; border: 1px solid var(--cal-border); border-radius: 10px; background: var(--cal-surface); color: #dc2626; box-shadow: 0 3px 0 var(--cal-bg); cursor: pointer; }
+.cal-modal .event-attachment-remove:hover { transform: translateY(-1px); border-color: #dc2626; box-shadow: 0 4px 0 var(--cal-bg); }
+.cal-modal .event-modal-time-toggle:hover,
+.cal-modal .event-modal-secondary:hover,
+.cal-modal .event-modal-primary:hover,
+.cal-modal .event-modal-delete:hover,
+.cal-modal .event-modal-panel > .border-b > button:hover { transform: translateY(-2px); box-shadow: 0 6px 0 var(--cal-bg); }
+.cal-modal .event-modal-time-toggle:active,
+.cal-modal .event-modal-secondary:active,
+.cal-modal .event-modal-primary:active,
+.cal-modal .event-modal-delete:active,
+.cal-modal .event-modal-panel > .border-b > button:active { transform: translateY(1px); box-shadow: 0 2px 0 var(--cal-bg); }
+.cal-modal .event-modal-panel input[type="file"]::file-selector-button { min-height: 36px; margin-right: 10px; padding: 0 12px; border: 1px solid var(--cal-border); border-radius: 10px; background: var(--cal-surface); color: var(--cal-text); font-weight: 700; box-shadow: 0 3px 0 var(--cal-bg); cursor: pointer; }
+.cal-modal .event-modal-actions > div:last-child { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
+.cal-modal .event-view-content { display: grid; min-width: 0; gap: 12px; padding: clamp(16px, 3vw, 24px); }
+.cal-modal .event-view-summary,
+.cal-modal .event-view-meta,
+.cal-modal .event-view-completion,
+.cal-modal .event-view-notes,
+.cal-modal .event-view-attachments { min-width: 0; padding: 15px; border: 1px solid var(--cal-border); border-radius: 17px; background: color-mix(in srgb, var(--cal-surface) 72%, var(--cal-bg)); }
+.cal-modal .event-view-summary { display: grid; gap: 8px; border-left: 4px solid var(--cal-pink); }
+.cal-modal .event-view-summary h3 { margin: 0; font-size: clamp(20px, 3vw, 25px); line-height: 1.2; }
+.cal-modal .event-view-summary > div { gap: 8px; }
+.cal-modal .event-view-summary > div > span { display: inline-flex; min-height: 30px; align-items: center; padding: 4px 10px; border: 1px solid var(--cal-border); border-radius: 999px; background: var(--cal-surface); font-size: 12px; }
+.cal-modal .event-view-meta { display: grid; grid-template-columns: minmax(70px, .35fr) minmax(0, 1fr); align-items: center; gap: 10px 14px; padding-block: 13px; }
+.cal-modal .event-view-meta > span:nth-child(even) { overflow-wrap: anywhere; font-weight: 650; }
+.cal-modal .event-view-completion label { border-radius: 13px; background: var(--cal-surface); }
+.cal-modal .event-view-completion input[type="checkbox"] { accent-color: var(--cal-pink); }
+.cal-modal .event-view-notes { line-height: 1.6; }
+.cal-modal .event-view-attachments > span { margin-bottom: 9px; }
+.cal-modal .event-view-attachments > div > div { min-width: 0; gap: 8px; border-radius: 12px; }
+.cal-modal .event-view-attachments > div > div > span { min-width: 0; overflow-wrap: anywhere; }
+.cal-modal .event-modal-panel > .border-t { padding: 14px clamp(16px, 3vw, 24px); background: var(--cal-surface); }
+.cal-modal .event-modal-fields { align-items: start; }
+.cal-modal .event-modal-actions { position: sticky; bottom: calc(-1 * clamp(16px, 2.4vw, 26px)); z-index: 2; min-height: 58px; margin: 0 calc(-1 * clamp(16px, 2.4vw, 26px)) calc(-1 * clamp(16px, 2.4vw, 26px)); padding: 10px clamp(16px, 2.4vw, 26px) calc(10px + env(safe-area-inset-bottom)); background: var(--cal-surface); }
+.cal-modal .event-modal-actions button { min-height: 44px; padding-inline: 18px; box-shadow: 0 4px 0 var(--cal-bg); transition: transform .16s ease, box-shadow .16s ease; }
+.cal-modal .event-modal-actions button:hover { transform: translateY(-2px); box-shadow: 0 6px 0 var(--cal-bg); }
+.cal-modal .event-modal-actions button:active { transform: translateY(1px); box-shadow: 0 2px 0 var(--cal-bg); }
+.cal-modal .event-modal-actions button[type="submit"] { box-shadow: 0 4px 0 color-mix(in srgb, var(--cal-bg) 82%, #000); }
+@media (min-width: 901px) {
+  .cal-modal .event-modal-panel { box-shadow: 0 28px 90px #0006; }
+  .cal-modal .event-modal-form { gap: 18px; }
+}
+@media (max-width: 620px) {
+  .cal-modal.event-modal-overlay { align-items: flex-start; overflow-y: auto; padding: max(10px, env(safe-area-inset-top)) 10px max(10px, env(safe-area-inset-bottom)); }
+  .cal-modal .event-modal-panel { width: 100%; max-width: 620px; max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 20px); margin: auto; }
+  .cal-modal .event-modal-form { gap: 14px; padding: 14px; }
+  .cal-modal .event-modal-dates { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .cal-modal .event-modal-assignment { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .cal-modal .event-modal-actions { bottom: -14px; margin: 0 -14px -14px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+  .cal-modal .event-view-content { gap: 10px; padding: 14px; }
+  .cal-modal .event-view-summary,
+  .cal-modal .event-view-meta,
+  .cal-modal .event-view-completion,
+  .cal-modal .event-view-notes,
+  .cal-modal .event-view-attachments { padding: 12px; border-radius: 14px; }
+}
+
+/* Keep the calendar's side agenda out of the way until both columns fit. */
+@media (min-width: 1280px) and (max-width: 1599px) {
+  .calendar-content.has-today-agenda { display: block; padding: 18px 20px 24px; }
+  .calendar-today-panel { display: none !important; }
+}
+
+/* Settings content fills the actual account content column instead of a narrow centered card. */
+.calle-settings-wrap { width: 100%; max-width: none; margin-inline: 0; }
+@media (min-width: 901px) {
+  .app-shell > .app-main .calle-settings-wrap { width: 100%; max-width: none; padding-inline: clamp(18px, 2vw, 36px); }
+}
 .settings-page { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
 .settings-page-panel { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
 .settings-tab-content { padding: clamp(16px, 2.5vw, 26px); border: 1px solid var(--cal-border); border-radius: 18px; background: var(--cal-surface); box-shadow: 0 8px 24px #00000008; }
@@ -756,7 +909,7 @@
 .info-dialog { border-radius: 20px; font-family: 'Space Grotesk', system-ui, sans-serif; }
 .info-dialog .info-submit { border-radius: 999px; background: var(--cal-pink); }
 
-@media (max-width: 900px) {
+@media (max-width: 1200px) {
   .auth-card { width: min(100% - 28px, 420px); padding: 24px 20px; }
   .auth-heading { margin-bottom: 22px; }
   .auth-logo { width: 178px; height: 74px; }
@@ -1054,13 +1207,20 @@ input:-webkit-autofill:focus {
 /* Schwebendes BottomDock (ersetzt den flachen unteren Balken) */
 @media (max-width: 900px) {
   .account-shell-content { padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
+  .app-shell > .app-main > .calle-settings-page { width:100%; min-width:0; height:100%; min-height:0; overflow-x:hidden; }
+  .app-shell > .app-main .calle-settings-wrap { width:min(100%,760px); min-width:0; padding:16px 14px calc(112px + env(safe-area-inset-bottom)); }
+  .app-shell > .app-main .calle-set-tabs { display:flex; width:100%; min-width:0; }
+  .app-shell > .app-main .calle-pin-fields,
+  .app-shell > .app-main .calle-pin-fields input { width:100%; min-width:0; }
+  .app-shell > .app-main .calle-set-card { min-width:0; }
   .dock {
-    left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom));
-    max-width: 440px; margin: 0 auto;
+    position: relative; left: auto; right: auto; bottom: auto;
+    width: min(100%, 416px); max-width: 416px; margin: 0 auto;
+    background: var(--cal-surface);
     border: 1px solid var(--cal-border); border-radius: 999px;
     gap: 6px; padding: 7px; box-shadow: 0 10px 30px #0004;
   }
-  .dock-btn { border-radius: 999px; }
+  .dock-btn { min-height: 54px; border-radius: 999px; background: var(--cal-surface); box-shadow: 2px 2px 0 var(--cal-bg); }
   .dock-btn { transform: scale(1); transition: transform .18s cubic-bezier(.2, .8, .2, 1), color .15s, background .15s; }
   .dock-btn.is-pressed { transform: scale(.92); }
   .dock-btn:hover:not(.on) { transform: translate(-1px, -1px); border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: 3px 3px 0 var(--cal-bg); }
@@ -1068,7 +1228,6 @@ input:-webkit-autofill:focus {
   .dock-btn.on { background: var(--cal-pink); color: #fff; box-shadow: 2px 2px 0 var(--cal-bg); }
   .dock-btn.on > svg .ac,
   .dock-btn.on > svg .ac-f { stroke: #fff; fill: #fff; }
-  .dock.has-admin { position: fixed; }
   .dock-admin-slot {
     position: absolute;
     right: 5px;
@@ -1087,9 +1246,15 @@ input:-webkit-autofill:focus {
 }
 
 /* Neues Settings-Design */
-.calle-settings-page { width: 100%; height: 100%; overflow-y: auto; background: var(--cal-bg); color: var(--cal-text); font-family: 'Space Grotesk', system-ui, sans-serif; }
-.calle-settings-wrap { width: min(100%, 760px); margin: 0 auto; padding: 18px 14px 32px; display: flex; flex-direction: column; gap: 14px; }
-.calle-settings-modal { width: min(100%, 760px); max-height: 90vh; overflow-y: auto; padding: 20px; background: var(--cal-bg); color: var(--cal-text); border: 1px solid var(--cal-border); border-radius: 24px; }
+.calendar-period-title,
+.cal-page-title,
+.vp-page-header h1,
+.calle-set-head h2,
+.page-head h1,
+.page-head h2 { font-family: 'Space Grotesk', system-ui, sans-serif !important; }
+.calle-settings-page { box-sizing: border-box; width: 100%; min-width: 0; height: 100%; overflow: auto; background: var(--cal-bg); color: var(--cal-text); font-family: 'Space Grotesk', system-ui, sans-serif; }
+.calle-settings-wrap { box-sizing: border-box; width: min(100%, 800px); min-width: 0; margin: 0 auto; padding: clamp(12px, 2.5vw, 22px) clamp(12px, 3vw, 24px) 32px; display: flex; flex-direction: column; gap: 14px; }
+.calle-settings-modal { box-sizing: border-box; width: min(100%, 760px); min-width: 0; max-width: 100%; max-height: 90vh; overflow: auto; padding: clamp(14px, 3vw, 20px); background: var(--cal-bg); color: var(--cal-text); border: 1px solid var(--cal-border); border-radius: 24px; }
 .calle-set-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .calle-set-head h2 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
 .calle-set-user { font-size: 13px; color: var(--cal-muted); font-weight: 600; }
@@ -1125,14 +1290,18 @@ input:-webkit-autofill:focus {
   border: 0;
 }
 
+.calle-set-form, .calle-set-scroll { width: 100%; min-width: 0; }
 .calle-set-scroll { display: flex; flex-direction: column; gap: 14px; }
 .calle-set-card {
-  background: var(--cal-surface); border: 1px solid var(--cal-border); border-radius: 20px;
+  box-sizing: border-box; width: 100%; min-width: 0; background: var(--cal-surface); border: 1px solid var(--cal-border); border-radius: 20px;
   padding: 18px; display: flex; flex-direction: column; gap: 16px;
 }
-.vp-only-settings-card { width: min(100%, 680px); margin-inline: auto; }
+.calle-settings-page *, .calle-settings-modal * { box-sizing: border-box; }
+.calle-settings-page input, .calle-settings-page select, .calle-settings-page textarea,
+.calle-settings-modal input, .calle-settings-modal select, .calle-settings-modal textarea { max-width: 100%; }
+.vp-only-settings-card { box-sizing: border-box; width: min(100%, 680px); min-width: 0; margin-inline: auto; }
 .vp-only-settings-card .calle-field input[type="color"] { width: 100%; height: 44px; padding: 4px; letter-spacing: normal; cursor: pointer; }
-.vp-only-pin-link { width: fit-content; text-decoration: none; }
+.vp-only-pin-link, .vp-only-notifications-link { width: fit-content; max-width: 100%; text-decoration: none; }
 .vp-only-logout { cursor: pointer; }
 .calle-set-intro h3 { font-size: 18px; font-weight: 700; }
 .calle-set-intro p { font-size: 13px; color: var(--cal-muted); margin-top: 2px; }
@@ -1159,6 +1328,18 @@ input:-webkit-autofill:focus {
 .calle-set-row:first-of-type { border-top: 0; padding-top: 0; }
 .calle-set-row strong { display: block; font-size: 14px; }
 .calle-set-row small { display: block; font-size: 12px; color: var(--cal-muted); }
+.calle-set-row > :first-child { min-width: 0; }
+.calle-settings-switch-row { display: flex; width: 100%; min-width: 0; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--cal-border); background: transparent; color: var(--cal-text); text-align: left; cursor: pointer; }
+.calle-settings-switch-row > span { display: grid; min-width: 0; gap: 4px; }
+.calle-settings-switch-row strong { font-size: 14px; }
+.calle-settings-switch-row small { color: var(--cal-muted); font-size: 12px; font-weight: 500; }
+.calle-settings-switch-row > i { position: relative; display: block; width: 44px; height: 25px; flex: none; border: 1px solid var(--cal-border); border-radius: 999px; background: var(--cal-field); transition: background .16s, border-color .16s; }
+.calle-settings-switch-row > i > b { position: absolute; top: 3px; left: 3px; width: 17px; height: 17px; border-radius: 50%; background: var(--cal-muted); transition: transform .16s, background .16s; }
+.calle-settings-switch-row.is-on > i { border-color: var(--cal-pink); background: var(--cal-pink); }
+.calle-settings-switch-row.is-on > i > b { background: white; transform: translateX(19px); }
+.vp-only-save { width: 100%; }
+.vp-settings-feedback { margin: 0; color: var(--cal-muted); font-size: 13px; }
+.vp-only-accent-control { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
 .calle-seg { display: inline-flex; padding: 3px; border-radius: 999px; background: var(--cal-field); border: 1px solid var(--cal-border); }
 .calle-seg button { padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; color: var(--cal-muted); }
@@ -1175,9 +1356,10 @@ input:-webkit-autofill:focus {
   flex: 1; height: 42px; padding: 0 14px; border-radius: 999px; background: var(--cal-field); border: 1px solid var(--cal-border); outline: none;
 }
 .calle-textarea {
-  width: 100%; padding: 12px 14px; border-radius: 16px; background: var(--cal-field);
+  box-sizing: border-box; width: 100%; min-width: 0; padding: 12px 14px; border-radius: 16px; background: var(--cal-field);
   border: 1px solid var(--cal-border); outline: none; resize: vertical;
 }
+.calle-set-form, .calle-set-scroll, .calle-set-card, .calle-set-intro { overflow-wrap: anywhere; }
 
 .calle-primary-pill {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -1197,14 +1379,182 @@ input:-webkit-autofill:focus {
 .calle-muted-note { color: var(--cal-muted); font-size: 13px; }
 .calle-set-mobile-foot { display: none; }
 @media (max-width: 900px) {
+  .calle-settings-wrap { width: 100%; padding-inline: clamp(10px, 3vw, 20px); }
+  .calle-settings-wrap > *, .calle-set-card { min-width: 0; }
+  .calle-set-tabs { display: flex; width: 100%; min-width: 0; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; }
+  .calle-set-tab { flex: none; }
+  .calle-set-row { align-items: flex-start; flex-wrap: wrap; }
+  .calle-set-row > .calle-seg { max-width: 100%; }
+  .calle-cat-add { width: 100%; min-width: 0; flex-wrap: wrap; }
+  .calle-cat-add input:not([type="color"]) { min-width: 0; flex: 1 1 150px; }
   .calle-set-mobile-foot { display: flex; flex-direction: column; align-items: center; gap: 12px; padding-top: 8px; }
   .calle-logout-pill {
     display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 999px;
     background: var(--cal-surface); border: 1px solid var(--cal-border); font-weight: 700; font-size: 13.5px;
   }
 }
+@media (max-width: 620px) {
+  .calle-settings-wrap { padding: 12px 10px calc(112px + env(safe-area-inset-bottom)); gap: 11px; }
+  .calle-set-card { padding: 14px; border-radius: 16px; gap: 13px; }
+  .calle-set-row { align-items: stretch; flex-direction: column; gap: 8px; }
+  .calle-set-row > .calle-seg { display: flex; width: 100%; }
+  .calle-set-row > .calle-seg button { flex: 1 1 0; min-width: 0; }
+  .calle-pin-fields { grid-template-columns: minmax(0, 1fr); }
+  .calle-cat-add { align-items: stretch; }
+  .calle-cat-add button { flex: 0 0 auto; }
+  .calle-set-actions { width: 100%; }
+  .calle-set-actions .calle-primary-pill { width: 100%; }
+}
+@media (max-width: 480px) {
+  .calle-set-head { align-items: flex-start; flex-wrap: wrap; }
+  .calle-set-head h2 { font-size: 21px; }
+  .calle-set-tabs { width: 100%; }
+  .calle-set-tab { flex: none; padding: 8px 10px; }
+  .calle-set-card { padding: 14px; border-radius: 17px; }
+  .vp-only-pin-link, .vp-only-notifications-link { width: 100%; }
+}
+
+/* Settings use the available viewport space across desktop, tablet and phone. */
+.calle-settings-page { overscroll-behavior: contain; scrollbar-gutter: stable; }
+.calle-settings-wrap { width: min(100%, 1040px); }
+.calle-settings-wrap > .calle-set-tabs,
+.calle-settings-wrap > .calle-set-form,
+.calle-settings-wrap > .calle-set-card { min-width: 0; }
+.calle-settings-wrap > .calle-set-form { display: flex; flex: 1 0 auto; flex-direction: column; }
+.calle-set-scroll { min-height: 0; }
+.calle-set-card { min-height: min-content; }
+.calle-settings-page .calle-set-actions { flex-wrap: wrap; }
+.calle-settings-page .calle-set-actions > * { min-width: 0; }
+.calle-settings-page .calle-field input,
+.calle-settings-page .calle-field select,
+.calle-settings-page .calle-field textarea { width: 100%; }
+.calle-settings-page .calle-course-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+@media (min-width: 1100px) and (min-height: 700px) {
+  .calle-settings-wrap { padding-top: clamp(20px, 4vh, 42px); gap: 18px; }
+  .calle-set-card { padding: clamp(20px, 2.2vw, 30px); }
+}
+@media (max-width: 900px) {
+  .calle-settings-wrap { width: 100%; }
+  .calle-settings-page { scrollbar-gutter: auto; }
+}
+@media (max-width: 620px) {
+  .calle-settings-page { height: 100%; min-height: 0; }
+  .calle-settings-wrap { min-height: 100%; padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
+  .calle-set-head { align-items: center; }
+  .calle-set-tabs { scroll-snap-type: x proximity; }
+  .calle-set-tab { scroll-snap-align: start; }
+  .calle-settings-page .calle-set-actions { align-items: stretch; }
+  .calle-settings-page .calle-set-actions > * { width: 100%; }
+}
+@media (max-width: 380px) {
+  .calle-settings-wrap { padding-inline: 8px; gap: 10px; }
+  .calle-set-card { padding: 12px; }
+  .calle-set-tabs { padding: 3px; }
+  .calle-set-tab { padding-inline: 9px; font-size: 12px; }
+  .calle-settings-switch-row { gap: 10px; }
+}
+@media (min-width: 1200px) {
+  .calle-settings-wrap { width: min(100%, 1480px); padding: clamp(24px, 3vw, 48px) clamp(24px, 3.2vw, 56px) 40px; gap: 20px; }
+  .calle-settings-page .calle-set-head h2 { font-size: clamp(26px, 2vw, 34px); }
+  .calle-settings-page .calle-set-card { padding: clamp(22px, 2vw, 32px); }
+  .calle-settings-page .calle-set-card:has(.calle-set-group) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .calle-settings-page .calle-set-card:has(.calle-set-group) > .calle-set-intro,
+  .calle-settings-page .calle-set-card:has(.calle-set-group) > .calle-set-actions { grid-column: 1 / -1; }
+  .calle-settings-page .calle-set-card:has(.calle-pin-fields) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .calle-settings-page .calle-set-card:has(.calle-pin-fields) > .calle-set-intro,
+  .calle-settings-page .calle-set-card:has(.calle-pin-fields) > .calle-set-actions { grid-column: 1 / -1; }
+  .calle-settings-page .calle-pin-fields { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .calle-settings-page .calle-set-card:has(.calle-set-row) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+@media (min-width: 901px) and (max-width: 1199px) {
+  .calle-settings-wrap { width: min(100%, 1000px); padding-inline: clamp(20px, 3vw, 36px); }
+  .calle-settings-page .calle-set-card:has(.calle-set-group) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .calle-settings-page .calle-set-card:has(.calle-set-group) > .calle-set-intro,
+  .calle-settings-page .calle-set-card:has(.calle-set-group) > .calle-set-actions { grid-column: 1 / -1; }
+}
 @media (max-width: 900px) {
   .calle-set-actions { flex-direction: column; align-items: stretch; }
   .calle-set-actions .calle-primary-pill { width: 100%; align-self: center; justify-content: center; }
   .calle-set-actions .calle-err { width: 100%; text-align: center; }
+}
+
+/* Keep every settings section reachable on narrow and medium screens. */
+@media (max-width: 1100px) {
+  .calle-set-tabs { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; overflow: visible; }
+  .calle-set-tab { width: 100%; min-width: 0; min-height: 38px; padding: 8px 7px; white-space: normal; line-height: 1.2; }
+}
+@media (max-width: 380px) {
+  .calle-set-tabs { grid-template-columns: minmax(0, 1fr); }
+}
+@media (min-width: 1200px) {
+  .vp-only-settings-card { width: min(100%, 980px); }
+}
+
+/* Account settings occupy the full content column, including the space left by the side rail. */
+.account-shell-content { min-width: 0; }
+.account-shell-content > .cal-app {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.account-shell-content .calle-settings-page {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.account-shell-content .calle-settings-wrap,
+.account-shell-content .vp-only-settings-card {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin-inline: 0;
+}
+.account-shell-content .calle-settings-wrap {
+  padding-inline: clamp(12px, 2vw, 32px);
+}
+.account-shell-content .calle-set-tabs,
+.account-shell-content .calle-set-form,
+.account-shell-content .calle-set-scroll,
+.account-shell-content .calle-set-card { width: 100%; min-width: 0; }
+@container account-content (min-width: 1000px) {
+  .calle-settings-page .calle-set-card:has(.calle-set-group),
+  .calle-settings-page .calle-set-card:has(.calle-pin-fields),
+  .calle-settings-page .calle-set-card:has(.calle-set-row) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .calle-settings-page .calle-set-card:has(.calle-set-group) > .calle-set-intro,
+  .calle-settings-page .calle-set-card:has(.calle-set-group) > .calle-set-actions,
+  .calle-settings-page .calle-set-card:has(.calle-pin-fields) > .calle-set-intro,
+  .calle-settings-page .calle-set-card:has(.calle-pin-fields) > .calle-set-actions { grid-column: 1 / -1; }
+}
+@container account-content (max-width: 999px) {
+  .calle-settings-page .calle-set-card:has(.calle-set-group),
+  .calle-settings-page .calle-set-card:has(.calle-pin-fields),
+  .calle-settings-page .calle-set-card:has(.calle-set-row) { grid-template-columns: minmax(0, 1fr); }
+}
+.app-shell > .app-main > .cal-app {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.app-shell > .app-main > .cal-app > .calle-settings-page {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.app-shell > .app-main > .cal-app > .calle-settings-page > .calle-settings-wrap {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+  padding-inline: clamp(14px, 2vw, 36px);
+}
+.app-shell > .app-main > .cal-app > .calle-settings-page .calle-set-card,
+.app-shell > .app-main > .cal-app > .calle-settings-page .vp-only-settings-card { width: 100%; max-width: none; min-width: 0; margin-inline: 0; }
+@media (max-width: 620px) {
+  .app-shell > .app-main > .cal-app > .calle-settings-page > .calle-settings-wrap { padding: 12px 10px calc(112px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 620px) {
+  .account-shell-content .calle-settings-wrap { padding: 12px 10px calc(112px + env(safe-area-inset-bottom)); }
 }

@@ -27,6 +27,7 @@ export default function BottomDock({
   const suppressClick = useRef(false);
   const heldMenu = useRef<'plan' | 'settings' | null>(null);
   const hoverOpenTimer = useRef<number | null>(null);
+  const hoverCloseTimer = useRef<number | null>(null);
   const base = `/${encodeURIComponent(username)}`;
   const showAdminEntry = expandedMenu === 'settings';
   const showPlanSubnav = expandedMenu === 'plan';
@@ -35,6 +36,8 @@ export default function BottomDock({
     { path: `${base}/vp/lehrer`, label: 'Lehrkräfte' },
     { path: `${base}/vp/raeume`, label: 'Räume' },
   ];
+  const activePlanSubpage = location.pathname.endsWith('/lehrer') ? 'Lehrkräfte'
+    : location.pathname.endsWith('/raeume') ? 'Räume' : 'Klassen';
 
   const tabs = useMemo(() => [
     { path: `${base}/calendar`, label: 'Kalender', icon: 'calendar', match: (p: string) => p.startsWith(`${base}/calendar`) },
@@ -48,8 +51,14 @@ export default function BottomDock({
     holdTimer.current = null;
   };
 
+  useEffect(() => {
+    setExpandedMenu(null);
+    setAimedSubpage(null);
+  }, [location.pathname]);
+
   useEffect(() => () => {
     if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current);
+    if (hoverCloseTimer.current !== null) window.clearTimeout(hoverCloseTimer.current);
     if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
   }, []);
 
@@ -74,8 +83,7 @@ export default function BottomDock({
     clearHoldTimer();
     if (!longPressHandled.current) return;
     const item = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-dock-subpage]');
-    const target = item?.dataset.dockSubpage;
-    const trigger = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-dock-trigger]')?.dataset.dockTrigger;
+    const target = item?.dataset.dockSubpage ?? aimedSubpage;
     if (target === 'admin' && showAdminEntry) {
       setExpandedMenu(null);
       navigate(`${base}/admin`);
@@ -84,7 +92,11 @@ export default function BottomDock({
       const page = planSubpages.find(subpage => subpage.label === target);
       if (page) { setExpandedMenu(null); navigate(page.path); }
       else setExpandedMenu(null);
-    } else if (trigger !== heldMenu.current) setExpandedMenu(null);
+    } else if (heldMenu.current) {
+      // Keep a long-press menu open after release so the user can reach and tap
+      // its floating options without racing the pointer leaving the trigger.
+      setExpandedMenu(heldMenu.current);
+    }
     setAimedSubpage(null);
     suppressClick.current = true;
     window.setTimeout(() => { suppressClick.current = false; }, 0);
@@ -94,7 +106,7 @@ export default function BottomDock({
 
   const cancelTouchHold = () => {
     clearHoldTimer();
-    if (longPressHandled.current) setExpandedMenu(null);
+    if (longPressHandled.current) setExpandedMenu(heldMenu.current);
     longPressHandled.current = false;
     heldMenu.current = null;
     setAimedSubpage(null);
@@ -104,7 +116,10 @@ export default function BottomDock({
     const next = event.relatedTarget;
     if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current);
     hoverOpenTimer.current = null;
-    if (event.pointerType === 'mouse' && (!(next instanceof Node) || !event.currentTarget.contains(next))) setExpandedMenu(null);
+    if (event.pointerType === 'mouse' && (!(next instanceof Node) || !event.currentTarget.contains(next))) {
+      if (hoverCloseTimer.current !== null) window.clearTimeout(hoverCloseTimer.current);
+      hoverCloseTimer.current = window.setTimeout(() => setExpandedMenu(null), 420);
+    }
   };
 
   return (
@@ -112,9 +127,21 @@ export default function BottomDock({
       className={`dock${isAdmin && !vpOnly && showAdminEntry ? ' has-admin' : ''}${showPlanSubnav ? ' has-plan-subnav' : ''}${vpOnly ? ' vp-only' : ''}`}
       role="navigation"
       aria-label="Hauptnavigation"
+      onPointerEnter={event => {
+        if (event.pointerType === 'mouse' && hoverCloseTimer.current !== null) {
+          window.clearTimeout(hoverCloseTimer.current);
+          hoverCloseTimer.current = null;
+        }
+      }}
       onPointerLeave={onDockLeave}
       onPointerUp={endTouchHold}
-      onPointerCancel={cancelTouchHold}
+      onPointerCancel={event => {
+        if (longPressHandled.current) {
+          clearHoldTimer();
+          return;
+        }
+        cancelTouchHold();
+      }}
       onPointerMove={moveTouchSelection}
       onBlur={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setExpandedMenu(null); }}
     >
@@ -138,13 +165,21 @@ export default function BottomDock({
               hoverOpenTimer.current = null;
               if (event.pointerType !== 'mouse') return;
               if (tab.label === 'Plan') {
-                hoverOpenTimer.current = window.setTimeout(() => setExpandedMenu('plan'), 190);
+                hoverOpenTimer.current = window.setTimeout(() => setExpandedMenu('plan'), 230);
               } else setExpandedMenu(tab.label === 'Einstellungen' ? 'settings' : null);
             }}
             onFocus={() => setExpandedMenu(tab.label === 'Plan' ? 'plan' : tab.label === 'Einstellungen' ? 'settings' : null)}
             onClick={event => {
               if (suppressClick.current) { event.preventDefault(); return; }
-              setExpandedMenu(current => tab.label === 'Einstellungen' && current === 'settings' ? 'settings' : null);
+              if (tab.label === 'Plan' && isActive) {
+                setExpandedMenu(current => current === 'plan' ? null : 'plan');
+                return;
+              }
+              if (tab.label === 'Einstellungen' && isActive) {
+                setExpandedMenu(current => current === 'settings' ? null : 'settings');
+                return;
+              }
+              setExpandedMenu(null);
               navigate(tab.path);
             }}
             aria-current={isActive ? 'page' : undefined}
@@ -155,7 +190,12 @@ export default function BottomDock({
         );
       })}
       {showPlanSubnav && (
-        <div className="dock-plan-submenu" aria-label="Vertretungsplan-Unterseiten">
+      <div className="dock-plan-submenu" aria-label="Vertretungsplan-Unterseiten" onPointerEnter={() => {
+        if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current);
+        if (hoverCloseTimer.current !== null) window.clearTimeout(hoverCloseTimer.current);
+        hoverOpenTimer.current = null;
+        hoverCloseTimer.current = null;
+      }}>
           {planSubpages.map(subpage => (
             <button
               key={subpage.label}
@@ -163,12 +203,12 @@ export default function BottomDock({
               data-dock-subpage={subpage.label}
               className={`dock-submenu-btn${aimedSubpage === subpage.label ? ' is-aimed' : ''}${location.pathname === subpage.path ? ' is-current' : ''}`}
               onClick={() => { setExpandedMenu(null); navigate(subpage.path); }}
-            >{subpage.label}</button>
+            >{subpage.label}{activePlanSubpage === subpage.label && <span className="dock-subpage-check" aria-hidden="true">✓</span>}</button>
           ))}
         </div>
       )}
       {isAdmin && !vpOnly && showAdminEntry && (
-        <div className="dock-admin-slot">
+        <div className="dock-admin-slot" style={{ position: 'absolute', right: 5, bottom: 'calc(100% + 8px)', width: 150, minWidth: 0, flex: 'none' }}>
           <button
             type="button"
             className={`dock-btn dock-submenu-btn dock-admin-btn ${location.pathname.startsWith(`${base}/admin`) ? 'on is-current' : ''}`}

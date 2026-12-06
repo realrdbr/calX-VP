@@ -8,7 +8,7 @@ services:
   mariadb:
     logging: *retained-logging
     image: mariadb:11.4
-    container_name: ${MARIADB_CONTAINER_NAME:-mariadb}
+    container_name: ${MARIADB_CONTAINER_NAME:-calle_db}
     restart: unless-stopped
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=100
     environment:
@@ -17,7 +17,7 @@ services:
       MYSQL_USER: ${DB_USER:-calleuser}
       MYSQL_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
     volumes:
-      - mariadb_data:/var/lib/mysql
+      - calle_db_data:/var/lib/mysql
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
@@ -113,7 +113,7 @@ services:
   ntfy:
     logging: *retained-logging
     image: binwiederhier/ntfy:v2.25.0
-    container_name: ${NTFY_CONTAINER_NAME:-vpmobil-ntfy}
+    container_name: ${NTFY_CONTAINER_NAME:-calle_ntfy}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/v1/health"]
       interval: 30s
@@ -150,7 +150,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.ntfy-provisioner
-    container_name: ${NTFY_PROVISIONER_CONTAINER_NAME:-vpmobil-ntfy-provisioner}
+    container_name: ${NTFY_PROVISIONER_CONTAINER_NAME:-calle_ntfy_provisioner}
     restart: unless-stopped
     depends_on:
       ntfy:
@@ -268,8 +268,8 @@ services:
       - calle_net
 
 volumes:
-  mariadb_data:
-    name: ${DB_VOLUME_NAME:-mariadb_data}
+  calle_db_data:
+    name: ${DB_VOLUME_NAME:-calle_db_data}
   caddy_data:
     driver: local
   caddy_config:

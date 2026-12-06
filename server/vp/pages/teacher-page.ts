@@ -273,16 +273,13 @@ export function renderTeacherPage(selectedDate: Date, selectedTeacher: string | 
       } else if (!selectedTeacher || !teachers.includes(selectedTeacher)) {
         content = renderTeacherSelection(week, selectedDate, teachers);
       } else {
-        const query = new URLSearchParams({ woche: formatWeekValue(selectedDate), lehrer: selectedTeacher });
         content = `${entriesOfWeek(week).every(([, plan]) => !plan) ? '<p class="empty">Für diese Woche liegen keine Plandaten vor.</p>' : ''}
           <section class="message class-message"><div><h2>Lehrer ${escapeHtml(selectedTeacher)}</h2></div>
-          <label class="block-switch"><span>Block-Unterricht</span><input type="checkbox" ${blockMode ? 'checked' : ''} data-teacher-block data-date="${formatWeekValue(selectedDate)}" data-teacher="${escapeHtml(selectedTeacher)}" aria-label="Block-Unterricht umschalten"><span class="block-switch-track" aria-hidden="true"><span></span></span></label>
           <select class="class-select" aria-label="Lehrer auswählen" data-plan-teacher-select>${teachers.map(teacher => {
             const target = new URLSearchParams({ woche: formatWeekValue(selectedDate), lehrer: teacher });
             if (blockMode) target.set('block', '1');
             return `<option value="/lehrer?${escapeHtml(target.toString())}"${teacher === selectedTeacher ? ' selected' : ''}>${escapeHtml(teacher)}</option>`;
           }).join('')}</select></section>${renderTeacherWeekTable(week, selectedTeacher, blockMode, false, false, options.data.normalWeekFor)}`;
-        void query;
       }
     }
   }
@@ -356,8 +353,14 @@ export function renderTeacherPage(selectedDate: Date, selectedTeacher: string | 
 
         .week-nav-button:hover {
             background: var(--surface);
-            border-color: var(--primary);
+            border-color: var(--border);
+            color: var(--muted);
         }
+
+        .week-nav-button--current-choice { background: var(--primary); border-color: var(--primary); color: white; }
+        .week-nav-button--current-choice:hover { background: var(--primary-dark); border-color: var(--primary-dark); }
+        .week-nav-button--current-choice.week-nav-button--is-current { background: var(--surface-muted); border-color: var(--border); color: var(--text); }
+        .week-nav-button--current-choice.week-nav-button--is-current:hover { background: var(--surface); border-color: var(--border); }
 
         .week-nav-button small {
             font-size: 0.85rem;
@@ -813,7 +816,7 @@ export function renderTeacherPage(selectedDate: Date, selectedTeacher: string | 
                 width: min(340px, calc(100vw - 24px));
             }
         }
-    </style></head><body><main><header class="topbar"><div class="brand"><h1>${escapeHtml(pageTitle)}</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(pageActive, options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(title || `${formatDate(selectedDate, true)} ${getAbWeekLabel(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}${renderPopupPositioningScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-teacher-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));document.querySelector('[data-teacher-block]')?.addEventListener('change',event=>{const target=new URLSearchParams({woche:event.currentTarget.dataset.date||'',lehrer:event.currentTarget.dataset.teacher||'',block:event.currentTarget.checked?'1':'0'});location.assign('/lehrer?'+target.toString())});document.querySelector('[data-room-block-url]')?.addEventListener('change',event=>location.assign(event.currentTarget.dataset.roomBlockUrl||'/raeume'));</script>${versionScript}</body></html>`;
+    </style></head><body><main><header class="topbar"><div class="brand"><h1>${escapeHtml(pageTitle)}</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(pageActive, options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(title || `${formatDate(selectedDate, true)} ${getAbWeekLabel(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}${renderPopupPositioningScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-teacher-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));</script>${versionScript}</body></html>`;
 }
 
 function renderIdentity(username?: string | null): string {

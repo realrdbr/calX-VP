@@ -4,6 +4,9 @@ import CalleIcon from './CalleIcon';
 import CalleLogo from './CalleLogo';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import { clearStoredSession } from '../lib/auth';
+import { exitAdminMode, fetchAdminMode } from '../lib/api';
+import BottomDock from './BottomDock';
+import { LogOut, ShieldCheck } from 'lucide-react';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -15,6 +18,10 @@ export interface AccountShellContext {
   setAccentColor: (color: string) => void;
   accessLoaded: boolean;
   accentColor: string;
+  csrfToken: string;
+  vpBlockMode: boolean;
+  vpShowTimes: boolean;
+  setVPDisplayPreferences: (blockMode: boolean, showTimes: boolean) => void;
   shellLogout: () => Promise<void>;
 }
 
@@ -33,16 +40,24 @@ export default function AccountShell() {
   const encodedUsername = encodeURIComponent(username);
   const [vpOnly, setVpOnly] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [adminModeActive, setAdminModeActive] = useState(false);
+  const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
+  const [adminClock, setAdminClock] = useState(Date.now());
   const [planHoverOpen, setPlanHoverOpen] = useState(false);
   const [settingsHoverOpen, setSettingsHoverOpen] = useState(false);
   const planHoverTimer = useRef<number | null>(null);
   const setHoverTimer = useRef<number | null>(null);
   const [accessLoaded, setAccessLoaded] = useState(false);
   const [csrfToken, setCsrfToken] = useState('');
+  const [vpBlockMode, setVpBlockMode] = useState(true);
+  const [vpShowTimes, setVpShowTimes] = useState(false);
   const [accountStatusError, setAccountStatusError] = useState('');
   const [logoutError, setLogoutError] = useState('');
   const [logoutBusy, setLogoutBusy] = useState(false);
-  const [accentColor, setAccentColor] = useState('#f42b6a');
+  const [accentColor, setAccentColor] = useState(() => {
+    const saved = localStorage.getItem(`calle-accent:${username}`);
+    return saved && /^#[0-9a-f]{6}$/i.test(saved) ? saved : '#f42b6a';
+  });
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
   );
@@ -53,10 +68,12 @@ export default function AccountShell() {
   const [railCollapsed, setRailCollapsed] = useState(false);
 
   const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
+
   const calendarUrl = `/${encodedUsername}/calendar`;
   const vpUrl = `/${encodedUsername}/vp/`;
   const notificationsUrl = `/${encodedUsername}/vp/abos`;
   const settingsUrl = `/${encodedUsername}/settings`;
+  const accountSettingsRoute = location.pathname.startsWith(settingsUrl);
   const vpRoute = useMemo(() => location.pathname.startsWith(`/${encodedUsername}/vp`), [encodedUsername, location.pathname]);
   const notificationRoute = location.pathname.startsWith(notificationsUrl);
   const calActive = !vpRoute && !location.pathname.startsWith(settingsUrl) && !location.pathname.startsWith(`/${encodedUsername}/admin`);
@@ -72,7 +89,7 @@ export default function AccountShell() {
       try {
         const calendarResponse = await fetch(`${calendarUrl}/api/session`, { credentials: 'same-origin', cache: 'no-store' });
         if (calendarResponse.ok) {
-          const value = await calendarResponse.json() as { user?: { preferences?: { themeMode?: unknown; accentColor?: unknown }; status?: unknown; vpOnly?: unknown; isAdmin?: unknown } };
+          const value = await calendarResponse.json() as { user?: { preferences?: { themeMode?: unknown; accentColor?: unknown; vpBlockMode?: unknown; vpShowTimes?: unknown }; status?: unknown; vpOnly?: unknown; isAdmin?: unknown } };
           if (!active) return;
           setVpOnly(value.user?.status === 'VP_ONLY' || value.user?.vpOnly === true);
           setIsAdmin(value.user?.status === 'ADMIN' || value.user?.isAdmin === true);
@@ -80,6 +97,8 @@ export default function AccountShell() {
           const savedTheme = value.user?.preferences?.themeMode;
           if (isThemeMode(savedTheme)) setThemeModeState(savedTheme);
           if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColor(value.user.preferences.accentColor);
+          if (typeof value.user?.preferences?.vpBlockMode === 'boolean') setVpBlockMode(value.user.preferences.vpBlockMode);
+          if (typeof value.user?.preferences?.vpShowTimes === 'boolean') setVpShowTimes(value.user.preferences.vpShowTimes);
           return;
         }
         const vpResponse = await fetch(`${vpUrl}api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
@@ -88,11 +107,13 @@ export default function AccountShell() {
           return;
         }
         if (!active) return;
-        const value = await vpResponse.json() as { user?: { vpOnly?: boolean; preferences?: { accentColor?: unknown }; isAdmin?: boolean; status?: string }; csrfToken?: string };
+        const value = await vpResponse.json() as { user?: { vpOnly?: boolean; preferences?: { accentColor?: unknown }; displayPreferences?: { vpBlockMode?: unknown; vpShowTimes?: unknown }; isAdmin?: boolean; status?: string }; csrfToken?: string };
         if (!active) return;
         setVpOnly(Boolean(value.user?.vpOnly));
         setIsAdmin(value.user?.isAdmin === true || value.user?.status === 'ADMIN');
         if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColor(value.user.preferences.accentColor);
+        if (typeof value.user?.displayPreferences?.vpBlockMode === 'boolean') setVpBlockMode(value.user.displayPreferences.vpBlockMode);
+        if (typeof value.user?.displayPreferences?.vpShowTimes === 'boolean') setVpShowTimes(value.user.displayPreferences.vpShowTimes);
         setAccessLoaded(true);
         if (typeof value.csrfToken === 'string') setCsrfToken(value.csrfToken);
       } catch (reason) {
@@ -111,6 +132,80 @@ export default function AccountShell() {
   }, []);
 
   useEffect(() => {
+    if (!isAdmin || vpOnly) {
+      setAdminModeActive(false);
+      setAdminModeExpiresAt(null);
+      return;
+    }
+    let active = true;
+    void fetchAdminMode().then(status => {
+      if (!active) return;
+      setAdminModeActive(status.active);
+      setAdminModeExpiresAt(status.active ? status.expiresAt : null);
+      window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: status.active, expiresAt: status.expiresAt } }));
+    }).catch(() => {
+      if (active) {
+        setAdminModeActive(false);
+        setAdminModeExpiresAt(null);
+      }
+    });
+    return () => { active = false; };
+  }, [isAdmin, vpOnly]);
+
+  useEffect(() => {
+    const onAdminModeChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ active?: boolean; expiresAt?: number }>).detail;
+      setAdminModeActive(detail?.active === true);
+      setAdminModeExpiresAt(detail?.active && typeof detail.expiresAt === 'number' ? detail.expiresAt : null);
+    };
+    window.addEventListener('calle-admin-mode-change', onAdminModeChange);
+    return () => window.removeEventListener('calle-admin-mode-change', onAdminModeChange);
+  }, []);
+
+  useEffect(() => {
+    if (!adminModeActive) return;
+    const timer = window.setInterval(() => setAdminClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [adminModeActive]);
+
+  useEffect(() => {
+    if (!adminModeActive || adminModeExpiresAt === null || adminClock < adminModeExpiresAt) return;
+    setAdminModeActive(false);
+    setAdminModeExpiresAt(null);
+    window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+  }, [adminClock, adminModeActive, adminModeExpiresAt]);
+
+  useEffect(() => {
+    if (!adminModeActive) return;
+    const endWhenHidden = () => {
+      if (document.visibilityState !== 'hidden') return;
+      void exitAdminMode().then(() => {
+        setAdminModeActive(false);
+        setAdminModeExpiresAt(null);
+        window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+      }).catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', endWhenHidden);
+    return () => document.removeEventListener('visibilitychange', endWhenHidden);
+  }, [adminModeActive]);
+
+  const leaveAdminMode = useCallback(async () => {
+    try {
+      await exitAdminMode();
+      setAdminModeActive(false);
+      setAdminModeExpiresAt(null);
+      setAccountStatusError('');
+      window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+    } catch (reason) {
+      setAccountStatusError(reason instanceof Error ? reason.message : 'Admin-Modus konnte nicht beendet werden.');
+    }
+  }, []);
+
+  const adminCountdownLabel = adminModeActive && adminModeExpiresAt !== null
+    ? `${Math.floor(Math.max(0, adminModeExpiresAt - adminClock) / 60_000)}:${String(Math.floor(Math.max(0, adminModeExpiresAt - adminClock) / 1000) % 60).padStart(2, '0')}`
+    : null;
+
+  useEffect(() => {
     setPlanHoverOpen(false); setSettingsHoverOpen(false);
     if (planHoverTimer.current !== null) window.clearTimeout(planHoverTimer.current);
     if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current);
@@ -122,9 +217,14 @@ export default function AccountShell() {
     localStorage.setItem(`calle-theme:${username}`, next);
   }, [username]);
 
+  const setVPDisplayPreferences = useCallback((blockMode: boolean, showTimes: boolean) => {
+    setVpBlockMode(blockMode);
+    setVpShowTimes(showTimes);
+  }, []);
+
   useEffect(() => {
-    if (accessLoaded && vpOnly && !vpRoute) navigate(vpUrl, { replace: true });
-  }, [accessLoaded, navigate, vpOnly, vpRoute, vpUrl]);
+    if (accessLoaded && vpOnly && !vpRoute && !accountSettingsRoute) navigate(vpUrl, { replace: true });
+  }, [accessLoaded, accountSettingsRoute, navigate, vpOnly, vpRoute, vpUrl]);
 
   const homeUrl = vpOnly ? vpUrl : calendarUrl;
 
@@ -146,7 +246,7 @@ export default function AccountShell() {
   };
 
   return (
-    <div className="app-shell" data-theme={isDark ? 'dark' : 'light'} style={{ '--accent': accentColor, '--accent-h': accentColor, '--edge': accentColor } as CSSProperties}>
+    <div className="app-shell" data-theme={isDark ? 'dark' : 'light'} style={{ '--accent': accentColor, '--accent-h': accentColor, '--edge': accentColor, '--cal-pink': accentColor } as CSSProperties}>
       {/* DESKTOP SIDEBAR */}
       <aside className="side desktop-only">
         <div className="brand">
@@ -154,7 +254,11 @@ export default function AccountShell() {
             <CalleLogo className="logo" />
           </Link>
         </div>
-        <nav className="side-nav">
+        <nav className="side-nav" onMouseLeave={() => {
+          if (planHoverTimer.current !== null) window.clearTimeout(planHoverTimer.current);
+          planHoverTimer.current = null;
+          setPlanHoverOpen(false);
+        }}>
           {!vpOnly && (
             <div className="nav-group">
               <Link to={calendarUrl} className={`nav-btn ${calActive ? 'on' : ''}`}>
@@ -164,8 +268,14 @@ export default function AccountShell() {
           )}
           {VERTRETUNGSPLAN_ENABLED && (
             <div className="nav-group"
-              onMouseEnter={() => { if (planHoverTimer.current !== null) window.clearTimeout(planHoverTimer.current); planHoverTimer.current = window.setTimeout(() => setPlanHoverOpen(true), 170); }}
-              onMouseLeave={() => { if (planHoverTimer.current !== null) window.clearTimeout(planHoverTimer.current); planHoverTimer.current = null; setPlanHoverOpen(false); }}>
+              onMouseEnter={() => {
+                if (planHoverTimer.current !== null) window.clearTimeout(planHoverTimer.current);
+                planHoverTimer.current = window.setTimeout(() => setPlanHoverOpen(true), 260);
+              }}
+              onMouseLeave={() => {
+                if (planHoverTimer.current !== null) window.clearTimeout(planHoverTimer.current);
+                planHoverTimer.current = null;
+              }}>
               <Link to={vpUrl} className={`nav-btn ${vpActive ? 'on' : ''}`}>
                 <CalleIcon name="plan" />Vertretungsplan
               </Link>
@@ -173,7 +283,6 @@ export default function AccountShell() {
                 <Link to={vpUrl} className={location.pathname === vpUrl || location.pathname === `${vpUrl}plan` ? 'on' : ''}>Klassen</Link>
                 <Link to={`${vpUrl}lehrer`} className={location.pathname.endsWith('/lehrer') ? 'on' : ''}>Lehrkräfte</Link>
                 <Link to={`${vpUrl}raeume`} className={location.pathname.endsWith('/raeume') ? 'on' : ''}>Räume</Link>
-                <Link to={`${vpUrl}raeume?frei=1`} className={location.search.includes('frei=1') ? 'on' : ''}>Freie Räume</Link>
               </div>
             </div>
           )}
@@ -184,19 +293,25 @@ export default function AccountShell() {
               </Link>
             </div>
           )}
-          {!vpOnly && (
-            <div className="nav-group"
-              onMouseEnter={() => { if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current); setHoverTimer.current = window.setTimeout(() => setSettingsHoverOpen(true), 170); }}
-              onMouseLeave={() => { if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current); setHoverTimer.current = null; setSettingsHoverOpen(false); }}>
-              <Link to={settingsUrl} className={`nav-btn ${setActive ? 'on' : ''}`}>
-                <CalleIcon name="settings" />Einstellungen
-              </Link>
-              <div className={`sub-nav ${setActive || settingsHoverOpen ? 'open' : ''}`}>
-                <Link to={settingsUrl} className={!location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'on' : ''}>Allgemein</Link>
-                {isAdmin && <Link to={`/${encodedUsername}/admin`} className={location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'on' : ''}>Admin-Menü</Link>}
-              </div>
+          <div className="nav-group"
+            onMouseEnter={() => { if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current); setHoverTimer.current = window.setTimeout(() => setSettingsHoverOpen(true), 170); }}
+            onMouseLeave={() => { if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current); setHoverTimer.current = null; setSettingsHoverOpen(false); }}>
+            <Link to={settingsUrl} className={`nav-btn ${setActive ? 'on' : ''}`}>
+              <CalleIcon name="settings" />Einstellungen
+            </Link>
+            <div className={`sub-nav ${setActive || settingsHoverOpen ? 'open' : ''}`}>
+              <Link to={settingsUrl} className={!location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'on' : ''}>Allgemein</Link>
+              {isAdmin && !vpOnly && (
+                <div className="admin-subnav-row">
+                  <Link to={`/${encodedUsername}/admin`} className={`admin-subnav-link${location.pathname.startsWith(`/${encodedUsername}/admin`) ? ' on' : ''}`}>
+                    <ShieldCheck aria-hidden="true" /><span>Admin-Menü</span>
+                    {adminModeActive && adminCountdownLabel && <small>{adminCountdownLabel}</small>}
+                  </Link>
+                  {adminModeActive && <button type="button" className="admin-subnav-exit" onClick={() => void leaveAdminMode()} aria-label="Admin-Modus beenden" title="Admin-Modus beenden"><LogOut aria-hidden="true" /></button>}
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </nav>
         <div className="side-bottom">
           <div className="user-bar">
@@ -230,7 +345,7 @@ export default function AccountShell() {
       {/* MAIN CONTENT */}
       <main className="app-main">
         {accountStatusError && <div style={{padding:'8px 16px',color:'#9d174d',fontSize:13,fontWeight:600}}>{accountStatusError}</div>}
-        <Outlet context={{ username, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, shellLogout: logout } satisfies AccountShellContext} />
+        <Outlet context={{ username, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, setVPDisplayPreferences, shellLogout: logout } satisfies AccountShellContext} />
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
@@ -247,28 +362,14 @@ export default function AccountShell() {
 
       {/* MOBILE BOTTOM DOCK */}
       <div className="dock-wrap mobile-only">
-        <nav className="dock" aria-label="Navigation">
-          {!vpOnly && (
-            <button className={`dock-btn ${calActive ? 'on' : ''}`} onClick={() => navigate(calendarUrl)} aria-current={calActive ? 'page' : undefined}>
-              <CalleIcon name="calendar" />Kalender
-            </button>
-          )}
-          {VERTRETUNGSPLAN_ENABLED && (
-            <button className={`dock-btn ${vpActive ? 'on' : ''}`} onClick={() => navigate(vpUrl)} aria-current={vpActive ? 'page' : undefined}>
-              <CalleIcon name="plan" />Plan
-            </button>
-          )}
-          {VERTRETUNGSPLAN_ENABLED && (
-            <button className={`dock-btn ${ntfyActive ? 'on' : ''}`} onClick={() => navigate(notificationsUrl)} aria-current={ntfyActive ? 'page' : undefined}>
-              <CalleIcon name="notifications" />Mitteilungen
-            </button>
-          )}
-          {!vpOnly && (
-            <button className={`dock-btn ${setActive ? 'on' : ''}`} onClick={() => navigate(settingsUrl)} aria-current={setActive ? 'page' : undefined}>
-              <CalleIcon name="settings" />Einstellungen
-            </button>
-          )}
-        </nav>
+        <BottomDock
+          username={username}
+          vpOnly={vpOnly}
+          isAdmin={isAdmin}
+          adminModeActive={adminModeActive}
+          adminCountdownLabel={adminCountdownLabel}
+          onExitAdmin={() => void leaveAdminMode()}
+        />
       </div>
     </div>
   );

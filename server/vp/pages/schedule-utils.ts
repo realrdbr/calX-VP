@@ -156,8 +156,9 @@ export function renderWeekNavigation(
     if (blockMode) params.set('block', '1');
     return `${route}?${params.toString()}`;
   };
-  const currentClass = dateIso(current) === dateIso(selectedMonday) ? ' week-nav-button--current' : '';
-  return `<div class="week-navigation" aria-label="Wochennavigation"><a class="week-nav-button" href="${escapeHtml(makeQuery(previous))}" aria-label="Vorherige Woche"><small>Zurück</small></a><a class="week-nav-button${currentClass}" href="${escapeHtml(makeQuery(current))}"><small>Aktuelle Woche</small></a><a class="week-nav-button" href="${escapeHtml(makeQuery(next))}" aria-label="Nächste Woche"><small>Weiter</small></a></div>`;
+  const isCurrentSelected = dateIso(current) === dateIso(selectedMonday);
+  const currentClass = isCurrentSelected ? ' week-nav-button--is-current' : '';
+  return `<div class="week-navigation" aria-label="Wochennavigation"><a class="week-nav-button" href="${escapeHtml(makeQuery(previous))}" aria-label="Vorherige Woche"><small>Zurück</small></a><a class="week-nav-button week-nav-button--current-choice${currentClass}" href="${escapeHtml(makeQuery(current))}"><small>Aktuelle Woche</small></a><a class="week-nav-button" href="${escapeHtml(makeQuery(next))}" aria-label="Nächste Woche"><small>Weiter</small></a></div>`;
 }
 
 export function renderLessonDetails(lesson: TimetableLesson, includeClass = false): string {

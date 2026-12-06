@@ -137,24 +137,24 @@
 .dock-plan-submenu {
   position: absolute;
   z-index: 4;
-  bottom: calc(100% - 2px);
+  bottom: calc(100% + 6px);
   left: calc(25% - 23px);
   display: grid;
-  width: 150px;
-  gap: 4px;
-  padding: 5px;
-  border: 1px solid var(--shell-border);
-  border-radius: 18px;
-  background: var(--shell-surface);
-  box-shadow: 0 8px 26px #0004;
+  width: 160px;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   animation: dock-submenu-in .16s ease both;
 }
 .dock-submenu-btn {
   min-height: 36px;
   padding: 0 12px;
-  border: 2px solid transparent;
+  border: 1px solid var(--shell-border);
   border-radius: 999px;
-  background: transparent;
+  background: var(--shell-surface);
   color: var(--shell-muted);
   font: inherit;
   font-size: 11px;
@@ -162,12 +162,17 @@
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
-  box-shadow: 2px 2px 0 transparent;
+  box-shadow: 2px 2px 0 var(--cal-pink);
   transition: background .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease, transform .12s ease;
 }
+.dock-submenu-label { padding: 3px 8px 1px; color: var(--shell-muted); font-size: 9px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.dock-subpage-check { margin-left: auto; font-size: 12px; }
 .dock-submenu-btn:hover, .dock-submenu-btn.is-aimed, .dock-submenu-btn.is-current { transform: translate(-1px, -1px); border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: 2px 2px 0 var(--shell-bg); }
+.dock-submenu-btn:active { transform: translate(1px, 1px) scale(.98); }
 .dock [data-dock-trigger] { touch-action: none; }
 @keyframes dock-submenu-in { from { opacity: 0; transform: translateY(5px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes dock-admin-in { from { opacity: 0; transform: translateY(7px) scale(.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.dock.has-admin .dock-admin-slot { transform-origin: bottom right; animation: dock-admin-in .2s cubic-bezier(.2, .8, .2, 1) both; }
 .admin-nav-open, .admin-nav-exit {
   box-sizing: border-box;
   display: flex;
@@ -273,6 +278,8 @@
   .account-shell-content { width: 100%; }
 }
 @media (max-width: 900px) {
+  .dock-wrap:has(.dock.has-plan-subnav) { bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .dock.has-plan-subnav .dock-plan-submenu { bottom: calc(100% + 8px); }
   .account-plan-subnav { gap: 6px; }
   .account-shell { flex-direction: column; }
   .account-sidebar { display: none !important; }
@@ -304,7 +311,7 @@
   .dock.has-admin .dock-admin-slot {
     position: absolute;
     right: 5px;
-  bottom: calc(100% - 2px);
+    bottom: calc(100% + 8px);
     width: 150px;
     min-width: 0;
     min-height: 36px;

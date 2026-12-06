@@ -1,5 +1,8 @@
 import { normalizeUsernameRoute } from '../../server/usernameRoute';
 
+const calendarEventsCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
+const CALENDAR_EVENTS_CACHE_MS = 20_000;
+
 export function getApiUrl(pathname = typeof window === 'undefined' ? '/' : window.location.pathname): string {
   const calendarRoute = normalizeUsernameRoute(pathname, 'calendar');
   if (calendarRoute) return calendarRoute.prefix;
@@ -177,9 +180,40 @@ export async function uploadFile(filename: string, mimeType: string, data: strin
 }
 
 export async function fetchEvents() {
-  const res = await fetch(`${getApiUrl()}/api/events`, { headers: getHeaders() });
-  if (!res.ok) throw new Error((await res.json()).error || 'Termine konnten nicht geladen werden.');
-  return res.json();
+  const url = `${getApiUrl()}/api/events`;
+  const cached = calendarEventsCache.get(url);
+  if (cached?.value !== undefined && Date.now() - cached.savedAt < CALENDAR_EVENTS_CACHE_MS) return cached.value;
+  if (cached?.pending) return cached.pending;
+  const entry = cached ?? { savedAt: 0 };
+  const pending = (async () => {
+    const res = await fetch(url, { headers: getHeaders() });
+    if (!res.ok) throw new Error((await res.json()).error || 'Termine konnten nicht geladen werden.');
+    return res.json();
+  })();
+  entry.pending = pending;
+  calendarEventsCache.set(url, entry);
+  try {
+    const value = await pending;
+    if (entry.pending === pending) {
+      entry.value = value;
+      entry.savedAt = Date.now();
+      delete entry.pending;
+    }
+    while (calendarEventsCache.size > 8) calendarEventsCache.delete(calendarEventsCache.keys().next().value!);
+    return value;
+  } catch (error) {
+    if (entry.pending === pending) calendarEventsCache.delete(url);
+    throw error;
+  }
+}
+
+export function hasFreshCalendarEventsCache(): boolean {
+  const entry = calendarEventsCache.get(`${getApiUrl()}/api/events`);
+  return entry?.value !== undefined && Date.now() - entry.savedAt < CALENDAR_EVENTS_CACHE_MS;
+}
+
+export function invalidateCalendarEventsCache(): void {
+  calendarEventsCache.delete(`${getApiUrl()}/api/events`);
 }
 
 export async function createEvent(eventData: any) {
@@ -189,7 +223,9 @@ export async function createEvent(eventData: any) {
     body: JSON.stringify(eventData),
   });
   if (!res.ok) throw new Error((await res.json()).error || 'Termin konnte nicht erstellt werden.');
-  return res.json();
+  const result = await res.json();
+  invalidateCalendarEventsCache();
+  return result;
 }
 
 export async function updateEvent(id: string, eventData: any) {
@@ -203,7 +239,9 @@ export async function updateEvent(id: string, eventData: any) {
     error.status = res.status;
     throw error;
   }
-  return res.json();
+  const result = await res.json();
+  invalidateCalendarEventsCache();
+  return result;
 }
 
 export async function deleteEvent(id: string) {
@@ -212,7 +250,9 @@ export async function deleteEvent(id: string) {
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error((await res.json()).error || 'Termin konnte nicht gelöscht werden.');
-  return res.json();
+  const result = await res.json();
+  invalidateCalendarEventsCache();
+  return result;
 }
 
 export async function submitFeedback(username: string, text: string) {
@@ -477,5 +517,7 @@ export async function setEventCompleted(id: string, completed: boolean): Promise
     method: 'PUT', headers: getHeaders(), body: JSON.stringify({ completed }),
   });
   if (!res.ok) throw new Error((await res.json()).error || 'Erledigt-Status konnte nicht gespeichert werden.');
-  return res.json();
+  const result = await res.json();
+  invalidateCalendarEventsCache();
+  return result;
 }

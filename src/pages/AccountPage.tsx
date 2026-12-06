@@ -16,18 +16,27 @@ export default function AccountPage() {
   const { username = '' } = useParams<{ username: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const { setThemeMode, vpOnly, accessLoaded, themeMode, accentColor, setAccentColor, shellLogout } = useAccountShell();
+  const { setThemeMode, vpOnly, accessLoaded, themeMode, accentColor, setAccentColor, csrfToken, vpBlockMode, vpShowTimes, setVPDisplayPreferences, shellLogout } = useAccountShell();
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
   const [pageError, setPageError] = useState('');
+  const [vpSettingsTab, setVpSettingsTab] = useState<'vp' | 'pin' | 'look' | 'notifications'>('vp');
+  const [vpBlockSetting, setVpBlockSetting] = useState(vpBlockMode);
+  const [vpTimesSetting, setVpTimesSetting] = useState(vpShowTimes);
+  const [vpSettingsSaving, setVpSettingsSaving] = useState(false);
+  const [vpSettingsMessage, setVpSettingsMessage] = useState('');
   const requestedPath = useMemo(() => `${location.pathname}${location.search}`, [location.pathname, location.search]);
+
+  useEffect(() => { setVpBlockSetting(vpBlockMode); }, [vpBlockMode]);
+  useEffect(() => { setVpTimesSetting(vpShowTimes); }, [vpShowTimes]);
 
   useEffect(() => {
     let active = true;
     const verify = async () => {
       if (!accessLoaded) return;
       if (vpOnly) {
+        setUser(null);
         setLoading(false);
         return;
       }
@@ -150,6 +159,7 @@ export default function AccountPage() {
     const result = await saveUserSettings(username, updateData) as { sessionToken?: string; user?: User };
     if (result.sessionToken) saveStoredSession(username, result.sessionToken);
     if (result.user) setUser(result.user);
+    setVPDisplayPreferences(preferences.vpBlockMode ?? true, preferences.vpShowTimes ?? false);
     setThemeMode(preferences.themeMode || 'system');
   };
 
@@ -168,24 +178,51 @@ export default function AccountPage() {
   };
 
   if (loading) {
-    return <div className="account-page-status" role="status">Konto wird geladen …</div>;
+    return <div className="account-page-status" role="status">calle lädt …</div>;
   }
 
   if (vpOnly) {
     if (!location.pathname.endsWith('/settings')) return <Navigate to={`/${encodeURIComponent(username)}/vp/`} replace />;
+    const saveAccent = (color: string) => {
+      setAccentColor(color);
+      localStorage.setItem(`calle-accent:${username}`, color);
+    };
+    const saveVpSettings = async () => {
+      setVpSettingsSaving(true);
+      setVpSettingsMessage('');
+      try {
+        const body = new URLSearchParams({ csrf_token: csrfToken, vp_block_mode: vpBlockSetting ? '1' : '0', vp_show_times: vpTimesSetting ? '1' : '0' });
+        const response = await fetch(`/${encodeURIComponent(username)}/vp/api/react/display-preferences`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+        const result = await response.json().catch(() => ({})) as { error?: string };
+        if (!response.ok) throw new Error(result.error || 'VP-Einstellungen konnten nicht gespeichert werden.');
+        setVPDisplayPreferences(vpBlockSetting, vpTimesSetting);
+        setVpSettingsMessage('Einstellungen gespeichert.');
+      } catch (reason) {
+        setVpSettingsMessage(reason instanceof Error ? reason.message : 'VP-Einstellungen konnten nicht gespeichert werden.');
+      } finally { setVpSettingsSaving(false); }
+    };
     return (
       <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor } as CSSProperties}>
         <div className="calle-settings-wrap">
           <header className="calle-set-head"><div><h2>Einstellungen</h2><span className="calle-set-user">{username}</span></div></header>
-          <section className="calle-set-card vp-only-settings-card">
-            <div className="calle-set-intro"><h3>Erscheinungsbild</h3><p>Diese Einstellungen gelten für deinen Vertretungsplan.</p></div>
-            <div className="calle-set-row"><strong>Farbmodus</strong><div className="calle-seg">
-              {(['system', 'light', 'dark'] as const).map(mode => <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>{mode === 'system' ? 'Auto' : mode === 'light' ? 'Hell' : 'Dunkel'}</button>)}
-            </div></div>
-            <label className="calle-field"><span>Akzentfarbe</span><input type="color" value={accentColor} onChange={event => setAccentColor(event.target.value)} /></label>
-            <Link className="calle-primary-pill vp-only-pin-link" to={`/${encodeURIComponent(username)}/vp/pin-aendern`}>VP-PIN ändern</Link>
-            <button type="button" className="calle-soft-btn vp-only-logout" onClick={() => void shellLogout()}>Abmelden</button>
-          </section>
+          <div className="calle-set-tabs" role="tablist" aria-label="Einstellungsbereiche">
+            {([['vp', 'VP-Plan'], ['pin', 'PIN'], ['look', 'Aussehen'], ['notifications', 'Mitteilungen']] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={vpSettingsTab === id} className={`calle-set-tab${vpSettingsTab === id ? ' is-on' : ''}`} onClick={() => setVpSettingsTab(id)}>{label}</button>)}
+          </div>
+          {vpSettingsTab === 'vp' && <section className="calle-set-card vp-only-settings-card">
+            <div className="calle-set-intro"><h3>Vertretungsplan</h3><p>Darstellung und Standardwerte für deinen Plan.</p></div>
+            <button type="button" className={`calle-settings-switch-row${vpBlockSetting ? ' is-on' : ''}`} aria-pressed={vpBlockSetting} onClick={() => setVpBlockSetting(value => !value)}><span><strong>Blöcke zusammenfassen</strong><small>Doppelstunden als Blöcke anzeigen</small></span><i aria-hidden="true"><b /></i></button>
+            <button type="button" className={`calle-settings-switch-row${vpTimesSetting ? ' is-on' : ''}`} aria-pressed={vpTimesSetting} onClick={() => setVpTimesSetting(value => !value)}><span><strong>Uhrzeiten anzeigen</strong><small>Beginn und Ende jeder Stunde einblenden</small></span><i aria-hidden="true"><b /></i></button>
+            <button type="button" className="calle-primary-pill vp-only-save" onClick={() => void saveVpSettings()} disabled={vpSettingsSaving}>{vpSettingsSaving ? 'Speichert …' : 'Änderungen speichern'}</button>
+            {vpSettingsMessage && <p className="vp-settings-feedback" role="status">{vpSettingsMessage}</p>}
+          </section>}
+          {vpSettingsTab === 'pin' && <section className="calle-set-card vp-only-settings-card"><div className="calle-set-intro"><h3>Sicherheit</h3><p>Schütze deinen Account mit einer vierstelligen PIN.</p></div><Link className="calle-primary-pill vp-only-pin-link" to={`/${encodeURIComponent(username)}/vp/pin-aendern`}>VP-PIN ändern</Link></section>}
+          {vpSettingsTab === 'look' && <section className="calle-set-card vp-only-settings-card">
+            <div className="calle-set-intro"><h3>Aussehen</h3><p>Hell/Dunkel-Modus und Akzentfarbe für deinen Vertretungsplan.</p></div>
+            <div className="calle-set-row"><strong>Design</strong><div className="calle-seg">{(['light', 'dark'] as const).map(mode => <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>{mode === 'light' ? 'Hell' : 'Dunkel'}</button>)}</div></div>
+            <label className="calle-field"><span>Akzentfarbe</span><div className="vp-only-accent-control"><div className="calle-swatches">{['#f42b6a', '#3b82f6', '#10b981', '#8b5cf6'].map(color => <button key={color} type="button" className={`calle-swatch${accentColor.toLowerCase() === color ? ' is-on' : ''}`} style={{ backgroundColor: color }} onClick={() => saveAccent(color)} aria-label={`Akzentfarbe ${color}`} />)}</div><input type="color" value={accentColor} onChange={event => saveAccent(event.target.value)} /></div></label>
+          </section>}
+          {vpSettingsTab === 'notifications' && <section className="calle-set-card vp-only-settings-card"><div className="calle-set-intro"><h3>Mitteilungen</h3><p>Stundenplan-Benachrichtigungen und ntfy-Verbindung verwalten.</p></div><Link className="calle-primary-pill vp-only-notifications-link" to={`/${encodeURIComponent(username)}/vp/abos`}>Benachrichtigungen einstellen</Link></section>}
+          <button type="button" className="calle-soft-btn vp-only-logout" onClick={() => void shellLogout()}>Abmelden</button>
         </div>
       </div>
     );

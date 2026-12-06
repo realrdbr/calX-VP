@@ -18,8 +18,9 @@ interface Props {
   initialCourses?: string[];
   allCourses?: Course[];
   categories?: EventCategory[];
-  defaultTab?: 'allgemein' | 'design' | 'kurse' | 'feedback';
+  defaultTab?: 'vp' | 'allgemein' | 'design' | 'kurse' | 'feedback';
   forcePinChange?: boolean;
+  vpOnly?: boolean;
   onSave: (prefs: UserPreferences, newPin?: string, newCourses?: string[], oldPin?: string) => void | Promise<void>;
   username: string;
   onCategoriesChanged?: () => Promise<void> | void;
@@ -46,11 +47,12 @@ export default function SettingsModal({
   ],
   defaultTab = 'allgemein',
   forcePinChange = false,
+  vpOnly = false,
   onSave,
   username,
   onCategoriesChanged
 }: Props) {
-  const [activeTab, setActiveTab] = useState<'allgemein' | 'design' | 'kurse' | 'kategorien' | 'feedback'>(defaultTab);
+  const [activeTab, setActiveTab] = useState<'vp' | 'allgemein' | 'design' | 'kurse' | 'kategorien' | 'feedback'>(defaultTab);
   const [privateCategories, setPrivateCategories] = useState(() => categories.filter(category => category.isPrivate));
   const [categoryName, setCategoryName] = useState('');
   const [categoryColor, setCategoryColor] = useState('#64748b');
@@ -75,6 +77,8 @@ export default function SettingsModal({
 
   const [oldPin, setOldPin] = useState('');
   const [newPin, setNewPin] = useState('');
+  const [vpBlockMode, setVpBlockMode] = useState(preferences.vpBlockMode ?? true);
+  const [vpShowTimes, setVpShowTimes] = useState(preferences.vpShowTimes ?? false);
 
   const normalizedInitial = (initialCourses || []).map(id => id === 'Chor' ? 'CHO' : id);
   const [selectedCourses, setSelectedCourses] = useState<Set<string>>(new Set(normalizedInitial));
@@ -135,6 +139,8 @@ export default function SettingsModal({
           colorSonstiges: categoryColors['SONSTIGES'] || colorSonstiges,
           colorFerien: categoryColors['FERIEN'] || colorFerien,
           categoryColors,
+          vpBlockMode,
+          vpShowTimes,
           forcePinChange: false
         },
         newPin.trim() !== '' ? newPin.trim() : undefined,
@@ -194,11 +200,12 @@ export default function SettingsModal({
   const ags = allCourses.filter(c => c.type === 'AG');
 
   const tabList: Array<{ id: typeof activeTab; label: string }> = [
-    { id: 'kurse', label: 'Meine Kurse' },
+    { id: 'vp', label: 'VP-Plan' },
+    ...(!vpOnly ? [{ id: 'kurse' as const, label: 'Meine Kurse' }] : []),
     { id: 'allgemein', label: hasPin ? 'PIN ändern' : 'PIN vergeben' },
     { id: 'design', label: 'Aussehen' },
-    { id: 'kategorien', label: 'Kategorien' },
-    { id: 'feedback', label: 'Kritik' }
+    ...(!vpOnly ? [{ id: 'kategorien' as const, label: 'Kategorien' }] : []),
+    ...(!vpOnly ? [{ id: 'feedback' as const, label: 'Kritik' }] : [])
   ];
 
   const renderCourseSection = (title: string, courses: Course[]) => (
@@ -260,6 +267,17 @@ export default function SettingsModal({
 
         <form onSubmit={handleSubmit} className="calle-set-form">
           <div className="calle-set-scroll">
+            {activeTab === 'vp' && (
+              <div className="calle-set-card">
+                <div className="calle-set-intro"><h3>Vertretungsplan</h3><p>Darstellung und Standardwerte für deinen Plan.</p></div>
+                <button type="button" className={`calle-settings-switch-row${vpBlockMode ? ' is-on' : ''}`} aria-pressed={vpBlockMode} onClick={() => setVpBlockMode(value => !value)}>
+                  <span><strong>Blöcke zusammenfassen</strong><small>Doppelstunden als Blöcke anzeigen</small></span><i aria-hidden="true"><b /></i>
+                </button>
+                <button type="button" className={`calle-settings-switch-row${vpShowTimes ? ' is-on' : ''}`} aria-pressed={vpShowTimes} onClick={() => setVpShowTimes(value => !value)}>
+                  <span><strong>Uhrzeiten anzeigen</strong><small>Beginn und Ende jeder Stunde einblenden</small></span><i aria-hidden="true"><b /></i>
+                </button>
+              </div>
+            )}
             {activeTab === 'kurse' && (
               <div className="calle-set-card">
                 <div className="calle-set-intro">
@@ -310,6 +328,7 @@ export default function SettingsModal({
                     />
                   </label>
                 </div>
+                {vpOnly && <a className="calle-primary-pill vp-only-notifications-link" href={`/${encodeURIComponent(username)}/vp/abos`}>Mitteilungen einstellen</a>}
 
               </div>
             )}
@@ -362,7 +381,7 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                <div className="calle-set-group">
+                {!vpOnly && <div className="calle-set-group">
                   <h4>Kategoriefarben</h4>
                   <div className="calle-cat-colors">
                     {categories.map(cat => {
@@ -396,7 +415,7 @@ export default function SettingsModal({
                       );
                     })}
                   </div>
-                </div>
+                </div>}
               </div>
             )}
 
@@ -478,12 +497,14 @@ export default function SettingsModal({
               </div>
             )}
 
-            <div className="calle-set-actions">
-              {saveError && <p className="calle-err">{saveError}</p>}
-              <button type="submit" disabled={saving} className="calle-primary-pill">
-                {saving ? 'Speichert…' : 'Änderungen speichern'}
-              </button>
-            </div>
+            {activeTab !== 'feedback' && (
+              <div className="calle-set-actions">
+                {saveError && <p className="calle-err">{saveError}</p>}
+                <button type="submit" disabled={saving} className="calle-primary-pill">
+                  {saving ? 'Speichert…' : 'Änderungen speichern'}
+                </button>
+              </div>
+            )}
 
             {/* Mobil-Bereich für Abmelden & Rechtliches (da oberes Menü entfällt) */}
             {isPage && (

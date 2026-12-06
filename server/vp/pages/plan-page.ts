@@ -233,13 +233,16 @@ export function renderSubjectFilter(
     savedFilters?: readonly SavedPlanFilter[];
     activeFilterName?: string | null;
     showFilterPresets?: boolean;
+    adminMode?: boolean;
   } = {},
 ): string {
   const subjects = getClassSubjectOptions(weekPlans, selectedClass, cataloguePlans);
   const options = subjects.map(label => `<label class="subject-option"><input type="checkbox" name="fach" value="${escapeHtml(label)}"${selectedSubjects.includes(label) ? ' checked' : ''}><span>${escapeHtml(label)}</span></label>`).join('');
   const params = new URLSearchParams({ woche: formatWeekValue(selectedDate), klasse: selectedClass });
-  if (!filtersActive) params.set('show_all', '1');
+  const targetFiltersActive = !filtersActive;
+  if (!targetFiltersActive) params.set('show_all', '1');
   if (blockMode) params.set('block', '1');
+  const showPlus = slotOptions.adminMode ? !filtersActive : filtersActive;
   const toggleLabel = filtersActive ? 'Ganzen Vertretungsplan anzeigen' : 'Gespeicherte Filter wieder aktivieren';
   const clear = new URLSearchParams({ woche: formatWeekValue(selectedDate), klasse: selectedClass, fach_clear: '1' });
   const savedFilters = slotOptions.savedFilters ?? [];
@@ -257,7 +260,7 @@ export function renderSubjectFilter(
     ? `<details><summary class="filter-summary">Fächer filtern</summary>${subjectForm}${presetControls}</details>`
     : '';
   if (!subjects.length && !presetControls) return '';
-  return `<section class="filter-card"><div class="filter-card-header">${subjectDetails}${presetSelect}<a class="filter-toggle-button" href="/?${escapeHtml(params.toString())}" aria-label="${toggleLabel}" title="${toggleLabel}">${filtersActive ? '+' : '-'}</a></div></section>`;
+  return `<section class="filter-card"><div class="filter-card-header">${subjectDetails}${presetSelect}<a class="filter-toggle-button" href="/?${escapeHtml(params.toString())}" aria-label="${toggleLabel}" title="${toggleLabel}">${showPlus ? '+' : '−'}</a></div></section>`;
 }
 
 export function renderPlanDayInfoMarker(plan: TimetablePlan | null): string {
@@ -351,7 +354,7 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
     });
     const noData = entriesOfWeek(week).every(([, plan]) => !plan) && !hasRegularTimetable
       ? '<p class="empty">Für diese Woche liegen keine Plandaten vor.</p>' : '';
-    content = `${noData}<section class="message class-message"><div><h2>Klasse ${escapeHtml(selectedClass)}</h2></div><form method="get" action="/" class="block-toggle-form" data-block-toggle-form><input type="hidden" name="woche" value="${formatDate(selectedDate, true)}"><input type="hidden" name="klasse" value="${escapeHtml(selectedClass)}"><input type="hidden" name="block" value="${blockMode ? '0' : '1'}"><label class="block-switch"><span>Block-Unterricht</span><input type="checkbox"${blockMode ? ' checked' : ''} aria-label="Block-Unterricht umschalten"><span class="block-switch-track" aria-hidden="true"><span></span></span></label></form><select class="class-select" aria-label="Klasse auswählen" data-plan-class-select>${selectOptions}</select></section>${renderSubjectFilter(week, selectedDate, selectedClass, selectedSubjects, catalogue.length ? catalogue : entriesOfWeek(week).map(([, plan]) => plan).filter((plan): plan is TimetablePlan => Boolean(plan)), filtersActive, blockMode, { csrfToken: options.logoutCsrfToken, selectedSubjectKeys: options.selectedSubjectKeys, savedFilters: options.savedFilters, activeFilterName: options.activeFilterName, showFilterPresets: options.showFilterPresets })}${renderWeekTable(week, selectedClass, filtersActive ? selectedSubjects : [], undefined, blockMode, data.normalWeekFor)}`;
+    content = `${noData}<section class="message class-message"><div><h2>Klasse ${escapeHtml(selectedClass)}</h2></div><select class="class-select" aria-label="Klasse auswählen" data-plan-class-select>${selectOptions}</select></section>${renderSubjectFilter(week, selectedDate, selectedClass, selectedSubjects, catalogue.length ? catalogue : entriesOfWeek(week).map(([, plan]) => plan).filter((plan): plan is TimetablePlan => Boolean(plan)), filtersActive, blockMode, { csrfToken: options.logoutCsrfToken, selectedSubjectKeys: options.selectedSubjectKeys, savedFilters: options.savedFilters, activeFilterName: options.activeFilterName, showFilterPresets: options.showFilterPresets, adminMode: options.adminMode })}${renderWeekTable(week, selectedClass, filtersActive ? selectedSubjects : [], undefined, blockMode, data.normalWeekFor)}`;
     void params;
   }
   const pageTitle = weekTitle(week);
@@ -392,7 +395,7 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
         }
 
         .filter-card-header { display:flex; align-items:center; gap:12px; }
-        .filter-card-header details { flex:0 0 auto; min-width:0; }
+        .filter-card-header details { flex:1 1 0; min-width:0; }
         .filter-preset-controls { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; width:100%; margin:12px auto 0; padding-top:12px; border-top:1px solid var(--border); }
         .filter-preset-controls[hidden] { display:none !important; }
         .filter-preset-select { flex:1 1 0; width:0; min-width:0; max-width:none; min-height:36px; padding:4px 8px; border:1px solid var(--border); border-radius:7px; background:var(--surface); color:var(--text); font:inherit; font-size:.78rem; }
@@ -408,7 +411,7 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
         .preset-dialog-actions { display:flex; justify-content:flex-end; gap:8px; }
         .preset-dialog-actions button { min-height:38px; padding:7px 12px; }
         .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
-        .filter-summary { min-height:32px; display:flex; align-items:center; font-weight:700; }
+        .filter-summary { width:100%; min-height:38px; display:flex; align-items:center; font-weight:700; }
         .filter-summary::marker { color:var(--muted); }
         .filter-toggle-button { display:inline-flex; flex:0 0 32px; align-items:center; justify-content:center; width:32px; height:32px; border-radius:6px; text-decoration:none; font-size:1.25rem; line-height:1; font-weight:800; color:white; background:var(--primary); }
         .logout-form { margin:0; display:flex; }
@@ -506,8 +509,14 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
 
         .week-nav-button:hover {
             background: var(--surface);
-            border-color: var(--primary);
+            border-color: var(--border);
+            color: var(--muted);
         }
+
+        .week-nav-button--current-choice { background: var(--primary); border-color: var(--primary); color: white; }
+        .week-nav-button--current-choice:hover { background: var(--primary-dark); border-color: var(--primary-dark); }
+        .week-nav-button--current-choice.week-nav-button--is-current { background: var(--surface-muted); border-color: var(--border); color: var(--text); }
+        .week-nav-button--current-choice.week-nav-button--is-current:hover { background: var(--surface); border-color: var(--border); }
 
         .week-nav-button small {
             font-size: 0.85rem;
@@ -993,7 +1002,7 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
             .filter-preset-select { min-height:32px; padding-inline:4px; font-size:.7rem; }
             .filter-preset-action { min-height:32px !important; padding-inline:6px !important; font-size:.68rem !important; }
         }
-    </style></head><body><main><header class="topbar"><div class="brand"><h1>Vertretungsplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(pageTitle || `${formatDate(selectedDate, true)} ${abWeek(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}${renderPopupPositioningScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-class-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));document.querySelector('[data-block-toggle-form] input[type=checkbox]')?.addEventListener('change',event=>event.currentTarget.form?.requestSubmit());</script>${presetScript}${versionScript}</body></html>`;
+    </style></head><body><main><header class="topbar"><div class="brand"><h1>Vertretungsplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(pageTitle || `${formatDate(selectedDate, true)} ${abWeek(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}${renderPopupPositioningScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-class-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));</script>${presetScript}${versionScript}</body></html>`;
 }
 
 function renderIdentity(username?: string | null): string {

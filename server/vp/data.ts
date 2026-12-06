@@ -67,16 +67,10 @@ export function toPageCompatiblePlan(value: unknown): PageCompatiblePlan {
   return plain as PageCompatiblePlan;
 }
 
-function toPageWeek(plans: Map<LocalDate, unknown>): Map<LocalDate, PageCompatiblePlan> {
-  return new Map([...plans].map(([day, plan]) => [day, toPageCompatiblePlan(plan)]));
-}
-
-function toPagePlanList(plans: readonly unknown[]): Array<PageCompatiblePlan | null> {
-  return plans.map(plan => plan == null ? null : toPageCompatiblePlan(plan));
-}
-
 export const CACHE_DAYS = 7;
-export const PAGE_REFRESH_INTERVAL_SECONDS = 30;
+// VpMobil refreshes can fan out to one request per school day. Keep cached
+// navigation fast and avoid re-fetching the same week on every page visit.
+export const PAGE_REFRESH_INTERVAL_SECONDS = 180;
 export const WEEKLY_REFRESH_INTERVAL_SECONDS = 300;
 export const CACHE_DIR = process.env.VPMOBIL_CACHE_DIR ?? '.vp_cache';
 
@@ -248,6 +242,10 @@ export class PlanDataService {
   private readonly weeklyFetcher: (date?: LocalDate) => Promise<Map<LocalDate, unknown>>;
   private readonly dailyFetcher?: (date: LocalDate) => Promise<unknown>;
   private readonly logger: (message: string) => void;
+  private readonly pageViewCache = new WeakMap<object, PageCompatiblePlan>();
+  private readonly weekViewCache = new WeakMap<Map<LocalDate, unknown>, Map<LocalDate, PageCompatiblePlan>>();
+  private readonly catalogViewCache = new WeakMap<unknown[], Array<PageCompatiblePlan | null>>();
+  private lastCleanupAt = 0;
   private pagePlanCache = new Map<LocalDate, unknown>();
   private pageRefreshing = new Set<LocalDate>();
   private pageLastRefresh = new Map<LocalDate, number>();
@@ -311,7 +309,10 @@ export class PlanDataService {
     return this.accessFactory(this.credentials).fetch(day);
   }
   async fetch_plan(day: LocalDate): Promise<unknown> {
-    this.cleanup_cache();
+    if (Date.now() - this.lastCleanupAt >= 86_400_000) {
+      this.cleanup_cache();
+      this.lastCleanupAt = Date.now();
+    }
     const cached = this.load_plan_from_cache(day);
     let remote: unknown;
     try { remote = await this.fetch_plan_from_vpmobil(day); }
@@ -332,13 +333,35 @@ export class PlanDataService {
   async get_future_week_plans(): Promise<Map<LocalDate, PageCompatiblePlan | null>> {
     const plans = new Map<LocalDate, PageCompatiblePlan | null>();
     for (const day of this.get_future_week_dates()) {
-      try { plans.set(day, toPageCompatiblePlan(await this.get_plan_for_page(day))); }
+      try { plans.set(day, await this.get_plan_for_page(day)); }
       catch (error) { if (error instanceof ResourceNotFound) plans.set(day, null); else plans.set(day, null); }
     }
     return plans;
   }
 
   async fetch_official_weekly_plans(day?: LocalDate): Promise<Map<LocalDate, unknown>> { return this.weeklyFetcher(day); }
+  private pageView(plan: unknown): PageCompatiblePlan {
+    if (!plan || typeof plan !== 'object') return toPageCompatiblePlan(plan);
+    const cached = this.pageViewCache.get(plan);
+    if (cached) return cached;
+    const converted = toPageCompatiblePlan(plan);
+    this.pageViewCache.set(plan, converted);
+    return converted;
+  }
+  private weekView(plans: Map<LocalDate, unknown>): Map<LocalDate, PageCompatiblePlan> {
+    const cached = this.weekViewCache.get(plans);
+    if (cached) return cached;
+    const converted = new Map([...plans].map(([day, plan]) => [day, this.pageView(plan)]));
+    this.weekViewCache.set(plans, converted);
+    return converted;
+  }
+  private catalogView(plans: unknown[]): Array<PageCompatiblePlan | null> {
+    const cached = this.catalogViewCache.get(plans);
+    if (cached) return cached;
+    const converted = plans.map(plan => plan == null ? null : this.pageView(plan));
+    this.catalogViewCache.set(plans, converted);
+    return converted;
+  }
   private load_weekly_cache(day: LocalDate): Map<LocalDate, unknown> | null {
     const file = this.get_weekly_cache_path(day);
     if (!fs.existsSync(file)) return null;
@@ -370,7 +393,7 @@ export class PlanDataService {
     if (cached) {
       this.weeklyPlanCache.set(key, cached);
       this.refresh_official_weekly_plans_in_background(key);
-      return toPageWeek(cached);
+      return this.weekView(cached);
     }
     return null;
   }
@@ -380,27 +403,27 @@ export class PlanDataService {
     if (!cached) return undefined;
     this.weeklyPlanCache.set(key, cached);
     this.refresh_official_weekly_plans_in_background(key);
-    return toPageWeek(cached);
+    return this.weekView(cached);
   }
   async get_official_weekly_plans_for_page(day: LocalDate): Promise<Map<LocalDate, PageCompatiblePlan>> {
     const cached = await this.get_cached_official_weekly_plans_for_page(day);
     if (cached) return cached;
     const plans = await this.fetch_official_weekly_plans(monday(day));
     this.weeklyPlanCache.set(monday(day), plans); this.weeklyLastRefresh.set(monday(day), Date.now()); this.save_weekly_cache(day, plans);
-    return toPageWeek(plans);
+    return this.weekView(plans);
   }
 
   async get_subject_catalog_plans(): Promise<Array<PageCompatiblePlan | null>> {
     if (this.subjectCatalog) {
       if (Date.now() - this.subjectLastRefresh >= WEEKLY_REFRESH_INTERVAL_SECONDS * 1000 && !this.subjectRefreshing) this.start_subject_refresh();
-      return toPagePlanList(this.subjectCatalog);
+      return this.catalogView(this.subjectCatalog);
     }
-    return toPagePlanList(await this.refresh_subject_catalog());
+    return this.catalogView(await this.refresh_subject_catalog());
   }
   get_subject_catalog_plans_for_page(): Array<PageCompatiblePlan | null> {
     const cached = [...(this.subjectCatalog ?? [])];
     if ((!cached.length || Date.now() - this.subjectLastRefresh >= WEEKLY_REFRESH_INTERVAL_SECONDS * 1000) && !this.subjectRefreshing) this.start_subject_refresh();
-    return toPagePlanList(cached);
+    return this.catalogView(this.subjectCatalog ?? cached);
   }
   private start_subject_refresh(): void {
     this.subjectRefreshing = true;
@@ -443,14 +466,14 @@ export class PlanDataService {
   }
   async get_plan_for_page(day: LocalDate): Promise<PageCompatiblePlan> {
     let cached = this.pagePlanCache.get(day);
-    if (cached) { this.refresh_plan_in_background(day); return toPageCompatiblePlan(cached); }
+    if (cached) { this.refresh_plan_in_background(day); return this.pageView(cached); }
     cached = this.load_plan_from_cache(day) ?? undefined;
-    if (cached) { this.pagePlanCache.set(day, cached); this.refresh_plan_in_background(day); return toPageCompatiblePlan(cached); }
+    if (cached) { this.pagePlanCache.set(day, cached); this.refresh_plan_in_background(day); return this.pageView(cached); }
     const official = await this.get_cached_official_weekly_plans_for_page(day);
     if (official?.has(day)) { this.refresh_plan_in_background(day); return official.get(day)!; }
     try {
       const fresh = await this.fetch_plan(day);
-      this.pagePlanCache.set(day, fresh); this.pageLastRefresh.set(day, Date.now()); return toPageCompatiblePlan(fresh);
+      this.pagePlanCache.set(day, fresh); this.pageLastRefresh.set(day, Date.now()); return this.pageView(fresh);
     } catch (error) {
       if (!(error instanceof ResourceNotFound)) throw error;
       const weekly = await this.get_official_weekly_plans_for_page(day);
@@ -461,7 +484,7 @@ export class PlanDataService {
   }
   async get_cached_plan_for_page(day: LocalDate): Promise<PageCompatiblePlan | null> {
     let cached = this.pagePlanCache.get(day) ?? this.load_plan_from_cache(day) ?? undefined;
-    if (cached) { this.pagePlanCache.set(day, cached); this.refresh_plan_in_background(day); return toPageCompatiblePlan(cached); }
+    if (cached) { this.pagePlanCache.set(day, cached); this.refresh_plan_in_background(day); return this.pageView(cached); }
     const official = await this.get_cached_official_weekly_plans_for_page(day);
     if (official?.has(day)) { this.refresh_plan_in_background(day); return official.get(day)!; }
     this.refresh_plan_in_background(day); this.refresh_official_weekly_plans_in_background(monday(day)); return null;
@@ -470,12 +493,19 @@ export class PlanDataService {
     const cached = this.pagePlanCache.get(day) ?? this.load_plan_from_cache(day);
     if (cached == null) return null;
     this.pagePlanCache.set(day, cached);
-    return toPageCompatiblePlan(cached);
+    return this.pageView(cached);
   }
   async get_week_plans_for_page(day: LocalDate): Promise<Map<LocalDate, PageCompatiblePlan | null>> {
     this.get_subject_catalog_plans_for_page();
     const plans = new Map<LocalDate, unknown | null>();
-    for (const planDate of weekDates(day)) plans.set(planDate, this.pagePlanCache.get(planDate) ?? this.load_plan_from_cache(planDate));
+    for (const planDate of weekDates(day)) {
+      let plan = this.pagePlanCache.get(planDate);
+      if (plan == null) {
+        plan = this.load_plan_from_cache(planDate);
+        if (plan !== null) this.pagePlanCache.set(planDate, plan);
+      }
+      plans.set(planDate, plan);
+    }
     const official = await this.get_cached_official_weekly_plans_for_page(day);
     if (!official) this.refresh_official_weekly_plans_in_background(monday(day));
     else for (const [planDate, plan] of official) if (plans.get(planDate) == null) plans.set(planDate, plan);
@@ -485,7 +515,7 @@ export class PlanDataService {
       if (freeDays.has(planDate) || ownFreeDays.includes(planDate)) plans.set(planDate, this.free_day_plan(planDate, plan));
     }
     for (const planDate of plans.keys()) this.refresh_plan_in_background(planDate);
-    return new Map([...plans].map(([planDate, plan]) => [planDate, plan == null ? null : toPageCompatiblePlan(plan)]));
+    return new Map([...plans].map(([planDate, plan]) => [planDate, plan == null ? null : this.pageView(plan)]));
   }
   async fetch_week_plans(day: LocalDate): Promise<Map<LocalDate, unknown | null>> {
     const plans = new Map<LocalDate, unknown | null>();
@@ -522,7 +552,7 @@ export class PlanDataService {
     if (plan == null) throw new ResourceNotFound('Keine Plandaten für die Raumbelegung vorhanden.');
     const planDate = (plan as { datum?: LocalDate | null }).datum;
     if (planDate != null && planDate !== day) throw new RangeError('Das gelieferte Plandatum stimmt nicht mit dem angefragten Datum überein.');
-    return toPageCompatiblePlan(plan);
+    return this.pageView(plan);
   }
   async find_free_rooms(day: LocalDate, hour: number): Promise<number[]> {
     return this.find_free_rooms_in_plan(await this.fetch_room_plan(day) as Parameters<typeof find_occupied_rooms_in_plan>[0], hour);
@@ -578,7 +608,7 @@ export class PlanDataService {
       plan = existing?.plan ?? plan;
       this.roomPlanCache.set(day, { at: 0, plan });
     }
-    return plan == null ? null : toPageCompatiblePlan(plan);
+    return plan == null ? null : this.pageView(plan);
   }
   get_room_plan_error(day: LocalDate): string | null {
     return this.roomPlanFailures.has(day)

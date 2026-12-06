@@ -44,6 +44,8 @@ export interface VPUser {
   vp_only: boolean;
   must_change_pin: boolean;
   info_acknowledged?: boolean;
+  vp_block_mode?: boolean;
+  vp_show_times?: boolean;
 }
 
 type VPRequest = Request & { vpPathUsername?: string };
@@ -93,6 +95,7 @@ export interface VPStore {
   deleteUserSessions(username: string): void | Promise<void>;
   acknowledgeInfo(username: string): void | Promise<void>;
   changeVpOnlyPin(username: string, pin: string): void | Promise<void>;
+  saveVpDisplayPreferences?(username: string, preferences: { vpBlockMode: boolean; vpShowTimes: boolean }): void | Promise<void>;
   setRequiredCalendarPin(username: string, pin: string): void | Promise<void>;
   getCalendarEventTypes(username: string): CalendarEventTypeOption[] | Promise<CalendarEventTypeOption[]>;
   getSelectedClasses(userId: number, defaultClass: string): Promise<[readonly string[], boolean]>;
@@ -342,7 +345,7 @@ export interface VPPageRenderers {
       data: VPRoomSchedulePageData;
     },
   ): RenderedHtml;
-  renderLegalPage(options: { imprint?: boolean; info_ack_required?: boolean; info_csrf_token?: string }): RenderedHtml;
+  renderLegalPage(options: { info?: boolean; imprint?: boolean; info_ack_required?: boolean; info_csrf_token?: string }): RenderedHtml;
   // Adds the shared CSS, legal/info chrome, and session-watch script; app.ts applies CSP nonces.
   renderHtmlResponse(html: string, options: { path: string; nonce: string; basePath?: string }): RenderedHtml;
 }
@@ -462,6 +465,19 @@ function defaultSchoolWeekStart(now = new Date()): Date {
   const current = defaultSchoolDate(now);
   current.setDate(current.getDate() - ((current.getDay() + 6) % 7));
   return current;
+}
+
+function defaultInstructionalWeekStart(data: VPData, now = new Date()): Date {
+  const firstDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  for (let offset = 0; offset < 370; offset += 1) {
+    const candidate = addDays(firstDay, offset);
+    if (isInstructionalDate(candidate, data)) {
+      const monday = new Date(candidate.getFullYear(), candidate.getMonth(), candidate.getDate());
+      monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+      return monday;
+    }
+  }
+  return defaultSchoolWeekStart(now);
 }
 
 function addDays(date: Date, days: number): Date {
@@ -963,9 +979,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
         initialClassResolved = selectedClass !== null;
       } catch { selectedClass = null; }
     }
-    const blockMode = Object.hasOwn(query, 'block') ? first(query, 'block') === '1' : cookies.vp_block_mode === '1';
+    const blockMode = session.user.vp_block_mode ?? true;
     const headers: string[] = [];
-    if (Object.hasOwn(query, 'block')) headers.push(makeCookie('vp_block_mode', blockMode ? '1' : '0'));
     if (first(query, 'klasse_clear') === '1') {
       headers.push(
         makeCookie(classCookie, '', { maxAge: 0 }),
@@ -1279,7 +1294,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       return;
     }
     if (pathname === '/info') {
-      sendRedirect(response, '/');
+      await sendHtml(response, request, pages.renderLegalPage({ info: true }));
       return;
     }
     if (pathname === '/datenschutz' || pathname === '/impressum') {
@@ -1308,6 +1323,10 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const session = await getSession(request);
       if (session) jsonResponse(response, { user: { username: session.user.username, vpOnly: session.user.vp_only } });
       else sendUnauthorized(response);
+      return;
+    }
+    if (pathname === '/api/legal') {
+      jsonResponse(response, { supportMail: (env.SUPPORT_MAIL ?? '').trim() || 'support@calle.de' });
       return;
     }
     if (pathname === '/api/react/login-lock') {
@@ -1362,17 +1381,27 @@ export function createVpApp(dependencies: VPDependencies): Express {
       if (pathname !== '/api/react/rooms' || roomSchedule) {
         await data.refreshSchoolWeeks?.();
         if (data.schoolWeek) {
-          const requested = parseWeek(first(query, 'woche') || undefined);
+          const weekValue = first(query, 'woche');
+          const requested = weekValue ? parseWeek(weekValue) : defaultInstructionalWeekStart(data);
           query.woche = [formatWeek(await data.schoolWeek(requested))];
         }
       }
     }
     if (pathname === '/api/react/session') {
       jsonResponse(response, {
-        user: { username: session.user.username, className: session.user.class_name, vpOnly: session.user.vp_only },
+        user: {
+          username: session.user.username,
+          className: session.user.class_name,
+          vpOnly: session.user.vp_only,
+          displayPreferences: { vpBlockMode: session.user.vp_block_mode ?? true, vpShowTimes: session.user.vp_show_times ?? false },
+        },
         csrfToken: session.csrf_token,
         infoAcknowledged: await store.infoAcknowledged(session.user.username),
       });
+      return;
+    }
+    if (pathname === '/api/react/display-preferences') {
+      jsonResponse(response, { displayPreferences: { vpBlockMode: session.user.vp_block_mode ?? true, vpShowTimes: session.user.vp_show_times ?? false } });
       return;
     }
     if (pathname === '/api/react/plan') {
@@ -1418,7 +1447,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
         }
       }
       if (first(query, 'frei') !== '1' && !Object.hasOwn(query, 'datum') && data.schoolWeek) {
-        const requested = parseWeek(first(query, 'woche') || undefined);
+        const weekValue = first(query, 'woche');
+        const requested = weekValue ? parseWeek(weekValue) : defaultInstructionalWeekStart(data);
         const available = await data.schoolWeek(requested);
         if (available.getTime() !== requested.getTime()) {
           const target = { ...query, woche: [formatWeek(available)] };
@@ -1476,10 +1506,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const cookies = parseCookies(request.headers.cookie);
       const requestedRoom = first(query, 'raum') || cookies.selected_room || null;
       const room = adminFlags.admin_mode ? null : requestedRoom;
-      const requestedBlock = first(query, 'block');
-      const blockMode = Object.hasOwn(query, 'block') ? requestedBlock === '1' : cookies.room_block_mode === '1';
+      const blockMode = session.user.vp_block_mode ?? true;
       const headers = room ? [makeCookie('selected_room', room)] : [];
-      if (Object.hasOwn(query, 'block')) headers.push(makeCookie('room_block_mode', blockMode ? '1' : '0'));
       const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, ...userNavFlags(session), ...adminFlags };
       let pageData: VPRoomSchedulePageData;
       try {
@@ -1614,10 +1642,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
     const cookies = parseCookies(request.headers.cookie);
     let teacher = first(query, 'lehrer') || cookies.selected_teacher || null;
     if (adminFlags.admin_mode) teacher = null;
-    const requestedBlock = first(query, 'block');
-    const blockMode = Object.hasOwn(query, 'block') ? requestedBlock === '1' : cookies.teacher_block_mode === '1';
+    const blockMode = session.user.vp_block_mode ?? true;
     const headers: string[] = [];
-    if (Object.hasOwn(query, 'block')) headers.push(makeCookie('teacher_block_mode', blockMode ? '1' : '0'));
     if (first(query, 'lehrer_clear') === '1') {
       headers.push(makeCookie('selected_teacher', '', { maxAge: 0 }));
       sendRedirect(response, `/lehrer?woche=${encodeURIComponent(formatWeek(week))}`, headers);
@@ -1970,6 +1996,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       '/api/react/logout': '/logout',
       '/api/react/info/acknowledge': '/info/gelesen',
       '/api/react/pin': '/pin-aendern',
+      '/api/react/display-preferences': '/vp-display-preferences',
       '/api/react/plan-filters': '/plan-filters',
       '/api/react/subscriptions': '/abos',
       '/api/react/subscriptions/test': '/abos/test',
@@ -2018,6 +2045,25 @@ export function createVpApp(dependencies: VPDependencies): Express {
         return;
       }
       errorResponse(response, 403, 'Ungültige Sicherheitsprüfung');
+      return;
+    }
+    if (pathname === '/vp-display-preferences') {
+      if (!session.user.vp_only) {
+        errorResponse(response, 403, 'Diese Einstellung wird über dein Benutzerprofil gespeichert.');
+        return;
+      }
+      const preferences = {
+        vpBlockMode: first(dataForm, 'vp_block_mode') === '1',
+        vpShowTimes: first(dataForm, 'vp_show_times') === '1',
+      };
+      try {
+        if (!store.saveVpDisplayPreferences) throw new Error('VP-Einstellungen können hier nicht gespeichert werden.');
+        await store.saveVpDisplayPreferences(session.user.username, preferences);
+        jsonResponse(response, { ok: true, displayPreferences: preferences });
+      } catch (error) {
+        const message = isValueError(error) ? error.message : 'VP-Einstellungen konnten nicht gespeichert werden.';
+        jsonResponse(response, { error: message }, isValueError(error) ? 400 : 500);
+      }
       return;
     }
     if (pathname === '/admin-mode/unlock') {

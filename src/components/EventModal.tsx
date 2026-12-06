@@ -229,8 +229,8 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
 
   if (isViewMode) {
     return (
-      <div className="cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
-        <div className={`cal-modal-panel ${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} ${theme.textMain} flex flex-col max-h-[90dvh]`}>
+      <div className="cal-modal event-modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
+        <div className={`cal-modal-panel event-modal-panel ${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} ${theme.textMain} flex flex-col max-h-[90dvh]`}>
           <div className={`flex items-center justify-between px-4 py-3 border-b ${theme.border} ${theme.bgHeader}`}>
             <h2 className={`text-lg font-bold ${theme.textMain}`}>Termindetails</h2>
             <button onClick={onClose} className={`${theme.textMuted} hover:${theme.textMain} font-bold text-xl leading-none`}>
@@ -238,8 +238,8 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             </button>
           </div>
           
-          <div className="p-5 space-y-4 overflow-y-auto">
-            <div>
+          <div className="event-view-content overflow-y-auto">
+            <section className="event-view-summary">
               <h3 className={`text-xl font-bold ${theme.textMain} mb-1 break-words whitespace-normal overflow-hidden`}>{title}</h3>
               <div className={`text-sm ${theme.textMuted} flex flex-wrap items-center gap-2`}>
                 <span>{date} {endDate && endDate !== date && `- ${endDate}`}</span>
@@ -249,18 +249,18 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
                   </span>
                 )}
               </div>
-            </div>
+            </section>
             
-            <div className={`text-sm ${theme.textMain} grid grid-cols-[100px_1fr] gap-2`}>
+            <section className={`event-view-meta text-sm ${theme.textMain}`}>
               <span className={`font-semibold ${theme.textMuted}`}>Typ:</span>
               <span>{categories.find(c => c.id === type)?.name || type}</span>
               
               <span className={`font-semibold ${theme.textMuted}`}>Kurs:</span>
               <span>{selectedCourseDisplay}</span>
-            </div>
+            </section>
 
             {event && onCompletionChange && (
-              <div>
+              <section className="event-view-completion">
                 <label className={`flex min-h-11 cursor-pointer items-center gap-3 rounded border ${theme.border} px-3 py-2 text-sm ${theme.textMain}`}>
                   <input type="checkbox" className="h-5 w-5 shrink-0 accent-red-600"
                     checked={optimisticCompleted ?? completed} disabled={completionSaving}
@@ -269,18 +269,18 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
                 </label>
                 <p role="status" className={`mt-1 text-xs ${theme.textMuted}`}>{completionSaving ? 'Wird gespeichert …' : ''}</p>
                 {completionError && <p role="alert" className="mt-1 text-sm text-red-600">{completionError}</p>}
-              </div>
+              </section>
             )}
 
             {description && (
-              <div className={`text-sm ${theme.textMain} mt-4 whitespace-pre-wrap`}>
+              <section className={`event-view-notes text-sm ${theme.textMain} whitespace-pre-wrap`}>
                 <span className={`block font-semibold ${theme.textMuted} mb-1`}>Notizen:</span>
                 {description}
-              </div>
+              </section>
             )}
 
             {attachments.length > 0 && (
-              <div className="mt-4">
+              <section className="event-view-attachments">
                 <span className={`block font-semibold text-sm ${theme.textMuted} mb-2`}>Dateien:</span>
                 <div className="space-y-1">
                   {attachments.map(att => (
@@ -294,7 +294,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
                     </div>
                   ))}
                 </div>
-              </div>
+              </section>
             )}
           </div>
 
@@ -308,7 +308,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
               <button
                 type="button"
                 onClick={onClose}
-                className={`px-4 py-1.5 text-sm font-semibold ${theme.textMuted} border ${theme.border} hover:opacity-80 transition-colors rounded`}
+                className={`event-modal-secondary px-4 py-1.5 text-sm font-semibold ${theme.textMuted} border ${theme.border} hover:opacity-80 transition-colors rounded`}
               >
                 Schließen
               </button>
@@ -316,7 +316,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
                 <button
                   type="button"
                   onClick={() => setIsViewMode(false)}
-                  className="px-4 py-1.5 text-sm font-semibold text-white transition-colors rounded"
+                  className="event-modal-primary px-4 py-1.5 text-sm font-semibold text-white transition-colors rounded"
                   style={{ backgroundColor: theme.accent }}
                 >
                   Bearbeiten
@@ -331,8 +331,8 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
 
   // Edit Mode
   return (
-    <div className="cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
-      <div className={`cal-modal-panel ${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} ${theme.textMain} flex flex-col max-h-[90dvh]`}>
+    <div className="cal-modal event-modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
+      <div className={`cal-modal-panel event-modal-panel ${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} ${theme.textMain} flex flex-col max-h-[90dvh]`}>
         <div className={`flex items-center justify-between px-4 py-3 border-b ${theme.border} ${theme.bgHeader}`}>
           <h2 className={`text-lg font-bold ${theme.textMain}`}>
             {event ? 'Termin bearbeiten' : 'Neuer Termin'}
@@ -342,7 +342,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
           </button>
         </div>
         
-        <form onSubmit={handleSubmit} className="p-4 space-y-4 overflow-y-auto">
+        <form onSubmit={handleSubmit} className="event-modal-form p-4 space-y-4 overflow-y-auto">
           {conflict && (
             <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
               <div className="min-w-0 flex-1 leading-relaxed">
@@ -352,7 +352,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
               <button type="button" onClick={onDismissConflict} aria-label="Meldung schließen" className="shrink-0 p-0.5 text-base font-bold leading-none" title="Meldung schließen">×</button>
             </div>
           )}
-          <div>
+          <div className="event-field-card event-title-field">
             <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Titel</label>
             <input
               type="text"
@@ -363,7 +363,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             />
           </div>
           
-          <div className="grid grid-cols-2 gap-3">
+          <div className="event-field-card event-modal-fields event-modal-dates grid grid-cols-2 gap-3">
             <div>
               <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Startdatum</label>
               <input
@@ -386,11 +386,12 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             </div>
           </div>
 
-          <div>
+          <div className="event-field-card event-time-field">
             <div className="flex items-center justify-between mb-2">
               <span className={`text-sm font-semibold ${theme.textMuted}`}>Uhrzeit</span>
               <button
                 type="button"
+                aria-pressed={showTime}
                 onClick={() => {
                   const nextState = !showTime;
                   setShowTime(nextState);
@@ -399,9 +400,9 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
                     setEndTime('');
                   }
                 }}
-                className={`px-3 py-1 text-xs font-bold rounded transition-colors ${
+                className={`event-modal-time-toggle px-3 py-1 text-xs font-bold rounded transition-colors ${
                   showTime 
-                    ? 'text-white' 
+                    ? 'is-active text-white'
                     : `${theme.textMuted} border ${theme.border} hover:opacity-80`
                 }`}
                 style={{ backgroundColor: showTime ? theme.accent : undefined }}
@@ -411,7 +412,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             </div>
 
             {showTime && (
-              <div className={`grid grid-cols-2 gap-3 p-3 rounded border border-dashed ${theme.border} ${theme.bgHeader}`}>
+              <div className={`event-modal-time-fields grid grid-cols-2 gap-3 p-3 rounded border border-dashed ${theme.border} ${theme.bgHeader}`}>
                 <div>
                   <label className={`block text-xs font-semibold ${theme.textMuted} mb-1`}>Von</label>
                   <input
@@ -434,7 +435,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             )}
           </div>
           
-          <div className="grid grid-cols-2 gap-3">
+          <div className="event-field-card event-modal-fields event-modal-assignment grid grid-cols-2 gap-3">
             <div>
               <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Typ</label>
               <select
@@ -479,7 +480,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             </div>
           </div>
 
-          <div>
+          <div className="event-field-card event-notes-field">
             <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Notizen</label>
             <textarea
               value={description}
@@ -489,7 +490,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             />
           </div>
           
-          <div>
+          <div className="event-field-card event-attachments-field">
             <div className="flex items-center justify-between mb-1">
               <label className={`text-sm font-semibold ${theme.textMuted}`}>Dateien hochladen</label>
               <span className={`text-xs ${theme.textMuted}`}>max. 10 MB</span>
@@ -514,7 +515,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
                     <button 
                       type="button" 
                       onClick={() => removeAttachment(att.id)}
-                      className="text-red-500 hover:text-red-700 ml-2 font-bold"
+                      className="event-attachment-remove ml-2 font-bold"
                     >
                       &times;
                     </button>
@@ -524,7 +525,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             )}
           </div>
 
-          <div className={`flex items-center justify-between pt-2 mt-4 border-t ${theme.border}`}>
+          <div className={`event-modal-actions flex items-center justify-between pt-2 mt-4 border-t ${theme.border}`}>
             {onDelete ? (
               <button
                 type="button"
@@ -535,7 +536,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
                     setShowDeleteConfirm(true);
                   }
                 }}
-                className={`text-[#d93025] hover:underline text-sm font-semibold px-2 py-1 -ml-2 rounded ${showDeleteConfirm ? 'bg-red-500/10' : ''}`}
+                className={`event-modal-delete px-3 py-2 text-sm font-semibold rounded ${showDeleteConfirm ? 'is-confirming' : ''}`}
               >
                 {showDeleteConfirm ? 'Wirklich löschen?' : 'Löschen'}
               </button>
@@ -545,13 +546,13 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
               <button
                 type="button"
                 onClick={event ? () => setIsViewMode(true) : onClose}
-                className={`px-4 py-1.5 text-sm font-semibold ${theme.textMuted} border ${theme.border} hover:opacity-80 transition-colors rounded`}
+                className={`event-modal-secondary px-4 py-1.5 text-sm font-semibold ${theme.textMuted} border ${theme.border} hover:opacity-80 transition-colors rounded`}
               >
                 Abbrechen
               </button>
               <button
                 type="submit"
-                className="px-4 py-1.5 text-sm font-semibold text-white transition-colors rounded"
+                className="event-modal-primary px-4 py-1.5 text-sm font-semibold text-white transition-colors rounded"
                 style={{ backgroundColor: theme.accent }}
               >
                 Speichern

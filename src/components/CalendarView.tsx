@@ -224,6 +224,20 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   }, []);
 
   useEffect(() => {
+    if (!adminMode) return;
+    const endWhenHidden = () => {
+      if (document.visibilityState !== 'hidden') return;
+      void exitAdminMode().then(() => {
+        setAdminMode(false);
+        setAdminModeExpiresAt(null);
+        window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+      }).catch(error => console.error('Adminmodus konnte nach dem Ausblenden nicht beendet werden:', error));
+    };
+    document.addEventListener('visibilitychange', endWhenHidden);
+    return () => document.removeEventListener('visibilitychange', endWhenHidden);
+  }, [adminMode]);
+
+  useEffect(() => {
     const media = window.matchMedia('(max-width: 900px)');
     const update = () => setCompactDisplay(media.matches);
     update();
@@ -243,20 +257,6 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     }, 1000);
     return () => window.clearInterval(timer);
   }, [adminMode, adminModeExpiresAt]);
-
-  useEffect(() => {
-    if (!adminMode) return;
-    const endWhenHidden = () => {
-      if (document.visibilityState !== 'hidden') return;
-      void exitAdminMode().then(() => {
-        setAdminMode(false);
-        setAdminModeExpiresAt(null);
-        window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
-      }).catch(error => console.error('Adminmodus konnte nach dem Ausblenden nicht beendet werden:', error));
-    };
-    document.addEventListener('visibilitychange', endWhenHidden);
-    return () => document.removeEventListener('visibilitychange', endWhenHidden);
-  }, [adminMode]);
 
   useEffect(() => {
     if (!adminMode) return;
@@ -671,12 +671,15 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
             <button onClick={navigateNext} aria-label="Weiter" className={`px-2 md:px-3 py-1 hover:opacity-80`}><ChevronRight /></button>
           </div>
 
-          <div className={`hidden md:flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-sm`}>
-            <button onClick={() => setView('month')} className={`px-3 py-1 hover:opacity-80 ${view === 'month' ? 'font-bold' : ''}`} style={{ backgroundColor: view === 'month' ? theme.border : 'transparent' }}>Monat</button>
-            <button onClick={() => setView('week')} className={`px-3 py-1 hover:opacity-80 border-l ${theme.border} ${view === 'week' ? 'font-bold' : ''}`} style={{ backgroundColor: view === 'week' ? theme.border : 'transparent' }}>Woche</button>
+          <div className={`cal-view-switch hidden md:flex ${view === 'month' ? 'is-month' : 'is-week'}`} role="group" aria-label="Kalenderansicht">
+            <span className={view === 'week' ? 'is-selected' : ''}>Woche</span>
+            <button type="button" role="switch" aria-label="Monatsansicht" aria-checked={view === 'month'} onClick={() => setView(view === 'month' ? 'week' : 'month')}>
+              <span />
+            </button>
+            <span className={view === 'month' ? 'is-selected' : ''}>Monat</span>
           </div>
 
-          <div className="font-bold text-sm md:text-lg flex items-center gap-1 md:gap-2">
+          <div className="calendar-period-title font-bold text-sm md:text-lg flex items-center gap-1 md:gap-2">
             {view === 'month' ? (
               format(currentDate, 'MMMM yyyy', { locale: de })
             ) : (
@@ -1040,7 +1043,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
             {!todayPanelCollapsed && (
             <>
             {loading ? (
-              <p className="calendar-today-empty">Termine werden geladen …</p>
+              <p className="calendar-today-empty">calle lädt …</p>
             ) : panelTargetEvents.length ? (
               <div className="calendar-today-list">
                 {panelTargetEvents.map(event => {
@@ -1073,7 +1076,6 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
             {/* VP-Stundenplan (wird über VP-API geladen, hier als Platzhalter) */}
             <div className="calendar-today-vp">
               <h3 className="calendar-today-vp-title">Stundenplan</h3>
-              <p className="calendar-today-vp-hint">Vertretungsplan-Daten werden geladen …</p>
             </div>
             </>
             )}
@@ -1127,7 +1129,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           initialCourses={user.courses}
           allCourses={allCourses}
           categories={categories}
-          defaultTab={forcePinChange ? 'allgemein' : isInitialSetup ? 'kurse' : 'allgemein'}
+          defaultTab={forcePinChange ? 'allgemein' : isInitialSetup ? 'kurse' : 'vp'}
           forcePinChange={forcePinChange}
           onSave={onUpdatePreferences}
           onThemeModeChange={setThemeMode}

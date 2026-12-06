@@ -100,6 +100,7 @@ function createStoreAdapter(accountStore: AccountStore): VPStore {
     deleteUserSessions: username => accountStore.deleteUserSessions(username),
     acknowledgeInfo: username => accountStore.acknowledgeInfo(username),
     changeVpOnlyPin: (username, pin) => accountStore.changeVpOnlyPin(username, pin),
+    saveVpDisplayPreferences: (username, preferences) => accountStore.saveVpDisplayPreferences(username, preferences),
     setRequiredCalendarPin: (username, pin) => accountStore.setRequiredCalendarPin(username, pin),
     getCalendarEventTypes: username => accountStore.getCalendarEventTypes(username),
     getSelectedClasses: (userId, defaultClass) => accountStore.getSelectedClasses(userId, defaultClass),

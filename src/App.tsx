@@ -1,11 +1,10 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import * as React from 'react';
 import { lazy, Suspense } from 'react';
-import Legal from './pages/Legal';
-import Home from './pages/Home';
-import AccountPage from './pages/AccountPage';
-import AccountShell from './components/AccountShell';
-
+const Legal = lazy(() => import('./pages/Legal'));
+const Home = lazy(() => import('./pages/Home'));
+const AccountPage = lazy(() => import('./pages/AccountPage'));
+const AccountShell = lazy(() => import('./components/AccountShell'));
 const VpApp = lazy(() => import('./pages/VpApp'));
 
 class VpRenderBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
@@ -35,32 +34,32 @@ class VpRenderBoundary extends React.Component<{ children: React.ReactNode }, { 
 function VpRoute() {
   const location = useLocation();
   return (
-    <Suspense fallback={<div className="vp-loading-inline">Vertretungsplan wird geladen …</div>}>
-      <VpRenderBoundary key={`${location.pathname}${location.search}`}>
-        <VpApp />
-      </VpRenderBoundary>
-    </Suspense>
+    <VpRenderBoundary key={`${location.pathname}${location.search}`}>
+      <VpApp />
+    </VpRenderBoundary>
   );
 }
 
 export default function App() {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/datenschutz" element={<Legal />} />
-        <Route path="/impressum" element={<Legal imprint />} />
-        <Route path="/info" element={<Navigate to="/" replace />} />
-        <Route path="/login" element={<Home />} />
-        <Route path="/" element={<Navigate to="/login" replace />} />
-        <Route path="/:username" element={<AccountShell />}>
-          <Route index element={<Navigate to="calendar" replace />} />
-          <Route path="calendar" element={<AccountPage />} />
-          <Route path="settings" element={<AccountPage />} />
-          <Route path="admin" element={<AccountPage />} />
-          <Route path="vp/*" element={<VpRoute />} />
-        </Route>
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
+      <Suspense fallback={<div className="vp-loading-inline" role="status">calle lädt …</div>}>
+        <Routes>
+          <Route path="/datenschutz" element={<Legal />} />
+          <Route path="/impressum" element={<Legal imprint />} />
+          <Route path="/info" element={<Legal infoPage />} />
+          <Route path="/login" element={<Home />} />
+          <Route path="/" element={<Navigate to="/login" replace />} />
+          <Route path="/:username" element={<AccountShell />}>
+            <Route index element={<Navigate to="calendar" replace />} />
+            <Route path="calendar" element={<AccountPage />} />
+            <Route path="settings" element={<AccountPage />} />
+            <Route path="admin" element={<AccountPage />} />
+            <Route path="vp/*" element={<VpRoute />} />
+          </Route>
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }

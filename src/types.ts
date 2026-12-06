@@ -24,6 +24,8 @@ export interface UserPreferences {
   colorFerien: string;
   categoryColors?: Record<string, string>;
   forcePinChange?: boolean;
+  vpBlockMode?: boolean;
+  vpShowTimes?: boolean;
 }
 
 export interface User {

@@ -257,8 +257,7 @@ export function renderRoomSchedulePage(
   } else {
     if (!planExists(week)) content += '<p class="empty">Für diese Woche liegen keine Plandaten vor.</p>';
     const optionsHtml = rooms.map(room => `<option value="${escapeHtml(roomUrl(room))}"${room === selectedRoom ? ' selected' : ''}>${escapeHtml(room)}</option>`).join('');
-    const blockTarget = roomUrl(selectedRoom, { block: blockMode ? '0' : '1' });
-    content += `<div class="room-toolbar">${switchMarkup}<section class="message class-message"><h2 class="room-heading">Raum ${escapeHtml(selectedRoom)}</h2><label class="block-switch"><span>Block-Unterricht</span><input type="checkbox"${blockMode ? ' checked' : ''} data-room-block-url="${escapeHtml(blockTarget)}"><span class="block-switch-track" aria-hidden="true"><span></span></span></label><select class="class-select" aria-label="Raum auswählen" data-plan-teacher-select>${optionsHtml}</select></section></div>`;
+    content += `<div class="room-toolbar">${switchMarkup}<section class="message class-message"><h2 class="room-heading">Raum ${escapeHtml(selectedRoom)}</h2><select class="class-select" aria-label="Raum auswählen" data-plan-teacher-select>${optionsHtml}</select></section></div>`;
     content += renderTeacherWeekTable(roomTablePlans(week), selectedRoom, blockMode, true, true, undefined, true);
   }
   return renderTeacherPage(selectedDate, selectedRoom, {

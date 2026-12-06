@@ -36,7 +36,7 @@ export default function InfoModal({ isOpen, onClose, themeMode = 'system', requi
     <div className="info-head"><h2>Info</h2>{!required && <button type="button" className="info-close" onClick={onClose} aria-label="Schließen">✕</button>}</div>
     <div className="info-content">
       {info.paragraphs.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
-      <p>{info.supportPrefix} {supportMail || 'Kontakt wird geladen …'}.</p>
+      <p>{info.supportPrefix} {supportMail || 'calle lädt …'}.</p>
       <p><a href={info.repository} target="_blank" rel="noopener noreferrer">Quellcode auf GitHub</a></p>
       <p>{info.license}</p>
       <nav className="legal-links" aria-label="Rechtliches"><a className="legal-link" href="/datenschutz">Datenschutz</a><a className="legal-link" href="/impressum">Impressum</a></nav>

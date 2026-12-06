@@ -1,7 +1,7 @@
 services:
   ntfy:
     image: binwiederhier/ntfy:v2.25.0
-    container_name: vpmobil-ntfy
+    container_name: calle_ntfy
     command: serve
     restart: unless-stopped
     environment:

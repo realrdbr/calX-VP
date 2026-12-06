@@ -44,6 +44,8 @@ export interface User {
   vp_only: boolean;
   must_change_pin: boolean;
   info_acknowledged: boolean;
+  vp_block_mode?: boolean;
+  vp_show_times?: boolean;
 }
 
 export interface Session {
@@ -547,7 +549,7 @@ export class AccountStore {
       CREATE TABLE IF NOT EXISTS user_selected_teachers(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,teacher_name TEXT NOT NULL,PRIMARY KEY(user_id,teacher_name));
       CREATE TABLE IF NOT EXISTS user_notification_settings(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,settings_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,csrf_token TEXT NOT NULL,expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS vp_only_users(username TEXT PRIMARY KEY COLLATE NOCASE,user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,pin_hash TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,must_change_pin INTEGER NOT NULL DEFAULT 1,info_acknowledged INTEGER NOT NULL DEFAULT 0,created_by TEXT NOT NULL,created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS vp_only_users(username TEXT PRIMARY KEY COLLATE NOCASE,user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,pin_hash TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,must_change_pin INTEGER NOT NULL DEFAULT 1,info_acknowledged INTEGER NOT NULL DEFAULT 0,display_preferences TEXT NOT NULL DEFAULT '{}',created_by TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS vp_only_sessions(token_hash TEXT PRIMARY KEY,username TEXT NOT NULL COLLATE NOCASE REFERENCES vp_only_users(username) ON DELETE CASCADE,csrf_token TEXT NOT NULL,expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS login_attempts(id INTEGER PRIMARY KEY,username TEXT NOT NULL,ip_address TEXT NOT NULL,attempted_at TEXT NOT NULL,successful INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_login_attempts_lookup ON login_attempts(username,ip_address,attempted_at);
@@ -575,6 +577,7 @@ export class AccountStore {
       this.addSqliteColumn(db, 'notification_deliveries', 'deleted_at', 'TEXT DEFAULT NULL');
       this.addSqliteColumn(db, 'vp_only_users', 'must_change_pin', 'INTEGER NOT NULL DEFAULT 1');
       this.addSqliteColumn(db, 'vp_only_users', 'info_acknowledged', 'INTEGER NOT NULL DEFAULT 0');
+      this.addSqliteColumn(db, 'vp_only_users', 'display_preferences', "TEXT NOT NULL DEFAULT '{}'");
       const oldFilterSlots = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='user_saved_plan_filters'").get();
       if (oldFilterSlots) {
         db.exec(`INSERT OR IGNORE INTO user_named_plan_filters(user_id,name,class_name,subject_keys_json)
@@ -605,7 +608,7 @@ export class AccountStore {
       `CREATE TABLE IF NOT EXISTS vp_user_teacher_selections(user_id BIGINT NOT NULL,teacher_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,teacher_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_user_notification_settings(user_id BIGINT PRIMARY KEY,settings_json LONGTEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS app_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_app_sessions_user(username),INDEX idx_app_sessions_expiry(expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_only_users(username VARCHAR(64) PRIMARY KEY,user_id BIGINT NOT NULL UNIQUE,pin_hash VARCHAR(255) NOT NULL,active TINYINT(1) NOT NULL DEFAULT 1,must_change_pin TINYINT(1) NOT NULL DEFAULT 1,info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,created_by VARCHAR(64) NOT NULL,created_at VARCHAR(40) NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS vp_only_users(username VARCHAR(64) PRIMARY KEY,user_id BIGINT NOT NULL UNIQUE,pin_hash VARCHAR(255) NOT NULL,active TINYINT(1) NOT NULL DEFAULT 1,must_change_pin TINYINT(1) NOT NULL DEFAULT 1,info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,display_preferences LONGTEXT NOT NULL DEFAULT '{}',created_by VARCHAR(64) NOT NULL,created_at VARCHAR(40) NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_only_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_vp_only_sessions_user(username),FOREIGN KEY(username) REFERENCES vp_only_users(username) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_login_attempts(id BIGINT AUTO_INCREMENT PRIMARY KEY,username VARCHAR(64) NOT NULL,ip_address VARCHAR(64) NOT NULL,attempted_at VARCHAR(40) NOT NULL,successful TINYINT(1) NOT NULL,INDEX idx_vp_login_attempts_lookup(username,ip_address,attempted_at),INDEX idx_vp_login_attempts_expiry(attempted_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_notification_deliveries(user_id BIGINT NOT NULL,event_key VARCHAR(255) NOT NULL,delivered_at VARCHAR(40) NOT NULL,deleted_at VARCHAR(40) DEFAULT NULL,PRIMARY KEY(user_id,event_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -621,6 +624,7 @@ export class AccountStore {
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_users ADD COLUMN info_acknowledged TINYINT(1) NOT NULL DEFAULT 0"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN must_change_pin TINYINT(1) NOT NULL DEFAULT 1"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN info_acknowledged TINYINT(1) NOT NULL DEFAULT 0"));
+    await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN display_preferences LONGTEXT NOT NULL DEFAULT '{}'"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_notification_deliveries ADD COLUMN deleted_at VARCHAR(40) DEFAULT NULL"));
     await ignoreMissingOrDuplicateMysqlCalendarColumn(connection.query("ALTER TABLE users ADD COLUMN class_name VARCHAR(64) NOT NULL DEFAULT '11'"));
     await ignoreMissingMysqlCalendarTables(connection.query("INSERT IGNORE INTO vp_only_users(username,user_id,pin_hash,active,must_change_pin,info_acknowledged,created_by,created_at) SELECT LOWER(v.username),v.id,v.pin_hash,v.active,0,0,'migration',v.created_at FROM vp_users v LEFT JOIN users u ON LOWER(u.username)=LOWER(v.username) WHERE u.username IS NULL AND v.pin_hash<>''"));
@@ -652,6 +656,7 @@ export class AccountStore {
   private async userFromRow(row: Row): Promise<User> {
     const encrypted = row.ntfy_password_encrypted;
     const token = Buffer.isBuffer(encrypted) || encrypted instanceof Uint8Array ? encrypted : Buffer.from(String(encrypted ?? ''), 'utf8');
+    const displayPreferences = parseJsonObject(row.display_preferences ?? row.calendar_preferences);
     return {
       id: asNumber(row.id),
       username: asString(row.username),
@@ -663,6 +668,8 @@ export class AccountStore {
       vp_only: asBoolean(row.vp_only),
       must_change_pin: asBoolean(row.must_change_pin),
       info_acknowledged: asBoolean(row.info_acknowledged),
+      vp_block_mode: displayPreferences.vpBlockMode !== false,
+      vp_show_times: displayPreferences.vpShowTimes === true,
     };
   }
 
@@ -975,6 +982,27 @@ export class AccountStore {
     });
   }
 
+  async saveVpDisplayPreferences(username: string, preferences: { vpBlockMode: boolean; vpShowTimes: boolean }): Promise<void> {
+    const normalized = validateUsername(username);
+    const value = JSON.stringify({ vpBlockMode: preferences.vpBlockMode, vpShowTimes: preferences.vpShowTimes });
+    await this.withConnection(async db => {
+      const existing = await db.query(
+        this.backend.kind === 'sqlite'
+          ? 'SELECT 1 AS found FROM vp_only_users WHERE username=? COLLATE NOCASE'
+          : 'SELECT 1 AS found FROM vp_only_users WHERE LOWER(username)=LOWER(?)',
+        [normalized],
+      );
+      if (!existing.rows.length) throw new ValueError('VP-only-Einstellungen konnten nicht gespeichert werden.');
+      const result = await db.query(
+        this.backend.kind === 'sqlite'
+          ? 'UPDATE vp_only_users SET display_preferences=? WHERE username=? COLLATE NOCASE'
+          : 'UPDATE vp_only_users SET display_preferences=? WHERE LOWER(username)=LOWER(?)',
+        [value, normalized],
+      );
+      if (result.affectedRows > 1) throw new Error('Mehrere Nutzerprofile wurden geändert.');
+    });
+  }
+
   async adminSetUserPin(username: string, pin: string): Promise<void> {
     const normalized = validateUsername(username);
     validatePin(pin);
@@ -1201,7 +1229,7 @@ export class AccountStore {
       const now = this.backend.kind === 'sqlite' ? dbTime() : new Date();
       let result: Row | undefined;
       if (this.backend.kind === 'sqlite') {
-        result = (await db.query(`SELECT u.*,s.csrf_token,0 AS vp_only,COALESCE(c.info_acknowledged,0) AS info_acknowledged,
+        result = (await db.query(`SELECT u.*,s.csrf_token,0 AS vp_only,COALESCE(c.info_acknowledged,0) AS info_acknowledged,c.preferences AS calendar_preferences,
           CASE WHEN u.pin_hash='' OR COALESCE(json_extract(c.preferences,'$.forcePinChange'),0)=1 THEN 1 ELSE 0 END AS must_change_pin
           FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN calendar_users c ON c.username=u.username COLLATE NOCASE
           WHERE s.token_hash=? AND s.expires_at>? AND u.active=1`, [hash, now])).rows[0];
@@ -1223,12 +1251,12 @@ export class AccountStore {
               dbTime(),
             ]);
           }
-          result = (await db.query('SELECT p.*,s.csrf_token,0 AS vp_only,0 AS must_change_pin,u.info_acknowledged FROM vp_users p JOIN app_sessions s ON LOWER(s.username)=LOWER(p.username) LEFT JOIN users u ON LOWER(u.username)=LOWER(p.username) WHERE s.token_hash=? AND p.active=1', [hash])).rows[0];
+          result = (await db.query('SELECT p.*,s.csrf_token,0 AS vp_only,0 AS must_change_pin,u.info_acknowledged,u.preferences AS calendar_preferences FROM vp_users p JOIN app_sessions s ON LOWER(s.username)=LOWER(p.username) LEFT JOIN users u ON LOWER(u.username)=LOWER(p.username) WHERE s.token_hash=? AND p.active=1', [hash])).rows[0];
           if (result) result.must_change_pin = !shared.pin || parseJsonObject(shared.preferences).forcePinChange === true;
         }
       }
       if (!result) {
-        result = (await db.query(`SELECT p.*,s.csrf_token,1 AS vp_only,o.must_change_pin,o.info_acknowledged
+        result = (await db.query(`SELECT p.*,s.csrf_token,1 AS vp_only,o.must_change_pin,o.info_acknowledged,o.display_preferences
           FROM vp_only_sessions s JOIN vp_only_users o ON LOWER(o.username)=LOWER(s.username)
           JOIN ${this.table('users')} p ON p.id=o.user_id
           WHERE s.token_hash=? AND s.expires_at>? AND p.active=1 AND o.active=1`, [hash, now])).rows[0];
