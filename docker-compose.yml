@@ -61,7 +61,7 @@ services:
       DB_USER: ${DB_USER:-calleuser}
       DB_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
       DB_NAME: ${DB_NAME:-calle}
-      NTFY_PUBLIC_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:3000/notify}
+      NTFY_PUBLIC_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:3000/ntfy}
       NTFY_INTERNAL_URL: http://ntfy-delivery
       NTFY_AUTOSTART: "false"
       NTFY_BEHIND_PROXY: ${NTFY_BEHIND_PROXY:-false}
@@ -202,7 +202,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Berlin}
-      NTFY_PUBLIC_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:3000/notify}
+      NTFY_PUBLIC_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:3000/ntfy}
       # Fixed internal route: public/proxy URLs must not consume the delivery budget.
       NTFY_INTERNAL_URL: http://ntfy-delivery
       NTFY_AUTOSTART: "false"

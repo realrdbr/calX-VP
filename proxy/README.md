@@ -8,7 +8,7 @@ Host und Port bereit:
 - `https://calle.de/<username>/vp/lehrer`
 - `https://calle.de/<username>/vp/raeume`
 - `https://calle.de/<username>/vp/abos`
-- `https://calle.de/<username>/notify/<topic>`
+- `https://calle.de/<username>/ntfy/<topic>`
 
 Kalender, VP und ntfy bleiben interne Dienste. Sämtliche Web-Routen durchlaufen
 den Kalender-Einstieg; der VP- und Kalender-Login teilt Sessions, während
@@ -22,7 +22,7 @@ ntfy-Basispfad setzen:
 ```dotenv
 CALENDAR_PUBLIC_URL=https://calle.de
 VERTRETUNGSPLAN_PUBLIC_URL=https://calle.de
-NTFY_PUBLIC_URL=https://calle.de/notify
+NTFY_PUBLIC_URL=https://calle.de/ntfy
 NTFY_BASE_URL=https://calle.de
 NTFY_BEHIND_PROXY=true
 APP_BIND_HOST=127.0.0.1
@@ -35,12 +35,12 @@ Setze `TLS_EMAIL` für Caddy. Die
 mitgelieferten Proxydateien verwenden `calle.de` als Beispielhostname; bei
 einem anderen Host müssen sie entsprechend angepasst und die TLS-Zertifikate
 für genau diesen Host eingerichtet werden.
-`NTFY_PUBLIC_URL` enthält den öffentlichen `/notify`-Pfad der App; `NTFY_BASE_URL`
-ist dagegen nur die Origin, da ntfy selbst keine Pfade in dieser URL unterstützt.
+`NTFY_PUBLIC_URL` enthält die öffentliche App-Basis unter `/ntfy`; Nutzer
+verwenden `/<username>/ntfy`. Der interne ntfy-Dienst wird am Root-Pfad angesprochen.
 
 Der Proxy reicht `/<username>/vp/...` unverändert an den VP-Dienst weiter.
-Für ntfy entfernt er den Benutzerpräfix sowie `/notify`; ntfy selbst verwendet
-`/notify` als Basispfad. Die ntfy-ACLs und Topic-Zugangsdaten bleiben aktiv.
+Für ntfy entfernt er den Benutzerpräfix sowie `/ntfy`; der interne ntfy-Dienst
+verarbeitet die Anfrage ab seinem Root-Pfad. Die ntfy-ACLs und Topic-Zugangsdaten bleiben aktiv.
 Die ntfy-App benötigt weiterhin die eigenen Zugangsdaten des Nutzers.
 
 ## Ports und Start
@@ -83,9 +83,7 @@ aufgelöst; für Host-nginx bleibt die konkrete Docker-Gateway-Adresse
 freigegeben. Proxy und CDN müssen eingehende Forwarding-Header überschreiben;
 keine ganzen privaten Netze pauschal als vertrauenswürdig konfigurieren.
 
-Die bisherigen öffentlichen Hosts `vp.calle.de` und `notify.calle.de` sind
-nicht mehr Teil der Proxyvorlagen. Alte URLs werden gemäß Migrationsvorgabe
-nicht weitergeleitet.
+Alle externen URLs verwenden den gemeinsamen Host und die nutzergebundenen Pfade.
 
 Automatisierte Tests prüfen Proxy-Vertrauen, Sitzungsschutz und
 Anwendungsrouten:

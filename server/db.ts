@@ -74,10 +74,6 @@ function hashPinLegacy(pin: string): string {
   return crypto.createHash('sha256').update(`${pin}_calle_salt_2026`).digest('hex');
 }
 
-function hashPinLegacyBeforeRebrand(pin: string): string {
-  return crypto.createHash('sha256').update(`${pin}${Buffer.from('5f63616c31315f73616c745f32303236', 'hex').toString('utf8')}`).digest('hex');
-}
-
 function generateInitialCredentials(): { username: string; pin: string } {
   const username = crypto.randomBytes(6).toString('base64url').replace(/[^A-Za-z0-9]/g, '').slice(0, 8).padEnd(8, 'A');
   const pin = crypto.randomInt(0, 10000).toString().padStart(4, '0');
@@ -120,7 +116,7 @@ export function verifyPin(inputPin: string, storedPin: string | undefined | null
   }
 
   if (storedPin.length === 64 && /^[0-9a-f]{64}$/i.test(storedPin)) {
-    return safeEqualText(hashPinLegacy(inputPin), storedPin) || safeEqualText(hashPinLegacyBeforeRebrand(inputPin), storedPin);
+    return safeEqualText(hashPinLegacy(inputPin), storedPin);
   }
 
   return false;

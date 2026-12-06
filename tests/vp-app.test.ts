@@ -470,10 +470,10 @@ test('VP admin mode requires an administrator, CSRF token, and password and acti
   });
 });
 
-test('notification server URLs support both shared proxy paths and local direct connections', async () => {
+test('notification server URLs always use the shared per-user ntfy route', async () => {
   for (const [publicUrl, expected] of [
-    ['https://calle.de/notify', 'https://calle.de/student/notify'],
-    ['http://127.0.0.1:8090', 'http://127.0.0.1:8090'],
+    ['https://calle.de/ntfy', 'https://calle.de/student/ntfy'],
+    ['http://localhost:3000/ntfy', 'http://localhost:3000/student/ntfy'],
   ]) {
     const deps = dependencies();
     deps.env = { ...deps.env, NTFY_PUBLIC_URL: publicUrl };

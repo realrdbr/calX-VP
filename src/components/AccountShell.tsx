@@ -14,9 +14,12 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 export interface AccountShellContext {
   username: string;
   vpOnly: boolean;
+  accessLoaded: boolean;
   themeMode: ThemeMode;
+  accentColor: string;
   setThemeMode: (theme: ThemeMode) => void;
   setAccentColor: (color: string) => void;
+  shellLogout: () => Promise<void>;
 }
 
 export function useAccountShell(): AccountShellContext {
@@ -43,7 +46,10 @@ export default function AccountShell() {
   const [accountStatusError, setAccountStatusError] = useState('');
   const [logoutError, setLogoutError] = useState('');
   const [logoutBusy, setLogoutBusy] = useState(false);
-  const [accentColor, setAccentColor] = useState('#f42b6a');
+  const [accentColor, setAccentColorState] = useState(() => {
+    const saved = localStorage.getItem(`calle-accent:${username}`);
+    return saved && /^#[0-9a-f]{6}$/i.test(saved) ? saved : '#f42b6a';
+  });
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
   );
@@ -81,7 +87,7 @@ export default function AccountShell() {
           setAccessLoaded(true);
           const savedTheme = value.user?.preferences?.themeMode;
           if (isThemeMode(savedTheme)) setThemeModeState(savedTheme);
-          if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColor(value.user.preferences.accentColor);
+          if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColorState(value.user.preferences.accentColor);
           return;
         }
 
@@ -89,7 +95,11 @@ export default function AccountShell() {
           credentials: 'same-origin',
           cache: 'no-store',
         });
-        if (!vpResponse.ok) {
+        // A VP-only account that must replace its temporary PIN gets 428 with
+        // its authenticated session payload. Treat that as a valid session so
+        // the shell (and its VP settings) can finish loading.
+        if (!vpResponse.ok && vpResponse.status !== 428) {
+          if (active && (vpResponse.status === 401 || vpResponse.status === 403)) setAccessLoaded(true);
           if (active && vpResponse.status !== 401 && vpResponse.status !== 403) {
             setAccountStatusError('Der Sitzungsstatus konnte nicht geprüft werden.');
           }
@@ -103,7 +113,7 @@ export default function AccountShell() {
         if (!active) return;
         setVpOnly(Boolean(value.user?.vpOnly));
         setIsAdmin(value.user?.isAdmin === true || value.user?.status === 'ADMIN');
-        if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColor(value.user.preferences.accentColor);
+        if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColorState(value.user.preferences.accentColor);
         setAccessLoaded(true);
         if (typeof value.csrfToken === 'string') setCsrfToken(value.csrfToken);
       } catch (reason) {
@@ -132,6 +142,12 @@ export default function AccountShell() {
   const setThemeMode = useCallback((next: ThemeMode) => {
     setThemeModeState(next);
     localStorage.setItem(`calle-theme:${username}`, next);
+  }, [username]);
+
+  const setAccentColor = useCallback((next: string) => {
+    if (!/^#[0-9a-f]{6}$/i.test(next)) return;
+    setAccentColorState(next);
+    localStorage.setItem(`calle-accent:${username}`, next);
   }, [username]);
 
   const refreshAdminMode = useCallback(async () => {
@@ -189,14 +205,15 @@ export default function AccountShell() {
     : `${Math.floor(adminCountdown / 60)}:${String(adminCountdown % 60).padStart(2, '0')}`;
 
   const homeUrl = vpOnly ? vpUrl : calendarUrl;
-  const vpNavigationActive = vpRoute && (!notificationRoute || vpOnly);
+  const settingsRoute = location.pathname.startsWith(settingsUrl);
+  const vpNavigationActive = vpRoute && !notificationRoute;
   const vpSubpagesActive = vpRoute && !notificationRoute;
 
   useEffect(() => {
-    if (accessLoaded && vpOnly && !vpRoute) {
+    if (accessLoaded && vpOnly && !vpRoute && !settingsRoute) {
       navigate(vpUrl, { replace: true });
     }
-  }, [accessLoaded, navigate, vpOnly, vpRoute, vpUrl]);
+  }, [accessLoaded, navigate, settingsRoute, vpOnly, vpRoute, vpUrl]);
 
   const logout = async () => {
     if (logoutBusy) return;
@@ -241,7 +258,7 @@ export default function AccountShell() {
           planHoverTimer.current = null;
           setPlanHoverOpen(false);
         }}>
-          {!vpOnly && (
+          {accessLoaded && !vpOnly && (
             <Link
               to={calendarUrl}
               className={`account-nav-link ${!vpRoute && !location.pathname.startsWith(settingsUrl) ? 'is-active' : ''}`}
@@ -281,16 +298,15 @@ export default function AccountShell() {
               </Link>
             </>
           )}
-          {!vpOnly && (
-            <div className={`account-settings-nav${location.pathname.startsWith(settingsUrl) || location.pathname.startsWith(`/${encodedUsername}/admin`) || adminModeExpiresAt !== null ? ' is-open' : ''}`}>
+          <div className={`account-settings-nav${settingsRoute || location.pathname.startsWith(`/${encodedUsername}/admin`) || adminModeExpiresAt !== null ? ' is-open' : ''}`}>
               <Link
                 to={settingsUrl}
-                className={`account-nav-link ${location.pathname.startsWith(settingsUrl) || location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'is-active' : ''}`}
+                className={`account-nav-link ${settingsRoute || location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'is-active' : ''}`}
               >
                 <CalleIcon name="settings" />
                 <span>Einstellungen</span>
               </Link>
-              {isAdmin && (
+              {isAdmin && !vpOnly && (
                 <div className="admin-nav-reveal">
                   <button type="button" className="admin-nav-open" onClick={openAdminMenu}>
                     <ShieldCheck aria-hidden="true" />
@@ -304,8 +320,7 @@ export default function AccountShell() {
                   )}
                 </div>
               )}
-            </div>
-          )}
+          </div>
         </nav>
 
         <div className="account-sidebar-bottom">
@@ -336,12 +351,12 @@ export default function AccountShell() {
 
       <main className="account-shell-content">
         {accountStatusError && <p className="account-logout-error">{accountStatusError}</p>}
-        <Outlet context={{ username, vpOnly, themeMode, setThemeMode, setAccentColor } satisfies AccountShellContext} />
+        <Outlet context={{ username, vpOnly, accessLoaded, themeMode, accentColor, setThemeMode, setAccentColor, shellLogout: logout } satisfies AccountShellContext} />
       </main>
 
       <BottomDock
         username={username}
-        vpOnly={vpOnly}
+        vpOnly={vpOnly || !accessLoaded}
         isAdmin={isAdmin}
         adminModeActive={adminModeExpiresAt !== null}
         adminCountdownLabel={adminCountdownLabel}

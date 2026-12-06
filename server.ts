@@ -4,7 +4,7 @@ import { permitsPinSetupRequest, requiresPersonalPin } from './server/pinPolicy'
 import legalDefaults from './public/legal-defaults.json';
 import privacySections from './public/privacy.json';
 import { setVisibleEventCompletion } from "./server/eventCompletion";
-import { isAccountReactPageRoute, isSharedVpBootstrapRoute, isVpReactPageRequest, isVpReactPageRoute, normalizeNtfyRoute, normalizeUsernameRoute } from './server/usernameRoute';
+import { isAccountReactPageRoute, isSharedVpBootstrapRoute, isVpReactPageRequest, isVpReactPageRoute, normalizeNtfyRoute, normalizeUsernameRoute, prefixRootRelativeUrls } from './server/usernameRoute';
 import { attachLocalProxyUpgrades, createLocalServiceProxy } from './server/localServiceProxy';
 import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from './server/sessionCookies';
 import {
@@ -172,9 +172,62 @@ async function startServer() {
       return requestUrl;
     },
   );
+  const vpBootstrapProxy = createLocalServiceProxy(
+    `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`,
+    (requestUrl, method) => {
+      if (calendarEnabled || !vpEnabled || (method !== 'GET' && method !== 'HEAD')) return null;
+      const pathname = requestUrl.split('?', 1)[0]!;
+      return ['/api/check', '/api/login-lock', '/api/session'].includes(pathname) ? requestUrl : null;
+    },
+  );
   const ntfyProxy = createLocalServiceProxy(
     process.env.NTFY_PROXY_URL || 'http://127.0.0.1:8090',
     normalizeNtfyRoute,
+    (request, targetPath, contentType, body) => {
+      const match = /^\/([^/]+)\/ntfy(?=\/|$)/.exec(request.url.split('?', 1)[0]!);
+      if (!match) return null;
+      let username: string;
+      try { username = decodeURIComponent(match[1]!); } catch { return null; }
+      const prefix = `/${encodeURIComponent(username)}/ntfy`;
+      const source = body.toString('utf8');
+      // ntfy serves the same SPA shell for both its root and topic URLs. The
+      // topic route is what "Website öffnen" uses, so rewrite every HTML
+      // shell response or its config.js/assets escape the username prefix.
+      if (/text\/html/i.test(contentType)) {
+        return Buffer.from(prefixRootRelativeUrls(source, prefix));
+      }
+      if (/javascript/i.test(contentType) && targetPath.split('?', 1)[0] === '/config.js') {
+        const baseUrl = `${request.protocol}://${request.get('host')}${prefix}`;
+        return Buffer.from(source
+          .replace(/("base_url"\s*:\s*)"[^"]*"/, `$1${JSON.stringify(baseUrl)}`)
+          .replace(/("app_root"\s*:\s*)"\/"/, `$1"${prefix}/"`));
+      }
+      if (/javascript/i.test(contentType) && targetPath.startsWith('/static/media/index-')) {
+        let rewritten = source
+          .replaceAll('`/static/', `\`${prefix}/static/`)
+          .replaceAll('"/static/', `"${prefix}/static/`)
+          .replaceAll("'/static/", `'${prefix}/static/`)
+          .replace('login:`/login`', `login:\`${prefix}/login\``)
+          .replace('signup:`/signup`', `signup:\`${prefix}/signup\``)
+          .replace('account:`/account`', `account:\`${prefix}/account\``)
+          .replace('settings:`/settings`', `settings:\`${prefix}/settings\``)
+          .replace('passwordResetRequest:`/reset-password`', `passwordResetRequest:\`${prefix}/reset-password\``)
+          .replace('subscription:`/:topic`', `subscription:\`${prefix}/:topic\``)
+          .replace('subscriptionExternal:`/:baseUrl/:topic`', `subscriptionExternal:\`${prefix}/:baseUrl/:topic\``)
+          .replace('passwordReset:`/account/password/reset/:token`', `passwordReset:\`${prefix}/account/password/reset/:token\``)
+          .replace('emailVerify:`/account/email/verify/:token`', `emailVerify:\`${prefix}/account/email/verify/:token\``)
+          .replace('e.baseUrl===tE.base_url?`/${e.topic}`', `e.baseUrl===tE.base_url?\`${prefix}/\${e.topic}\``)
+          .replace('`/sw.js`', `\`${prefix}/sw.js\``)
+          .replace('scope:`/`', `scope:\`${prefix}/\``);
+        return Buffer.from(rewritten);
+      }
+      if (/javascript/i.test(contentType) && targetPath === '/sw.js') {
+        return Buffer.from(source
+          .replace('importScripts(`/config.js`)', `importScripts(\`${prefix}/config.js\`)`)
+          .replace('xe(`/app.html`)', `xe(\`${prefix}/app.html\`)`));
+      }
+      return null;
+    },
   );
   app.use((req, res, next) => {
     const scriptNonce = crypto.randomBytes(16).toString('base64');
@@ -190,6 +243,7 @@ async function startServer() {
     next();
   });
   if (vpEnabled) app.use(vpProxy.middleware);
+  app.use(vpBootstrapProxy.middleware);
   if (vpEnabled || calendarEnabled) app.use(ntfyProxy.middleware);
   app.use((req, res, next) => {
     if (!vpEnabled && normalizeUsernameRoute(req.url, 'vp')) {

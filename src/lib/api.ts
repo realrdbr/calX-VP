@@ -41,7 +41,9 @@ async function readError(res: Response, fallback: string) {
 }
 
 export async function checkUser(username?: string) {
-  const url = username ? `${getApiUrl()}/api/check?username=${encodeURIComponent(username)}` : `${getApiUrl()}/api/check`;
+  const accountPath = getApiUrl();
+  const base = `${accountPath}/api`;
+  const url = username ? `${base}/check?username=${encodeURIComponent(username)}` : `${base}/check`;
   const res = await fetch(url, { headers: getHeaders() });
   if (!res.ok) {
     const error = await res.json().catch(() => ({}));

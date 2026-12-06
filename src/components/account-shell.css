@@ -311,7 +311,7 @@
     flex: none;
   }
 }
-.dock.vp-only .dock-plan-submenu { left: calc(50% - 75px); }
+.dock.vp-only .dock-plan-submenu { left: calc(16.6667% - 75px); }
 @media (max-width: 900px) {
   .dock.has-admin .dock-admin-btn {
     display: flex !important;

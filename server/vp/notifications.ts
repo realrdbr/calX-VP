@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Lesson, Plan, NtfyFetch } from "./types";
+import { resolveNtfyPublisherAuth } from "./service";
 
 export interface Block {
   number: number;
@@ -102,6 +103,7 @@ export class NtfyClient {
         Title: encodedHeader(rawTitle),
         Priority: options.priority ?? "default",
         ...(options.tags ? { Tags: options.tags } : {}),
+        Authorization: `Basic ${Buffer.from(resolveNtfyPublisherAuth().join(":")).toString("base64")}`,
       },
       signal: AbortSignal.timeout(this.config.timeout * 1000),
     });
@@ -123,12 +125,13 @@ export class ScheduleNotifier {
       ...config,
       classes: config.classes,
       topic: config.topic ?? "vprintfy",
-      ntfyUrl: config.ntfyUrl ?? "https://ntfy.sh",
+      ntfyUrl: config.ntfyUrl ?? process.env.NTFY_INTERNAL_URL ?? "",
       morningTime: config.morningTime ?? "07:00",
       blocks: config.blocks ?? DEFAULT_BLOCKS,
       timeout: config.timeout ?? 10,
       title: config.title ?? "Stundenplan",
     };
+    if (!this.config.ntfyUrl) throw new Error("NTFY_INTERNAL_URL muss für Benachrichtigungen gesetzt sein.");
     this.state = state;
     this.client = new NtfyClient(this.config, fetcher);
   }

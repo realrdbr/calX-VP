@@ -13,6 +13,7 @@ export default function Home() {
   const navigate = useNavigate();
   const initialQuery = new URLSearchParams(location.search);
   const requestedPath = initialQuery.get('next');
+  const requestedUsername = initialQuery.get('username')?.trim().toLocaleLowerCase() ?? '';
   const [name, setName] = useState(initialQuery.get('username') ?? '');
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
@@ -50,6 +51,7 @@ export default function Home() {
   };
 
   useEffect(() => {
+    if (!requestedUsername) return;
     let disposed = false;
     const refreshLock = async () => {
       try {
@@ -83,14 +85,16 @@ export default function Home() {
       checking = true;
       try {
         const session = await fetchCurrentSession();
-        if (!disposed && session?.user?.username) {
+        if (!disposed && session?.user?.username
+          && session.user.username.toLocaleLowerCase() === requestedUsername) {
           navigate(getAccountDestination(session.user.username, requestedPath, false, VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
           return;
         }
         const vpResponse = await fetch('/vp/api/react/session', { credentials: 'same-origin', cache: 'no-store' });
         if (vpResponse.ok) {
           const value = await vpResponse.json() as { user?: { username?: string; vpOnly?: boolean } };
-          if (!disposed && value.user?.username) {
+          if (!disposed && value.user?.username
+            && value.user.username.toLocaleLowerCase() === requestedUsername) {
             navigate(getAccountDestination(value.user.username, requestedPath, Boolean(value.user.vpOnly), VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
           }
         }
@@ -108,7 +112,7 @@ export default function Home() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [navigate, requestedPath]);
+  }, [navigate, requestedPath, requestedUsername]);
 
   const completeLogin = async (username: string, password?: string, accountIsVpOnly?: boolean) => {
     const isVp = accountIsVpOnly ?? vpOnlyRef.current;

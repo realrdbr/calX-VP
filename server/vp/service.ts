@@ -6,7 +6,9 @@ import { request, statusError } from "./diagnostics";
 import type { NtfyFetch, NtfyResponse } from "./types";
 
 export function resolveNtfyInternalUrl(env: NodeJS.ProcessEnv = process.env, inContainer = existsSync("/.dockerenv")): string {
-  const requested = (env.NTFY_INTERNAL_URL ?? env.NTFY_PUBLIC_URL ?? "http://127.0.0.1:8090").replace(/\/+$/, "");
+  const configured = env.NTFY_INTERNAL_URL?.trim();
+  if (!configured) throw new Error("NTFY_INTERNAL_URL muss für den internen ntfy-Dienst gesetzt sein.");
+  const requested = configured.replace(/\/+$/, "");
   const parsed = new URL(requested);
   if (inContainer && ["127.0.0.1", "localhost"].includes(parsed.hostname)) return "http://ntfy";
   if (!inContainer && parsed.hostname === "ntfy") return `http://127.0.0.1:${Number(env.NTFY_PORT ?? "8090")}`;
@@ -75,7 +77,7 @@ export class NtfyService {
       composeFile = join(this.root, "docker-compose.yml");
     }
     this.composeFile = composeFile;
-    this.baseUrl = (this.env.NTFY_PUBLIC_URL ?? "http://127.0.0.1:8090").replace(/\/+$/, "");
+    this.baseUrl = (this.env.NTFY_PUBLIC_URL ?? "http://localhost:3000/ntfy").replace(/\/+$/, "");
     this.internalUrl = resolveNtfyInternalUrl(this.env);
     this.provisionerUrl = (this.env.NTFY_PROVISIONER_URL ?? "").replace(/\/+$/, "");
     this.provisionerSecret = this.env.NTFY_PROVISIONER_SECRET ?? this.env.APP_ENCRYPTION_KEY ?? "";

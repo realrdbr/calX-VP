@@ -680,9 +680,8 @@ function userNavFlags(session: VPSession): Pick<PlanPageOptions, 'can_change_pin
 }
 
 function userNtfyUrl(env: NodeJS.ProcessEnv, username: string): string {
-  const configured = new URL(env.NTFY_PUBLIC_URL ?? 'http://127.0.0.1:8090');
-  if (configured.pathname.replace(/\/+$/, '') !== '/notify') return configured.toString().replace(/\/+$/, '');
-  return `${configured.origin}/${encodeURIComponent(username)}/notify`;
+  const configured = new URL(env.NTFY_PUBLIC_URL ?? 'http://localhost:3000/ntfy');
+  return `${configured.origin}/${encodeURIComponent(username)}/ntfy`;
 }
 
 function splitTimeList(value: string): string[] {
@@ -1217,7 +1216,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         settings,
         eventTypeOptions,
         ntfy: {
-          publicUrl: env.NTFY_PUBLIC_URL ?? 'http://127.0.0.1:8090',
+          publicUrl: userNtfyUrl(env, session.user.username),
           topic: user.ntfy_topic,
           username: user.ntfy_username,
           password: user.ntfy_password,
@@ -1250,6 +1249,31 @@ export function createVpApp(dependencies: VPDependencies): Express {
   const handleGet = async (request: Request, response: Response): Promise<void> => {
     const pathname = request.path;
     const query = parseQuery(request.url.slice(request.url.indexOf('?') + 1));
+    if (pathname === '/api/check') {
+      const username = first(query, 'username').trim();
+      if (!username) {
+        jsonResponse(response, { exists: false });
+        return;
+      }
+      try {
+        const [, requiresPin] = await store.getLoginIdentity(username);
+        jsonResponse(response, {
+          exists: true,
+          available: false,
+          requiresPin,
+          blocked: false,
+          status: 'VP_ONLY',
+        });
+      } catch (error) {
+        if (!isValueError(error)) throw error;
+        jsonResponse(response, { exists: false, available: true, requiresPin: false });
+      }
+      return;
+    }
+    if (pathname === '/api/login-lock') {
+      jsonResponse(response, { retryAfter: await store.ipLockRemainingSeconds(getClientIp(request)) });
+      return;
+    }
     if (sensitivePath(pathname)) {
       errorResponse(response, 404, 'Not Found');
       return;
@@ -1277,6 +1301,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
     if (pathname === '/api/session-status') {
       const session = await getSession(request);
       if (session) jsonResponse(response, { username: session.user.username });
+      else sendUnauthorized(response);
+      return;
+    }
+    if (pathname === '/api/session') {
+      const session = await getSession(request);
+      if (session) jsonResponse(response, { user: { username: session.user.username, vpOnly: session.user.vp_only } });
       else sendUnauthorized(response);
       return;
     }

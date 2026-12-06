@@ -182,10 +182,6 @@ export function legacyPinHash(pin: string): string {
   return createHash('sha256').update(`${pin}_calle_salt_2026`, 'utf8').digest('hex');
 }
 
-function legacyPinHashBeforeRebrand(pin: string): string {
-  return createHash('sha256').update(`${pin}${Buffer.from('5f63616c31315f73616c745f32303236', 'hex').toString('utf8')}`, 'utf8').digest('hex');
-}
-
 export function hashSharedPin(pin: string): string {
   const salt = randomBytes(16);
   return `scrypt$${salt.toString('hex')}$${scryptSync(pin, salt, 64, { N: 2 ** 14, r: 8, p: 1 }).toString('hex')}`;
@@ -204,8 +200,7 @@ export function verifySharedPin(pin: string, stored: string | null | undefined):
       return false;
     }
   }
-  if (/^[0-9a-f]{64}$/i.test(stored)) return safeCompare(Buffer.from(legacyPinHash(pin), 'hex'), Buffer.from(stored, 'hex'))
-    || safeCompare(Buffer.from(legacyPinHashBeforeRebrand(pin), 'hex'), Buffer.from(stored, 'hex'));
+  if (/^[0-9a-f]{64}$/i.test(stored)) return safeCompare(Buffer.from(legacyPinHash(pin), 'hex'), Buffer.from(stored, 'hex'));
   return safeCompare(Buffer.from(pin), Buffer.from(stored));
 }
 
@@ -1180,13 +1175,20 @@ export class AccountStore {
       const row = (await db.query(`SELECT username FROM ${this.table('users')} WHERE id=?`, [userId])).rows[0];
       if (!row) throw new ValueError('Benutzer nicht gefunden.');
       const only = (await db.query('SELECT username FROM vp_only_users WHERE user_id=?', [userId])).rows[0];
-      const expiresAt = dbTime(new Date(Date.now() + SESSION_LIFETIME_MS));
+      const expiresAt = new Date(Date.now() + SESSION_LIFETIME_MS);
+      const createdAt = new Date();
       if (only) {
-        await db.query('INSERT INTO vp_only_sessions(token_hash,username,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)', [this.tokenHash(token), asString(only.username).toLowerCase(), csrf, expiresAt, dbTime()]);
+        await db.query('INSERT INTO vp_only_sessions(token_hash,username,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)', [
+          this.tokenHash(token),
+          asString(only.username).toLowerCase(),
+          csrf,
+          this.backend.kind === 'sqlite' ? expiresAt.toISOString() : expiresAt,
+          this.backend.kind === 'sqlite' ? createdAt.toISOString() : createdAt,
+        ]);
       } else if (this.backend.kind === 'sqlite') {
-        await db.query('INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)', [this.tokenHash(token), userId, csrf, expiresAt, dbTime()]);
+        await db.query('INSERT INTO sessions(token_hash,user_id,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)', [this.tokenHash(token), userId, csrf, expiresAt.toISOString(), createdAt.toISOString()]);
       } else {
-        await db.query('INSERT INTO app_sessions(token_hash,username,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)', [this.tokenHash(token), asString(row.username).toLowerCase(), csrf, new Date(Date.now() + SESSION_LIFETIME_MS), new Date()]);
+        await db.query('INSERT INTO app_sessions(token_hash,username,csrf_token,expires_at,created_at) VALUES(?,?,?,?,?)', [this.tokenHash(token), asString(row.username).toLowerCase(), csrf, expiresAt, createdAt]);
       }
     });
     return [token, csrf];

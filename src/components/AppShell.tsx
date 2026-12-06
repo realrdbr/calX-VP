@@ -76,7 +76,9 @@ export default function AccountShell() {
           credentials: 'same-origin',
           cache: 'no-store',
         });
-        if (!vpResponse.ok) {
+        // The forced PIN-change state returns 428 together with the valid VP
+        // session, so it must still unlock the account shell.
+        if (!vpResponse.ok && vpResponse.status !== 428) {
           if (active && vpResponse.status !== 401 && vpResponse.status !== 403) {
             setAccountStatusError('Der Sitzungsstatus konnte nicht geprüft werden.');
           }

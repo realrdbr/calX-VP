@@ -87,7 +87,7 @@ test("provisioner request uses a sorted JSON body and HMAC signature", async () 
   };
   const service = new NtfyService({
     root: ".",
-    env: { NTFY_PROVISIONER_URL: "http://provisioner", NTFY_PROVISIONER_SECRET: "secret" },
+    env: { NTFY_INTERNAL_URL: "http://ntfy.internal", NTFY_PROVISIONER_URL: "http://provisioner", NTFY_PROVISIONER_SECRET: "secret" },
     fetcher,
     now: () => 1_800_000_000_000,
   });
@@ -135,7 +135,7 @@ test("schedule notifier stores successful state and does not duplicate morning m
     return new Response("", { status: 200 });
   };
   const notifier = await ScheduleNotifier.create({
-    classes: ["11"], topic: "private-topic", stateFile: null, morningTime: "07:00",
+    classes: ["11"], topic: "private-topic", ntfyUrl: "http://ntfy.internal", stateFile: null, morningTime: "07:00",
   }, fetcher);
   const plan: Plan = {
     datum: new Date(2026, 8, 10),
@@ -354,14 +354,14 @@ test("update polling preserves cache fallback and notifies only for newer remote
     isUnauthorized: error => error instanceof Error && error.name === "Unauthorized",
   };
   await lookForUpdate(new Date(2026, 8, 10), adapter, {
-    env: { NTFY_PUBLIC_URL: "https://notify.invalid", NTFY_TOPIC: "all-users" },
+    env: { NTFY_INTERNAL_URL: "https://push.invalid", NTFY_TOPIC: "all-users" },
     fetcher: async (url, init) => {
       calls.push(`${url}:${String(init?.body)}`);
       return new Response("", { status: 200 });
     },
   });
   assert.deepEqual(saved, [remote]);
-  assert.deepEqual(calls, ["https://notify.invalid/all-users:Neuer Plan verfügbar!"]);
+  assert.deepEqual(calls, ["https://push.invalid/all-users:Neuer Plan verfügbar!"]);
   assert.ok(logs.some(message => message.includes("Send notification to all")));
 
   adapter.fetchPlanFromVpMobil = async () => { throw Object.assign(new Error("offline"), { name: "TimeoutError" }); };

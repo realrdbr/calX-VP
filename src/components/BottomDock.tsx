@@ -41,7 +41,7 @@ export default function BottomDock({
     { path: `${base}/vp/`, label: 'Plan', icon: 'plan', match: (p: string) => p.startsWith(`${base}/vp`) && !p.startsWith(`${base}/vp/abos`) },
     { path: `${base}/vp/abos`, label: 'Mitteilungen', icon: 'notifications', match: (p: string) => p.startsWith(`${base}/vp/abos`) },
     { path: `${base}/settings`, label: 'Einstellungen', icon: 'settings', match: (p: string) => p.startsWith(`${base}/settings`) || p.startsWith(`${base}/admin`) },
-  ].filter(t => !vpOnly || t.label === 'Plan'), [base, vpOnly]);
+  ].filter(t => !vpOnly || t.label !== 'Kalender'), [base, vpOnly]);
 
   const clearHoldTimer = () => {
     if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);

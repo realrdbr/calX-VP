@@ -1,4 +1,5 @@
 import type { NtfyFetch, Plan } from "./types";
+import { resolveNtfyPublisherAuth } from "./service";
 
 export interface VpDataAdapter {
   log(message: string): void;
@@ -22,12 +23,17 @@ export async function sendNotify(
   log: (message: string) => void = console.log,
 ): Promise<void> {
   log(`Send notification to ${user}`);
-  const url = (env.NTFY_PUBLIC_URL ?? "https://ntfy.sh").replace(/\/+$/, "");
+  const url = (env.NTFY_INTERNAL_URL ?? "").replace(/\/+$/, "");
+  if (!url) throw new Error("NTFY_INTERNAL_URL muss für den internen ntfy-Dienst gesetzt sein.");
+  const [username, password] = resolveNtfyPublisherAuth(env);
   const topic = env.NTFY_TOPIC ?? "vprintfy";
   await fetcher(`${url}/${topic}`, {
     method: "POST",
     body: "Neuer Plan verfügbar!",
-    headers: { Priority: "normal", Title: "VPrintfy", Tags: "calendar" },
+    headers: {
+      Priority: "normal", Title: "VPrintfy", Tags: "calendar",
+      Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`,
+    },
     signal: AbortSignal.timeout(10_000),
   }).then(async response => {
     if (!response.ok) throw new Error(`ntfy HTTP ${response.status}`);

@@ -3,6 +3,7 @@ import type { Request, RequestHandler } from 'express';
 import type { Duplex } from 'node:stream';
 
 type PathRewriter = (requestUrl: string, method?: string) => string | null;
+type ResponseTransformer = (request: Request, targetPath: string, contentType: string, body: Buffer) => Buffer | null;
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
@@ -41,7 +42,7 @@ function rawResponseHead(response: IncomingMessage): string {
   return `HTTP/${response.httpVersion} ${status} ${phrase}\r\n${headers.join('\r\n')}\r\n\r\n`;
 }
 
-export function createLocalServiceProxy(targetUrl: string, rewritePath: PathRewriter): {
+export function createLocalServiceProxy(targetUrl: string, rewritePath: PathRewriter, transformResponse?: ResponseTransformer): {
   middleware: RequestHandler;
   handleUpgrade: (request: IncomingMessage, socket: Duplex, head: Buffer) => boolean;
 } {
@@ -66,11 +67,40 @@ export function createLocalServiceProxy(targetUrl: string, rewritePath: PathRewr
       port: target.port || 80,
       method: request.method,
       path: targetPath,
-      headers: forwardedHeaders(request, target.host),
+      headers: { ...forwardedHeaders(request, target.host), ...(transformResponse ? { 'accept-encoding': 'identity' } : {}) },
     }, (upstream) => {
       upstream.on('error', (error) => response.destroy(error));
-      response.writeHead(upstream.statusCode ?? 502, responseHeaders(upstream));
-      upstream.pipe(response);
+      const headers = responseHeaders(upstream);
+      const contentType = String(headers['content-type'] ?? '');
+      const isTransformable = Boolean(transformResponse && /(?:text\/html|javascript)/i.test(contentType) && request.method !== 'HEAD');
+      if (!isTransformable) {
+        response.writeHead(upstream.statusCode ?? 502, headers);
+        upstream.pipe(response);
+        return;
+      }
+      const chunks: Buffer[] = [];
+      upstream.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      upstream.on('end', () => {
+        let body = Buffer.concat(chunks);
+        let transformed = false;
+        try {
+          const result = transformResponse!(request, targetPath, contentType, body);
+          if (result) {
+            body = result;
+            transformed = true;
+          }
+        } catch (error) {
+          console.error('[LocalProxy] Response transform failed:', error);
+        }
+        if (transformed) {
+          delete headers['content-length'];
+          delete headers.etag;
+          delete headers['last-modified'];
+          headers['cache-control'] = 'no-store';
+        }
+        response.writeHead(upstream.statusCode ?? 502, headers);
+        response.end(body);
+      });
     });
     upstreamRequest.setTimeout(120_000, () => upstreamRequest.destroy(new Error('Local service proxy timed out.')));
     upstreamRequest.on('error', (error) => {

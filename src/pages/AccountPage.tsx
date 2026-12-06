@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import RequiredPin from '../components/RequiredPin';
 import CalendarView from '../components/CalendarView';
 import { useAccountShell } from '../components/AccountShell';
@@ -16,7 +16,7 @@ export default function AccountPage() {
   const { username = '' } = useParams<{ username: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const { setThemeMode } = useAccountShell();
+  const { setThemeMode, vpOnly, accessLoaded, themeMode, accentColor, setAccentColor, shellLogout } = useAccountShell();
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
@@ -26,6 +26,11 @@ export default function AccountPage() {
   useEffect(() => {
     let active = true;
     const verify = async () => {
+      if (!accessLoaded) return;
+      if (vpOnly) {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       setPageError('');
       try {
@@ -85,7 +90,7 @@ export default function AccountPage() {
     }
     void verify();
     return () => { active = false; };
-  }, [navigate, requestedPath, username]);
+  }, [accessLoaded, navigate, requestedPath, username, vpOnly]);
 
   useEffect(() => {
     if (!user || !username) return;
@@ -164,6 +169,26 @@ export default function AccountPage() {
 
   if (loading) {
     return <div className="account-page-status" role="status">Konto wird geladen …</div>;
+  }
+
+  if (vpOnly) {
+    if (!location.pathname.endsWith('/settings')) return <Navigate to={`/${encodeURIComponent(username)}/vp/`} replace />;
+    return (
+      <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor } as CSSProperties}>
+        <div className="calle-settings-wrap">
+          <header className="calle-set-head"><div><h2>Einstellungen</h2><span className="calle-set-user">{username}</span></div></header>
+          <section className="calle-set-card vp-only-settings-card">
+            <div className="calle-set-intro"><h3>Erscheinungsbild</h3><p>Diese Einstellungen gelten für deinen Vertretungsplan.</p></div>
+            <div className="calle-set-row"><strong>Farbmodus</strong><div className="calle-seg">
+              {(['system', 'light', 'dark'] as const).map(mode => <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>{mode === 'system' ? 'Auto' : mode === 'light' ? 'Hell' : 'Dunkel'}</button>)}
+            </div></div>
+            <label className="calle-field"><span>Akzentfarbe</span><input type="color" value={accentColor} onChange={event => setAccentColor(event.target.value)} /></label>
+            <Link className="calle-primary-pill vp-only-pin-link" to={`/${encodeURIComponent(username)}/vp/pin-aendern`}>VP-PIN ändern</Link>
+            <button type="button" className="calle-soft-btn vp-only-logout" onClick={() => void shellLogout()}>Abmelden</button>
+          </section>
+        </div>
+      </div>
+    );
   }
 
   if (isBlocked) {

@@ -40,7 +40,7 @@ export function normalizeNtfyRoute(requestUrl: string): string | null {
   const queryIndex = requestUrl.indexOf('?');
   const pathname = queryIndex < 0 ? requestUrl : requestUrl.slice(0, queryIndex);
   const query = queryIndex < 0 ? '' : requestUrl.slice(queryIndex);
-  const match = /^\/(?:([^/]+)\/)?notify(?=\/|$)/.exec(pathname);
+  const match = /^\/([^/]+)\/ntfy(?=\/|$)/.exec(pathname);
   if (!match) return null;
   if (match[1]) {
     let username: string;

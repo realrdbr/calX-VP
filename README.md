@@ -55,7 +55,7 @@ Die gemeinsamen URLs laufen über den Kalender-Einstieg:
 
 - Kalender: `http://localhost:${CALLE_PORT}/<username>/calendar`
 - Vertretungsplan: `http://localhost:${CALLE_PORT}/<username>/vp`
-- ntfy: `http://localhost:${CALLE_PORT}/<username>/notify`
+- ntfy: `http://localhost:${CALLE_PORT}/<username>/ntfy`
 
 `DB_HOST=mariadb` ist nur innerhalb des Docker-Netzes erreichbar. Für den Host-Start müssen MariaDB bereits laufen und `DB_HOST=127.0.0.1` sowie `DB_PORT=3306` in `.env` gesetzt sein. Wenn MariaDB aus Compose verwendet werden soll:
 
@@ -112,7 +112,7 @@ Bei Docker/MariaDB-Setup werden Admin-Aufrufe auf dem Host automatisch in den `a
 
 Lege einen A/AAAA-Record für `calle.de` auf deinen Server. Kalender, VP und
 ntfy werden anschließend über denselben Host und Port erreicht:
-`/<username>/calendar`, `/<username>/vp/...` und `/<username>/notify/...`.
+`/<username>/calendar`, `/<username>/vp/...` und `/<username>/ntfy/...`.
 
 ### Firewall/Ports
 
@@ -126,8 +126,8 @@ Mindestens:
 ```dotenv
 CALENDAR_PUBLIC_URL=https://calle.de
 VERTRETUNGSPLAN_PUBLIC_URL=https://calle.de
-NTFY_PUBLIC_URL=https://calle.de/notify
-# ntfy base URL is the origin only; unlike NTFY_PUBLIC_URL, it has no /notify path.
+NTFY_PUBLIC_URL=https://calle.de/ntfy
+# ntfy listens at its internal root; the app exposes it at /<username>/ntfy.
 NTFY_BASE_URL=https://calle.de
 NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
@@ -157,7 +157,7 @@ Prüfen:
 curl -I https://calle.de
 curl -I https://calle.de/alice/calendar
 curl -I https://calle.de/alice/vp/
-curl -I https://calle.de/alice/notify/v1/health
+curl -I https://calle.de/alice/ntfy/v1/health
 ```
 
 ## 7) Alternative Proxy-Templates
@@ -190,7 +190,7 @@ Für `./start-all.sh docker-proxy` (Caddy) beziehungsweise `./start-all.sh docke
 (mit eigenem Reverse Proxy) gehören diese Werte in die `.env` im Projektverzeichnis:
 
 ```dotenv
-NTFY_PUBLIC_URL=https://calle.de/notify
+NTFY_PUBLIC_URL=https://calle.de/ntfy
 NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_BEHIND_PROXY=true
 NTFY_AUTH_DEFAULT_ACCESS=deny-all

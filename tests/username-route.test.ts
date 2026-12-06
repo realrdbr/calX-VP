@@ -45,11 +45,12 @@ test('username routes preserve query strings while stripping only the service pr
   assert.equal(normalizeUsernameRoute('/alice%2Fadmin/calendar', 'calendar'), null);
 });
 
-test('ntfy routes strip only the optional user and notify prefixes', () => {
-  assert.equal(normalizeNtfyRoute('/alice/notify/topic/messages?poll=1'), '/topic/messages?poll=1');
-  assert.equal(normalizeNtfyRoute('/notify/topic'), '/topic');
-  assert.equal(normalizeNtfyRoute('/alice/notify'), '/');
-  assert.equal(normalizeNtfyRoute('/alice%2Fadmin/notify/topic'), null);
+test('ntfy routes require a valid username and the ntfy prefix', () => {
+  assert.equal(normalizeNtfyRoute('/alice/ntfy/topic/messages?poll=1'), '/topic/messages?poll=1');
+  assert.equal(normalizeNtfyRoute('/ntfy/topic'), null);
+  assert.equal(normalizeNtfyRoute('/alice/ntfy'), '/');
+  assert.equal(normalizeNtfyRoute('/alice%2Fadmin/ntfy/topic'), null);
+  assert.equal(normalizeNtfyRoute('/alice/notify/topic'), null);
   assert.equal(normalizeNtfyRoute('/notification/topic'), null);
 });
 

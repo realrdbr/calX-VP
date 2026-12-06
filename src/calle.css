@@ -1130,6 +1130,10 @@ input:-webkit-autofill:focus {
   background: var(--cal-surface); border: 1px solid var(--cal-border); border-radius: 20px;
   padding: 18px; display: flex; flex-direction: column; gap: 16px;
 }
+.vp-only-settings-card { width: min(100%, 680px); margin-inline: auto; }
+.vp-only-settings-card .calle-field input[type="color"] { width: 100%; height: 44px; padding: 4px; letter-spacing: normal; cursor: pointer; }
+.vp-only-pin-link { width: fit-content; text-decoration: none; }
+.vp-only-logout { cursor: pointer; }
 .calle-set-intro h3 { font-size: 18px; font-weight: 700; }
 .calle-set-intro p { font-size: 13px; color: var(--cal-muted); margin-top: 2px; }
 .calle-set-group h4 { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--cal-muted); margin-bottom: 8px; }
