@@ -222,11 +222,12 @@ export default function Home() {
         <h1>Jahrgangskalender</h1>
 
         <div className={`auth-area ${step === 2 ? 'is-validated' : ''}`}>
-          <form className={`pill-form ${shakePill ? 'shake' : ''}`} onSubmit={handleNext} autoComplete="off">
+          <form className={`pill-form ${shakePill ? 'shake' : ''}`} onSubmit={handleNext} autoComplete="on">
             <div className="input-wrap">
               <User className="w-[18px] h-[18px] shrink-0" />
               <input
                 type="text"
+                name="username"
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
@@ -263,14 +264,17 @@ export default function Home() {
           {step === 3 && (
             <div className="password-drawer is-open">
               <p className="register-hint">Benutzer nicht gefunden. Mit PIN registrieren:</p>
-              <form onSubmit={handleRegister} autoComplete="off">
+              <form onSubmit={handleRegister} autoComplete="on">
+                <input type="text" name="username" value={name} readOnly tabIndex={-1} aria-hidden="true" autoComplete="username" className="sr-only" />
                 <div className={`pill-form ${shakePin ? 'shake' : ''}`}>
                   <div className="input-wrap">
                     <Lock className="w-[18px] h-[18px] shrink-0" />
                     <input
                       type="password"
+                      name="password"
                       maxLength={4}
                       inputMode="numeric"
+                      autoComplete="new-password"
                       value={pin}
                       onChange={(e) => {
                         setPin(e.target.value.replace(/\D/g, '').slice(0, 4));
@@ -294,14 +298,17 @@ export default function Home() {
           )}
 
           <div className={`password-drawer ${step === 2 ? 'is-open' : ''}`}>
-            <form onSubmit={handleLoginWithPin} autoComplete="off">
+            <form onSubmit={handleLoginWithPin} autoComplete="on">
+              <input type="text" name="username" value={name} readOnly tabIndex={-1} aria-hidden="true" autoComplete="username" className="sr-only" />
               <div className={`pill-form ${shakePin ? 'shake' : ''}`}>
                 <div className="input-wrap">
                   <Lock className="w-[18px] h-[18px] shrink-0" />
                   <input
                     type={showPin ? 'text' : 'password'}
+                    name="password"
                     maxLength={4}
                     inputMode="numeric"
+                    autoComplete="current-password"
                     value={pin}
                     onChange={(e) => {
                       setPin(e.target.value.replace(/\D/g, '').slice(0, 4));

@@ -130,7 +130,7 @@
   width: 100%; display: flex; align-items: center; gap: 8px;
   padding: 6px; background: var(--cal-surface);
   border: 2px solid var(--cal-border); border-radius: 9999px;
-  box-shadow: 4px 4px 0 var(--cal-shadow);
+  box-shadow: none;
   transition: border-color .2s ease;
 }
 .pill-form:focus-within { border-color: var(--cal-border-strong); }
@@ -185,7 +185,7 @@
 .btn-login-submit {
   margin-top: 12px; width: 100%; height: 50px;
   border-radius: 9999px; border: 2px solid var(--cal-edge);
-  box-shadow: 4px 4px 0 var(--cal-edge);
+  box-shadow: none;
   background: var(--cal-pink); color: #fff;
   font-family: inherit; font-weight: 700; font-size: .98rem;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -345,7 +345,7 @@
   border: 2px solid var(--cal-border);
   border-radius: 999px;
   background: var(--cal-surface);
-  box-shadow: 4px 4px 0 var(--cal-shadow);
+  box-shadow: none;
   transition: border-color .2s ease, box-shadow .2s ease;
 }
 .auth-field:focus-within { border-color: var(--cal-border-strong); }
@@ -392,11 +392,11 @@
   font-size: 14px;
   font-weight: 700;
   white-space: nowrap;
-  box-shadow: 2px 2px 0 var(--cal-edge);
+  box-shadow: none;
   transition: background .15s ease, transform .12s ease;
 }
 .auth-submit:hover:not(:disabled) { background: var(--cal-pink-hover); }
-.auth-submit:active:not(:disabled) { transform: translate(1px, 1px); }
+.auth-submit:active:not(:disabled) {  }
 .auth-submit:disabled { cursor: not-allowed; opacity: .58; }
 .auth-error {
   display: flex;
@@ -448,7 +448,7 @@
   font: inherit;
   font-size: 15px;
   font-weight: 700;
-  box-shadow: 4px 4px 0 var(--cal-edge);
+  box-shadow: none;
   transition: background .15s ease, transform .12s ease;
 }
 .auth-login-submit:hover:not(:disabled) { background: var(--cal-pink-hover); }
@@ -654,10 +654,10 @@
   background: var(--cal-pink) !important;
   color: #fff;
   font-weight: 700;
-  box-shadow: 3px 3px 0 var(--cal-bg);
+  box-shadow: none;
 }
 .cal-toolbar > div:last-child > button:hover { background: var(--cal-pink-hover) !important; color: #fff; }
-.cal-toolbar > div:last-child > button:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--cal-bg); }
+.cal-toolbar > div:last-child > button:active {  box-shadow: none; }
 .calendar-content { background: var(--cal-bg); }
 .desktop-calendar { min-width: 0; min-height: 100%; display: flex; flex: 1; flex-direction: column; }
 .desktop-calendar > div[class*="min-w-"] {
@@ -972,7 +972,7 @@
     background: var(--cal-pink);
     color: #fff;
     font-weight: 700;
-    box-shadow: 2px 2px 0 var(--cal-edge);
+    box-shadow: none;
   }
   .mobile-new-event svg { width: 17px; height: 17px; }
   .mobile-week-nav { margin-bottom: 12px; }
@@ -1168,7 +1168,7 @@
     font-weight: 600;
     cursor: pointer;
     touch-action: manipulation;
-    box-shadow: 2px 2px 0 transparent;
+    box-shadow: none;
     transition: color .15s, background .15s, border-color .15s, box-shadow .15s, transform .12s;
   }
   .dock-btn > svg {
@@ -1177,13 +1177,13 @@
     flex: none;
   }
   .dock-btn {
-    box-shadow: 2px 2px 0 var(--cal-pink);
+    box-shadow: none;
   }
   .dock-btn.on {
     border-color: var(--cal-edge);
     color: var(--cal-pink);
     background: var(--cal-soft-pink);
-    box-shadow: 2px 2px 0 var(--cal-bg);
+    box-shadow: none;
   }
   .dock-btn.on > svg .ac,
   .dock-btn.on > svg .ac-f {
@@ -1220,12 +1220,12 @@ input:-webkit-autofill:focus {
     border: 1px solid var(--cal-border); border-radius: 999px;
     gap: 6px; padding: 7px; box-shadow: 0 10px 30px #0004;
   }
-  .dock-btn { min-height: 54px; border-radius: 999px; background: var(--cal-surface); box-shadow: 2px 2px 0 var(--cal-bg); }
+  .dock-btn { min-height: 54px; border-radius: 999px; background: var(--cal-surface); box-shadow: none; }
   .dock-btn { transform: scale(1); transition: transform .18s cubic-bezier(.2, .8, .2, 1), color .15s, background .15s; }
   .dock-btn.is-pressed { transform: scale(.92); }
-  .dock-btn:hover:not(.on) { transform: translate(-1px, -1px); border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: 3px 3px 0 var(--cal-bg); }
+  .dock-btn:hover:not(.on) {  border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: none; }
   .dock-btn:focus-visible { outline: 2px solid var(--cal-pink); outline-offset: 2px; }
-  .dock-btn.on { background: var(--cal-pink); color: #fff; box-shadow: 2px 2px 0 var(--cal-bg); }
+  .dock-btn.on { background: var(--cal-pink); color: #fff; box-shadow: none; }
   .dock-btn.on > svg .ac,
   .dock-btn.on > svg .ac-f { stroke: #fff; fill: #fff; }
   .dock-admin-slot {
@@ -1365,11 +1365,11 @@ input:-webkit-autofill:focus {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 44px; padding: 0 22px; border-radius: 999px;
   background: var(--cal-pink); color: #fff; font-weight: 700; border: 2px solid var(--cal-edge);
-  box-shadow: 3px 3px 0 var(--cal-bg);
+  box-shadow: none;
 }
 .calle-primary-pill:not(:disabled) { cursor: pointer; transition: transform .12s ease, box-shadow .12s ease, background .15s ease; }
-.calle-primary-pill:not(:disabled):hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--cal-bg); }
-.calle-primary-pill:not(:disabled):active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--cal-bg); }
+.calle-primary-pill:not(:disabled):hover {  box-shadow: none; }
+.calle-primary-pill:not(:disabled):active {  box-shadow: none; }
 .calle-soft-btn {
   width: fit-content; padding: 9px 16px; border-radius: 999px;
   background: var(--cal-field); border: 1px solid var(--cal-border); font-weight: 600; font-size: 13px;

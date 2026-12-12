@@ -1277,6 +1277,7 @@ function PlanView({
                 title={`${filterToggleLabel} (bis zum Neuladen)`}
               >
                 {showPlus ? <Plus aria-hidden="true" /> : <Minus aria-hidden="true" />}
+                <span>{data.filtersActive ? 'Alle Fächer' : 'Meine Fächer'}</span>
               </button>
             </section>
           )}

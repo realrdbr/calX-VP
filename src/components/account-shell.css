@@ -51,7 +51,7 @@
   padding: 0 14px;
   border: 2px solid transparent;
   border-radius: 999px;
-  box-shadow: 2px 2px 0 var(--cal-pink);
+  box-shadow: none;
   color: var(--shell-muted);
   font-size: 14px;
   font-weight: 650;
@@ -59,13 +59,13 @@
   transition: background .15s ease, color .15s ease, transform .15s ease, border-color .15s ease, box-shadow .15s ease;
 }
 .account-nav-link .calle-icon { width: 19px; height: 19px; flex: none; transition: transform .18s ease; }
-.account-nav-link:hover { transform: translate(-1px, -1px); border-color: var(--shell-border); background: var(--shell-field); color: var(--shell-text); box-shadow: 3px 3px 0 var(--cal-pink); }
+.account-nav-link:hover {  border-color: var(--shell-border); background: var(--shell-field); color: var(--shell-text); box-shadow: none; }
 .account-nav-link:hover .calle-icon { transform: scale(1.08); }
 .account-nav-link.is-active {
   border-color: var(--cal-pink);
   background: var(--cal-pink);
   color: #fff;
-  box-shadow: 2px 2px 0 var(--shell-bg);
+  box-shadow: none;
 }
 .account-nav-link.is-active .ac { stroke: #fff; }
 .account-nav-link.is-active .ac-f { fill: #fff; }
@@ -128,12 +128,12 @@
   font-size: 11px;
   font-weight: 700;
   text-decoration: none;
-  box-shadow: 2px 2px 0 var(--cal-pink);
+  box-shadow: none;
   transition: color .15s, background .15s, border-color .15s, box-shadow .15s, transform .12s;
 }
-.account-plan-subnav a:hover { transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--cal-pink); }
+.account-plan-subnav a:hover {  box-shadow: none; }
 .account-plan-subnav a:hover,
-.account-plan-subnav a[aria-current="page"] { transform: translate(-1px, -1px); border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: 3px 3px 0 var(--shell-bg); }
+.account-plan-subnav a[aria-current="page"] {  border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: none; }
 .dock-plan-submenu {
   position: absolute;
   z-index: 4;
@@ -162,13 +162,13 @@
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
-  box-shadow: 2px 2px 0 var(--cal-pink);
+  box-shadow: none;
   transition: background .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease, transform .12s ease;
 }
 .dock-submenu-label { padding: 3px 8px 1px; color: var(--shell-muted); font-size: 9px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .dock-subpage-check { margin-left: auto; font-size: 12px; }
-.dock-submenu-btn:hover, .dock-submenu-btn.is-aimed, .dock-submenu-btn.is-current { transform: translate(-1px, -1px); border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: 2px 2px 0 var(--shell-bg); }
-.dock-submenu-btn:active { transform: translate(1px, 1px) scale(.98); }
+.dock-submenu-btn:hover, .dock-submenu-btn.is-aimed, .dock-submenu-btn.is-current {  border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: none; }
+.dock-submenu-btn:active { transform: scale(.98); }
 .dock [data-dock-trigger] { touch-action: none; }
 @keyframes dock-submenu-in { from { opacity: 0; transform: translateY(5px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes dock-admin-in { from { opacity: 0; transform: translateY(7px) scale(.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -189,12 +189,12 @@
   font-size: 10px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 2px 2px 0 var(--cal-pink);
+  box-shadow: none;
   transition: background .15s ease, color .15s ease, transform .15s ease, box-shadow .15s ease;
 }
 .admin-nav-open { flex: 1; }
 .admin-nav-open { min-width: 0; }
-.admin-nav-open:hover, .admin-nav-exit:hover { border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: 2px 2px 0 var(--shell-bg); }
+.admin-nav-open:hover, .admin-nav-exit:hover { border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: none; }
 .admin-nav-open > svg { width: 14px; height: 14px; flex: none; }
 .admin-nav-open > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-nav-open > small { margin-left: auto; color: var(--cal-pink); font-size: 10px; font-variant-numeric: tabular-nums; }
@@ -332,10 +332,10 @@
     border-radius: 999px !important;
     background: var(--shell-surface) !important;
     color: var(--shell-muted) !important;
-    box-shadow: 2px 2px 0 var(--cal-pink) !important;
+    box-shadow: none;
   }
   .dock.has-admin .dock-admin-btn:hover:not(:disabled),
-  .dock.has-admin .dock-admin-btn.is-current { border-color: var(--cal-pink) !important; background: var(--cal-pink) !important; color: #fff !important; box-shadow: 2px 2px 0 var(--shell-bg) !important; }
+  .dock.has-admin .dock-admin-btn.is-current { border-color: var(--cal-pink) !important; background: var(--cal-pink) !important; color: #fff !important; box-shadow: none; }
   .dock.has-admin .dock-admin-btn > svg { width: 16px; height: 16px; }
   .dock.has-admin .dock-admin-exit { top: -4px; right: -4px; width: 18px; height: 18px; }
   .dock.has-admin .dock-admin-exit svg { width: 10px; height: 10px; }
