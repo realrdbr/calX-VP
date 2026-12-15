@@ -101,7 +101,7 @@ svg.ico, svg.calle-icon {
 .calle-logo .cal-sheet, .logo .cal-sheet { fill: var(--text); stroke: var(--bg); }
 .calle-logo .cal-peg, .logo .cal-peg { fill: var(--text); stroke: var(--bg); }
 .calle-logo .cal-head, .logo .cal-head { fill: var(--accent); stroke: var(--bg); }
-.calle-logo .cal-back, .logo .cal-back { fill: #c81e57; stroke: var(--bg); }
+.calle-logo .cal-back, .logo .cal-back { fill: color-mix(in srgb, var(--accent) 78%, #111); stroke: var(--bg); }
 .calle-logo .cal-fold, .logo .cal-fold { fill: var(--fold); }
 .calle-logo .l-bar, .logo .l-bar { stroke: var(--bg); }
 
@@ -563,3 +563,239 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
 
 .hide { display: none !important; }
 .r-ev-cat i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); display: block; }
+
+/* ===== Unified page headers + mobile page title ===== */
+.page-header {
+  flex: none;
+  display: flex;
+  min-height: 88px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px clamp(20px, 3vw, 42px);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(16px);
+}
+.page-header h1 {
+  margin: 0;
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -.03em;
+}
+.mobile-page-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -.02em;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ===== Settings profile card + accordion boxes ===== */
+.calle-profile-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 18px;
+  padding: 18px;
+  border: 1px solid var(--cal-border);
+  border-radius: 22px;
+  background: var(--cal-surface);
+}
+.calle-profile-main { display: flex; min-width: 0; align-items: center; gap: 14px; }
+.calle-profile-avatar {
+  width: 54px;
+  height: 54px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--cal-pink) 38%, var(--cal-border));
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--cal-pink) 14%, var(--cal-surface));
+  color: var(--cal-pink);
+}
+.calle-profile-avatar .calle-icon { width: 27px; height: 27px; }
+.calle-profile-avatar .calle-icon .ink { stroke: var(--cal-pink); }
+.calle-profile-text { display: grid; min-width: 0; gap: 2px; }
+.calle-profile-text strong { overflow-wrap: anywhere; font-size: 20px; font-weight: 750; letter-spacing: -.02em; }
+.calle-profile-text span { color: var(--cal-muted); font-size: 13px; font-weight: 600; }
+.calle-profile-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.calle-profile-btn {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 15px;
+  border: 1px solid var(--cal-border);
+  border-radius: 999px;
+  background: var(--cal-field);
+  color: var(--cal-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.calle-profile-btn .calle-icon { width: 16px; height: 16px; --cut-c: var(--cal-field); }
+.calle-profile-btn:hover { border-color: var(--cal-pink); color: var(--cal-pink); }
+.calle-profile-btn.is-logout:hover { background: var(--cal-soft-pink); }
+.calle-profile-notice {
+  flex-basis: 100%;
+  margin: -2px 0 0;
+  color: var(--cal-muted);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.calle-settings-page .calle-set-card.calle-accordion,
+.calle-settings-modal .calle-set-card.calle-accordion {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 22px;
+}
+.calle-acc-trigger {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  border: 0;
+  background: transparent;
+  color: var(--cal-text);
+  text-align: left;
+  cursor: pointer;
+}
+.calle-acc-heading { display: grid; min-width: 0; gap: 2px; }
+.calle-acc-heading small {
+  color: var(--cal-muted);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.calle-acc-heading strong { font-size: 16px; font-weight: 750; }
+.calle-acc-heading em { color: var(--cal-muted); font-size: 12px; font-style: normal; font-weight: 550; }
+.calle-acc-chevron {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: var(--cal-muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .25s ease, stroke .15s ease;
+}
+.calle-acc-trigger:hover .calle-acc-chevron,
+.calle-accordion.is-open .calle-acc-chevron { stroke: var(--cal-pink); }
+.calle-accordion.is-open .calle-acc-chevron { transform: rotate(180deg); }
+.calle-acc-body {
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px 18px;
+  border-top: 1px solid var(--cal-border);
+  animation: calle-rise .2s ease both;
+}
+.calle-acc-body > .calle-set-actions { padding-top: 2px; }
+.calle-set-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0 4px;
+}
+.calle-set-foot .legal-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 18px; }
+.calle-set-foot .legal-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cal-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.calle-set-foot .legal-link:hover { color: var(--cal-text); }
+
+.calle-pin-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: #0009;
+  backdrop-filter: blur(4px);
+}
+.calle-pin-modal {
+  width: min(100%, 420px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px;
+  border: 1px solid var(--cal-border);
+  border-radius: 22px;
+  background: var(--cal-surface);
+  color: var(--cal-text);
+  box-shadow: 0 24px 70px #0005;
+}
+.calle-pin-modal > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.calle-pin-modal h3 { margin: 0; font-size: 20px; font-weight: 750; }
+.calle-pin-modal > p { margin: 0; color: var(--cal-muted); font-size: 13px; line-height: 1.45; }
+.calle-pin-modal .calle-set-form { gap: 14px; }
+.calle-pin-modal .calle-set-actions { flex-direction: row; align-items: center; justify-content: flex-end; }
+.calle-pin-modal .calle-soft-btn, .calle-pin-modal .calle-primary-pill { cursor: pointer; }
+
+@media (max-width: 1200px) {
+  .mobile-calendar { padding: 10px 12px 18px; }
+  .mobile-calendar-title { margin: 0 2px 10px; }
+  .mobile-calendar-title .mobile-month-name { font-size: 18px; font-weight: 750; letter-spacing: -.02em; }
+}
+@container account-content (max-width: 908px) {
+  .cal-page-header {
+    min-height: 50px;
+    padding: 10px 14px 4px;
+    border-bottom: 0;
+    background: transparent;
+    backdrop-filter: none;
+  }
+  .cal-page-header h1 { font-size: 23px; }
+}
+@media (max-width: 900px) {
+  .app-shell > .mobile-top { border-bottom: 1px solid var(--line); background: var(--bg); }
+  .app-shell .page-header { display: none; }
+  .app-shell .calle-settings-page .calle-set-head,
+  .app-shell .calle-settings-modal .calle-set-head { display: none; }
+  .calle-pin-modal .calle-set-actions { flex-direction: column; align-items: stretch; }
+}
+@media (max-width: 620px) {
+  .calle-profile-card { padding: 15px; border-radius: 18px; align-items: stretch; flex-direction: column; gap: 14px; }
+  .calle-profile-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .calle-profile-btn { width: 100%; padding-inline: 10px; }
+  .calle-settings-page .calle-set-card.calle-accordion,
+  .calle-settings-modal .calle-set-card.calle-accordion { border-radius: 18px; }
+  .calle-acc-trigger { padding: 14px 15px; }
+  .calle-acc-body { padding: 14px 15px 16px; }
+  .calle-pin-modal { padding: 18px; border-radius: 20px; }
+}

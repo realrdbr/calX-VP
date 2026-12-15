@@ -72,6 +72,7 @@ export const CACHE_DAYS = 7;
 // navigation fast and avoid re-fetching the same week on every page visit.
 export const PAGE_REFRESH_INTERVAL_SECONDS = 180;
 export const WEEKLY_REFRESH_INTERVAL_SECONDS = 300;
+const WEEKLY_FAILURE_RETRY_MS = 15_000;
 export const CACHE_DIR = process.env.VPMOBIL_CACHE_DIR ?? '.vp_cache';
 
 function envList(name: string): unknown[] {
@@ -249,9 +250,12 @@ export class PlanDataService {
   private pagePlanCache = new Map<LocalDate, unknown>();
   private pageRefreshing = new Set<LocalDate>();
   private pageLastRefresh = new Map<LocalDate, number>();
+  private planLoads = new Map<LocalDate, Promise<unknown>>();
   private weeklyPlanCache = new Map<LocalDate, Map<LocalDate, unknown>>();
   private weeklyRefreshing = new Set<LocalDate>();
   private weeklyLastRefresh = new Map<LocalDate, number>();
+  private weeklyLoads = new Map<LocalDate, Promise<Map<LocalDate, unknown>>>();
+  private weeklyRetryAfter = new Map<LocalDate, number>();
   private subjectCatalog: unknown[] | null = null;
   private subjectLastRefresh = 0;
   private subjectRefreshing = false;
@@ -309,6 +313,16 @@ export class PlanDataService {
     return this.accessFactory(this.credentials).fetch(day);
   }
   async fetch_plan(day: LocalDate): Promise<unknown> {
+    const pending = this.planLoads.get(day);
+    if (pending) return pending;
+    let load!: Promise<unknown>;
+    load = this.fetch_plan_uncached(day).finally(() => {
+      if (this.planLoads.get(day) === load) this.planLoads.delete(day);
+    });
+    this.planLoads.set(day, load);
+    return load;
+  }
+  private async fetch_plan_uncached(day: LocalDate): Promise<unknown> {
     if (Date.now() - this.lastCleanupAt >= 86_400_000) {
       this.cleanup_cache();
       this.lastCleanupAt = Date.now();
@@ -331,12 +345,11 @@ export class PlanDataService {
     return Array.from({ length: 14 }, (_, offset) => addDays(firstMonday, offset)).filter(day => ![0, 6].includes(weekday(day)));
   }
   async get_future_week_plans(): Promise<Map<LocalDate, PageCompatiblePlan | null>> {
-    const plans = new Map<LocalDate, PageCompatiblePlan | null>();
-    for (const day of this.get_future_week_dates()) {
-      try { plans.set(day, await this.get_plan_for_page(day)); }
-      catch (error) { if (error instanceof ResourceNotFound) plans.set(day, null); else plans.set(day, null); }
-    }
-    return plans;
+    const entries = await Promise.all(this.get_future_week_dates().map(async (day): Promise<[LocalDate, PageCompatiblePlan | null]> => {
+      try { return [day, await this.get_plan_for_page(day)]; }
+      catch { return [day, null]; }
+    }));
+    return new Map(entries);
   }
 
   async fetch_official_weekly_plans(day?: LocalDate): Promise<Map<LocalDate, unknown>> { return this.weeklyFetcher(day); }
@@ -378,14 +391,31 @@ export class PlanDataService {
     fs.writeFileSync(temporary, JSON.stringify(encode(plans)));
     fs.renameSync(temporary, file);
   }
+  private load_official_weekly_plans(key: LocalDate): Promise<Map<LocalDate, unknown>> {
+    const pending = this.weeklyLoads.get(key);
+    if (pending) return pending;
+    let load!: Promise<Map<LocalDate, unknown>>;
+    load = this.fetch_official_weekly_plans(key).then(plans => {
+      this.weeklyPlanCache.set(key, plans);
+      this.weeklyLastRefresh.set(key, Date.now());
+      this.weeklyRetryAfter.delete(key);
+      this.save_weekly_cache(key, plans);
+      return plans;
+    }).finally(() => {
+      if (this.weeklyLoads.get(key) === load) this.weeklyLoads.delete(key);
+    });
+    this.weeklyLoads.set(key, load);
+    return load;
+  }
   refresh_official_weekly_plans_in_background(day: LocalDate): void {
     const key = monday(day), now = Date.now();
-    if (this.weeklyRefreshing.has(key) || now - (this.weeklyLastRefresh.get(key) ?? 0) < WEEKLY_REFRESH_INTERVAL_SECONDS * 1000) return;
+    if (this.weeklyRefreshing.has(key) || now - (this.weeklyLastRefresh.get(key) ?? 0) < WEEKLY_REFRESH_INTERVAL_SECONDS * 1000
+      || now < (this.weeklyRetryAfter.get(key) ?? 0)) return;
     this.weeklyRefreshing.add(key);
-    void this.fetch_official_weekly_plans(key).then(plans => {
-      this.weeklyPlanCache.set(key, plans); this.save_weekly_cache(key, plans);
-    }).catch(error => this.logger(`Hintergrund-Refresh des Wochenplans für ${key} fehlgeschlagen: ${error}`))
-      .finally(() => { this.weeklyRefreshing.delete(key); this.weeklyLastRefresh.set(key, Date.now()); });
+    void this.load_official_weekly_plans(key).catch(error => {
+      this.weeklyRetryAfter.set(key, Date.now() + WEEKLY_FAILURE_RETRY_MS);
+      this.logger(`Hintergrund-Refresh des Wochenplans für ${key} fehlgeschlagen: ${error}`);
+    }).finally(() => { this.weeklyRefreshing.delete(key); this.weeklyLastRefresh.set(key, Date.now()); });
   }
   async get_cached_official_weekly_plans_for_page(day: LocalDate): Promise<Map<LocalDate, PageCompatiblePlan> | null> {
     const key = monday(day);
@@ -408,8 +438,8 @@ export class PlanDataService {
   async get_official_weekly_plans_for_page(day: LocalDate): Promise<Map<LocalDate, PageCompatiblePlan>> {
     const cached = await this.get_cached_official_weekly_plans_for_page(day);
     if (cached) return cached;
-    const plans = await this.fetch_official_weekly_plans(monday(day));
-    this.weeklyPlanCache.set(monday(day), plans); this.weeklyLastRefresh.set(monday(day), Date.now()); this.save_weekly_cache(day, plans);
+    const key = monday(day);
+    const plans = await this.load_official_weekly_plans(key);
     return this.weekView(plans);
   }
 
@@ -431,10 +461,16 @@ export class PlanDataService {
   }
   private async refresh_subject_catalog(): Promise<unknown[]> {
     const plans: unknown[] = [];
-    try { plans.push(await this.accessFactory(this.credentials).get(todayLocal(), { datei: Standardpfade.Klassen })); } catch {}
-    for (const start of [todayLocal(), addDays(todayLocal(), 7)]) {
-      try { plans.push(...(await this.get_official_weekly_plans_for_page(start)).values()); } catch {}
-    }
+    const starts = [todayLocal(), addDays(todayLocal(), 7)];
+    const [classList, ...weeklyPlans] = await Promise.all([
+      this.accessFactory(this.credentials).get(todayLocal(), { datei: Standardpfade.Klassen }).catch(() => null),
+      ...starts.map(async (start) => {
+        try { return [...(await this.get_official_weekly_plans_for_page(start)).values()]; }
+        catch { return []; }
+      }),
+    ]);
+    if (classList) plans.push(classList);
+    for (const week of weeklyPlans) plans.push(...week);
     this.subjectCatalog = plans;
     this.subjectLastRefresh = Date.now();
     this.subjectRefreshing = false;
@@ -506,9 +542,22 @@ export class PlanDataService {
       }
       plans.set(planDate, plan);
     }
-    const official = await this.get_cached_official_weekly_plans_for_page(day);
-    if (!official) this.refresh_official_weekly_plans_in_background(monday(day));
-    else for (const [planDate, plan] of official) if (plans.get(planDate) == null) plans.set(planDate, plan);
+    let official = await this.get_cached_official_weekly_plans_for_page(day);
+    if (!official) {
+      const key = monday(day);
+      const hasMissingPlan = [...plans.values()].some(plan => plan == null);
+      const canRetryNow = Date.now() >= (this.weeklyRetryAfter.get(key) ?? 0);
+      if (hasMissingPlan && canRetryNow) {
+        try { official = await this.get_official_weekly_plans_for_page(day); }
+        catch (error) {
+          this.logger(`Wochenplan für ${day} konnte nicht geladen werden: ${error}`);
+          this.weeklyRetryAfter.set(key, Date.now() + WEEKLY_FAILURE_RETRY_MS);
+        }
+      } else {
+        this.refresh_official_weekly_plans_in_background(key);
+      }
+    }
+    if (official) for (const [planDate, plan] of official) if (plans.get(planDate) == null) plans.set(planDate, plan);
     const freeDays = this.get_known_free_school_dates() ?? new Set();
     for (const [planDate, plan] of plans) {
       const ownFreeDays = (plan as { freieTage?: LocalDate[] } | null)?.freieTage ?? [];
@@ -518,12 +567,11 @@ export class PlanDataService {
     return new Map([...plans].map(([planDate, plan]) => [planDate, plan == null ? null : this.pageView(plan)]));
   }
   async fetch_week_plans(day: LocalDate): Promise<Map<LocalDate, unknown | null>> {
-    const plans = new Map<LocalDate, unknown | null>();
-    for (const planDate of weekDates(day)) {
-      try { plans.set(planDate, await this.fetch_plan(planDate)); }
-      catch (error) { if (error instanceof ResourceNotFound) plans.set(planDate, null); else throw error; }
-    }
-    return plans;
+    const entries = await Promise.all(weekDates(day).map(async (planDate): Promise<[LocalDate, unknown | null]> => {
+      try { return [planDate, await this.fetch_plan(planDate)]; }
+      catch (error) { if (error instanceof ResourceNotFound) return [planDate, null]; throw error; }
+    }));
+    return new Map(entries);
   }
 
   warm_page_caches_from_disk(anchor = todayLocal()): number {
@@ -620,8 +668,8 @@ export class PlanDataService {
   }
 
   reset_memory_caches(): void {
-    this.pagePlanCache.clear(); this.pageRefreshing.clear(); this.pageLastRefresh.clear(); this.weeklyPlanCache.clear();
-    this.weeklyRefreshing.clear(); this.weeklyLastRefresh.clear(); this.subjectCatalog = null; this.subjectLastRefresh = 0;
+    this.pagePlanCache.clear(); this.pageRefreshing.clear(); this.pageLastRefresh.clear(); this.planLoads.clear(); this.weeklyPlanCache.clear();
+    this.weeklyRefreshing.clear(); this.weeklyLastRefresh.clear(); this.weeklyLoads.clear(); this.weeklyRetryAfter.clear(); this.subjectCatalog = null; this.subjectLastRefresh = 0;
     this.subjectRefreshing = false; this.roomPlanCache.clear(); this.roomRefreshing.clear(); this.roomPlanLoads.clear(); this.roomPlanFailures.clear();
   }
 }

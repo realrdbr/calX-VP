@@ -653,6 +653,24 @@ export async function dbGetUser(username: string) {
   };
 }
 
+// Read the subject selection saved in the VP app for a user and class.
+export async function dbGetVpSubjectKeys(username: string, className: string): Promise<string[] | null> {
+  const uname = username.trim().toLowerCase();
+  const targetClass = className.trim();
+  if (!uname || !targetClass || !isConnected || !pool) return null;
+  try {
+    const [rows]: any = await pool.query(
+      `SELECT s.subject_key FROM vp_user_subject_selections s
+       JOIN vp_users u ON u.id = s.user_id
+       WHERE LOWER(u.username) = LOWER(?) AND LOWER(s.class_name) = LOWER(?)`,
+      [uname, targetClass],
+    );
+    return (Array.isArray(rows) ? rows : []).map((row: any) => String(row.subject_key ?? '').trim()).filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
 export async function dbGetUsers() {
   if (isConnected && pool) {
     const [vpOnlyTables]: any = await pool.query("SHOW TABLES LIKE 'vp_only_users'");

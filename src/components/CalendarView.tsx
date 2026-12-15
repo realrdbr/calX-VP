@@ -637,6 +637,9 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     <div className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Main Content */}
       <div className={`${page === 'calendar' ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden' : 'hidden'}`}>
+        <header className="page-header cal-page-header">
+          <h1>Kalender</h1>
+        </header>
         {/* Header toolbar (Desktop) */}
         <header className={`cal-toolbar flex items-center px-3 py-2 border-b ${theme.border} ${theme.bgToolbar} gap-2 md:gap-3 flex-wrap`}>
           <div className={`calendar-nav flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-sm`}>
@@ -678,10 +681,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
         <div className={`calendar-content relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>
           <section className="mobile-calendar md:hidden" aria-label="Wochenübersicht">
             <div className="mobile-calendar-title">
-              <div>
-                <span>Kalender</span>
-                <span className="mobile-month-name">{format(currentDate, 'MMMM yyyy', { locale: de })}</span>
-              </div>
+              <span className="mobile-month-name">{format(currentDate, 'MMMM yyyy', { locale: de })}</span>
               <div className="mobile-top-actions">
                 {!isReadOnly && (
                   <button type="button" className="mobile-new-event" onClick={() => openNewEventModal(currentDate)}>
@@ -1052,6 +1052,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           onThemeModeChange={setThemeMode}
           onAccentColorChange={setAccentColor}
           username={user.username}
+          className={user.className}
           onCategoriesChanged={async () => { await Promise.all([loadCategories(), loadEvents()]); }}
         />
       )}

@@ -11,7 +11,9 @@ import express, {
   type Response,
 } from 'express';
 import { collectTeacherLessons, getAvailableTeachers } from './pages/teacher-page.ts';
+import { availableRooms } from './pages/room-schedule-page.ts';
 import type { TimetablePlan, WeekPlans } from './pages/schedule-utils.ts';
+import { appendVary, compressHttpBody, selectHttpEncoding } from './httpCompression.ts';
 import { normalizeUsernameRoute } from '../usernameRoute.ts';
 import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from '../sessionCookies.ts';
 import {
@@ -788,7 +790,27 @@ async function htmlResponse(
     'Cache-Control': 'no-store',
   });
   for (const cookie of cookies) response.append('Set-Cookie', cookie);
-  response.send(content);
+  sendCompressedBody(response, content);
+}
+
+function sendCompressedBody(response: Response, body: string | Buffer): void {
+  const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+  response.setHeader('Vary', appendVary(response.getHeader('Vary'), 'Accept-Encoding'));
+  const encoding = buffer.length >= 1024 ? selectHttpEncoding(response.req.headers['accept-encoding']) : null;
+  if (!encoding) {
+    response.send(buffer);
+    return;
+  }
+  response.setHeader('Content-Encoding', encoding);
+  response.removeHeader('Content-Length');
+  void compressHttpBody(buffer, encoding).then((compressed) => {
+    if (!response.headersSent && !response.destroyed) response.send(compressed);
+  }).catch(() => {
+    if (!response.headersSent && !response.destroyed) {
+      response.removeHeader('Content-Encoding');
+      response.send(buffer);
+    }
+  });
 }
 
 function redirect(response: Response, location: string, cookies: readonly string[] = []): void {
@@ -824,23 +846,133 @@ function jsonResponse(
     'X-Content-Type-Options': 'nosniff',
   });
   for (const cookie of cookies) response.append('Set-Cookie', cookie);
-  response.send(JSON.stringify(payload));
+  sendCompressedBody(response, JSON.stringify(payload));
 }
+
+const jsonSafeCache = new WeakMap<object, unknown>();
 
 function jsonSafe(value: unknown): unknown {
   if (value instanceof Date) return value.toISOString();
   if (value instanceof Map) {
-    return Object.fromEntries([...value].map(([key, item]) => [
+    if (jsonSafeCache.has(value)) return jsonSafeCache.get(value);
+    const converted = Object.fromEntries([...value].map(([key, item]) => [
       key instanceof Date ? formatLocalDate(key) : String(key),
       jsonSafe(item),
     ]));
+    jsonSafeCache.set(value, converted);
+    return converted;
   }
-  if (value instanceof Set) return [...value].map(jsonSafe);
-  if (Array.isArray(value)) return value.map(jsonSafe);
+  if (value instanceof Set) {
+    if (jsonSafeCache.has(value)) return jsonSafeCache.get(value);
+    const converted = [...value].map(jsonSafe);
+    jsonSafeCache.set(value, converted);
+    return converted;
+  }
+  if (Array.isArray(value)) {
+    if (jsonSafeCache.has(value)) return jsonSafeCache.get(value);
+    const converted = value.map(jsonSafe);
+    jsonSafeCache.set(value, converted);
+    return converted;
+  }
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, jsonSafe(item)]));
+    if (jsonSafeCache.has(value)) return jsonSafeCache.get(value);
+    const converted = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, jsonSafe(item)]));
+    jsonSafeCache.set(value, converted);
+    return converted;
   }
   return value;
+}
+
+const PLAN_META_KEYS = [
+  'datum', 'dateiname', 'zeitstempel', 'zeitplan', 'zusatzinfo', 'unterrichtsfrei', 'freieTage', 'week_type',
+] as const;
+
+function planMeta(source: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const key of PLAN_META_KEYS) {
+    if (Object.hasOwn(source, key)) result[key] = source[key];
+  }
+  return result;
+}
+
+function mapWeekEntries(
+  weekPlans: unknown,
+  transform: (plan: unknown) => unknown,
+): unknown {
+  if (weekPlans instanceof Map) return new Map([...weekPlans].map(([key, plan]) => [key, transform(plan)]));
+  if (weekPlans && typeof weekPlans === 'object' && !Array.isArray(weekPlans)) {
+    return Object.fromEntries(Object.entries(weekPlans).map(([key, plan]) => [key, transform(plan)]));
+  }
+  return weekPlans;
+}
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  if (value instanceof Map) return Object.fromEntries(value);
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  return null;
+}
+
+function shapeClassWeekPlans(weekPlans: unknown, selectedClass: string | null): unknown {
+  return mapWeekEntries(weekPlans, (plan) => {
+    if (!plan || typeof plan !== 'object') return plan;
+    const source = plan as Record<string, unknown>;
+    const shaped = planMeta(source);
+    if (selectedClass) {
+      const classes = recordValue(source.klassen);
+      shaped.klassen = classes && Object.hasOwn(classes, selectedClass)
+        ? { [selectedClass]: classes[selectedClass] }
+        : {};
+    }
+    return shaped;
+  });
+}
+
+function shapeTeacherWeekPlans(weekPlans: unknown): unknown {
+  return mapWeekEntries(weekPlans, (plan) => {
+    if (!plan || typeof plan !== 'object') return plan;
+    return planMeta(plan as Record<string, unknown>);
+  });
+}
+
+function filterRoomSchedule(schedule: unknown, room: string): Record<string, unknown> | undefined {
+  const items = recordValue(schedule);
+  if (!items) return undefined;
+  const filtered: Record<string, unknown> = {};
+  for (const [name, rawItem] of Object.entries(items)) {
+    const item = recordValue(rawItem);
+    if (!item) continue;
+    const periods = recordValue(item.stunden);
+    if (!periods) continue;
+    const stunden: Record<string, unknown> = {};
+    for (const [period, rawLessons] of Object.entries(periods)) {
+      if (!Array.isArray(rawLessons)) continue;
+      const matching = rawLessons.filter((lesson) => {
+        if (!lesson || typeof lesson !== 'object') return false;
+        const rooms = (lesson as { räume?: unknown }).räume;
+        return Array.isArray(rooms) && rooms.some((value) => String(value).trim() === room);
+      });
+      if (matching.length) stunden[period] = matching;
+    }
+    if (Object.keys(stunden).length) filtered[name] = { ...item, stunden };
+  }
+  return Object.keys(filtered).length ? filtered : undefined;
+}
+
+function shapeRoomWeekPlans(weekPlans: unknown, room: string | null): unknown {
+  return mapWeekEntries(weekPlans, (plan) => {
+    if (!plan || typeof plan !== 'object') return plan;
+    const source = plan as Record<string, unknown>;
+    const shaped = planMeta(source);
+    if (!room) return shaped;
+    const classes = recordValue(source.klassen);
+    if (classes && Object.keys(classes).length) {
+      shaped.klassen = filterRoomSchedule(classes, room) ?? {};
+    } else {
+      const teachers = filterRoomSchedule(source.lehrer, room);
+      if (teachers) shaped.lehrer = teachers;
+    }
+    return shaped;
+  });
 }
 
 function sendUnauthorized(response: Response): void {
@@ -1009,8 +1141,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const fromQuery = queryValues(query, 'fach');
       selectedSubjects.push(...(fromQuery.length ? fromQuery : splitCookieList(cookies[subjectCookie!])));
       if (!selectedSubjects.length) {
-        const [stored, hasStored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
-        const options = data.subjectOptions(catalogPlans, selectedClass);
+        const options = currentOptions;
         const labelsByKey = new Map(options.map((option) => [option.key, option.label]));
         let selectedKeys: Set<string>;
         if (hasStored) selectedKeys = new Set([...(stored[selectedClass] ?? [])].filter((key) => labelsByKey.has(key)));
@@ -1106,14 +1237,15 @@ export function createVpApp(dependencies: VPDependencies): Express {
     if (asJson) {
       const infoAcknowledged = session ? await store.infoAcknowledged(session.user.username) : true;
       const availableClasses = data.availableClasses(pageData.weekPlans);
+      const version = data.getWeekVersion(pageData.weekPlans);
       jsonResponse(response, {
         selectedDate: formatWeek(selectedDate),
         selectedClass,
         selectedSubjects,
         availableClasses,
         subjectOptions: selectedClass ? data.subjectOptions(catalogPlans, selectedClass) : [],
-        weekPlans: jsonSafe(pageData.weekPlans),
-        version: data.getWeekVersion(pageData.weekPlans),
+        weekPlans: jsonSafe(shapeClassWeekPlans(pageData.weekPlans, selectedClass)),
+        version,
         filtersActive: renderOptions.filters_active,
         adminMode: adminFlags.admin_mode,
         blockMode: renderOptions.block_mode,
@@ -1528,6 +1660,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
             blockMode,
             weekPlans: jsonSafe(pageData.weekPlans),
             nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
+            availableRooms: [],
             version: data.getWeekVersion(pageData.weekPlans),
             errorMessage: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
           }, 200, headers);
@@ -1542,14 +1675,20 @@ export function createVpApp(dependencies: VPDependencies): Express {
         return;
       }
       if (asJson) {
+        const catalogPlans = (pageData.subjectCatalogPlans ?? []).flatMap(plan =>
+          plan && typeof plan === 'object' ? [plan as TimetablePlan] : []);
+        const availableRoomList = availableRooms(
+          requireWeekPlans(pageData.weekPlans),
+          requireWeekPlans(pageData.nextWeekPlans),
+          ...(pageData.officialWeeklyPlans ?? []).map(requireWeekPlans),
+          catalogPlans,
+        );
         jsonResponse(response, {
           date: formatWeek(week),
           room,
           blockMode,
-          weekPlans: jsonSafe(pageData.weekPlans),
-          nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
-          officialWeeklyPlans: jsonSafe(pageData.officialWeeklyPlans ?? []),
-          subjectCatalogPlans: jsonSafe(pageData.subjectCatalogPlans ?? []),
+          availableRooms: availableRoomList,
+          weekPlans: jsonSafe(shapeRoomWeekPlans(pageData.weekPlans, room)),
           missingWeekData: pageData.missingWeekData ?? false,
           planVersion: data.getWeekVersion(pageData.weekPlans),
           csrfToken: session.csrf_token,
@@ -1674,6 +1813,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
           availableTeachers: [],
           teacherLessons: {},
+          version: data.getWeekVersion(pageData.weekPlans),
           errorMessage: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
           csrfToken: session.csrf_token,
         }, 200, headers);
@@ -1705,9 +1845,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
         date: formatWeek(week),
         teacher,
         blockMode,
-        weekPlans: jsonSafe(pageData.weekPlans),
-        nextWeekPlans: jsonSafe(pageData.nextWeekPlans),
-        cataloguePlans: jsonSafe(catalog),
+        weekPlans: jsonSafe(shapeTeacherWeekPlans(pageData.weekPlans)),
+        nextWeekPlans: jsonSafe(shapeTeacherWeekPlans(pageData.nextWeekPlans)),
         availableTeachers,
         teacherLessons: teacher
           ? jsonSafe(collectTeacherLessons(

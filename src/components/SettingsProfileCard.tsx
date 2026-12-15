@@ -1,0 +1,47 @@
+import CalleIcon from './CalleIcon';
+
+interface Props {
+  username: string;
+  className?: string;
+  onPinChange: () => void;
+  onLogout?: () => void;
+  pinLabel?: string;
+  notice?: string;
+}
+
+export default function SettingsProfileCard({
+  username,
+  className,
+  onPinChange,
+  onLogout,
+  pinLabel = 'PIN ändern',
+  notice,
+}: Props) {
+  const classLabel = className?.trim() ? `Klasse ${className.trim()}` : 'Konto';
+  return (
+    <section className="calle-profile-card" aria-label="Profil">
+      <div className="calle-profile-main">
+        <span className="calle-profile-avatar" aria-hidden="true">
+          <CalleIcon name="user" />
+        </span>
+        <div className="calle-profile-text">
+          <strong>{username}</strong>
+          <span>{classLabel}</span>
+        </div>
+      </div>
+      <div className="calle-profile-actions">
+        <button type="button" className="calle-profile-btn" onClick={onPinChange}>
+          <CalleIcon name="lock" />
+          {pinLabel}
+        </button>
+        {onLogout && (
+          <button type="button" className="calle-profile-btn is-logout" onClick={onLogout}>
+            <CalleIcon name="logout" />
+            Abmelden
+          </button>
+        )}
+      </div>
+      {notice && <p className="calle-profile-notice" role="status">{notice}</p>}
+    </section>
+  );
+}

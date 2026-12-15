@@ -1,10 +1,11 @@
-import { useState, FormEvent } from 'react';
+import { useEffect, useState, FormEvent } from 'react';
 import type { CSSProperties } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES } from '../types';
 import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
 import { X, Trash2, Plus } from 'lucide-react';
 import LegalLinks from './LegalLinks';
-import CalleIcon from './CalleIcon';
+import SettingsProfileCard from './SettingsProfileCard';
+import SettingsAccordion from './SettingsAccordion';
 
 interface Props {
   isOpen: boolean;
@@ -23,10 +24,12 @@ interface Props {
   vpOnly?: boolean;
   onSave: (prefs: UserPreferences, newPin?: string, newCourses?: string[], oldPin?: string) => void | Promise<void>;
   username: string;
+  className?: string;
   onCategoriesChanged?: () => Promise<void> | void;
 }
 
 const ACCENT_PRESETS = ['#f42b6a', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6'];
+type SectionId = 'vp' | 'kurse' | 'design' | 'kategorien';
 
 export default function SettingsModal({
   isOpen,
@@ -50,9 +53,15 @@ export default function SettingsModal({
   vpOnly = false,
   onSave,
   username,
+  className,
   onCategoriesChanged
 }: Props) {
-  const [activeTab, setActiveTab] = useState<'vp' | 'allgemein' | 'design' | 'kurse' | 'kategorien'>(defaultTab);
+  const [openSections, setOpenSections] = useState<Record<SectionId, boolean>>(() => ({
+    vp: false,
+    kurse: defaultTab === 'kurse',
+    design: defaultTab === 'design',
+    kategorien: false,
+  }));
   const [privateCategories, setPrivateCategories] = useState(() => categories.filter(category => category.isPrivate));
   const [categoryName, setCategoryName] = useState('');
   const [categoryColor, setCategoryColor] = useState('#64748b');
@@ -75,11 +84,31 @@ export default function SettingsModal({
 
   const [oldPin, setOldPin] = useState('');
   const [newPin, setNewPin] = useState('');
+  const [pinModalOpen, setPinModalOpen] = useState(forcePinChange);
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinError, setPinError] = useState('');
+  const [profileNotice, setProfileNotice] = useState('');
   const [vpBlockMode, setVpBlockMode] = useState(preferences.vpBlockMode ?? true);
   const [vpShowTimes, setVpShowTimes] = useState(preferences.vpShowTimes ?? false);
 
   const normalizedInitial = (initialCourses || []).map(id => id === 'Chor' ? 'CHO' : id);
   const [selectedCourses, setSelectedCourses] = useState<Set<string>>(new Set(normalizedInitial));
+
+  useEffect(() => {
+    if (forcePinChange) setPinModalOpen(true);
+  }, [forcePinChange]);
+
+  useEffect(() => {
+    if (!pinModalOpen || forcePinChange) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPinModalOpen(false);
+        setPinError('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pinModalOpen, forcePinChange]);
 
   if (!isOpen) return null;
 
@@ -87,13 +116,46 @@ export default function SettingsModal({
     ? (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
     : themeMode === 'dark';
 
+  const buildPreferences = (clearForcePin = false): UserPreferences => ({
+    darkMode,
+    themeMode,
+    accentColor,
+    colorKlausur: categoryColors['KLAUSUR'] || colorKlausur,
+    colorHausaufgabe: categoryColors['HAUSAUFGABE'] || colorHausaufgabe,
+    colorSonstiges: categoryColors['SONSTIGES'] || colorSonstiges,
+    colorFerien: categoryColors['FERIEN'] || colorFerien,
+    categoryColors,
+    vpBlockMode,
+    vpShowTimes,
+    forcePinChange: clearForcePin ? false : forcePinChange,
+  });
+
   const requestClose = () => {
     if (forcePinChange) {
-      alert('Bitte ändere zuerst deine PIN.');
-      setActiveTab('allgemein');
+      setPinModalOpen(true);
       return;
     }
     onClose();
+  };
+
+  const toggleSection = (id: SectionId) => {
+    setOpenSections(previous => ({ ...previous, [id]: !previous[id] }));
+  };
+
+  const openPinModal = () => {
+    setPinError('');
+    setProfileNotice('');
+    if (!forcePinChange) {
+      setOldPin('');
+      setNewPin('');
+    }
+    setPinModalOpen(true);
+  };
+
+  const closePinModal = () => {
+    if (forcePinChange) return;
+    setPinModalOpen(false);
+    setPinError('');
   };
 
   const toggleCourse = (id: string) => {
@@ -119,31 +181,18 @@ export default function SettingsModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (forcePinChange && !/^\d{4}$/.test(newPin.trim())) {
-      alert('Bitte lege zuerst eine neue vierstellige PIN fest.');
-      setActiveTab('allgemein');
+    if (forcePinChange) {
+      setPinModalOpen(true);
       return;
     }
     setSaving(true);
     setSaveError('');
     try {
       await onSave(
-        {
-          darkMode,
-          themeMode,
-          accentColor,
-          colorKlausur: categoryColors['KLAUSUR'] || colorKlausur,
-          colorHausaufgabe: categoryColors['HAUSAUFGABE'] || colorHausaufgabe,
-          colorSonstiges: categoryColors['SONSTIGES'] || colorSonstiges,
-          colorFerien: categoryColors['FERIEN'] || colorFerien,
-          categoryColors,
-          vpBlockMode,
-          vpShowTimes,
-          forcePinChange: false
-        },
-        newPin.trim() !== '' ? newPin.trim() : undefined,
+        buildPreferences(),
+        undefined,
         Array.from(selectedCourses),
-        oldPin.trim() !== '' ? oldPin.trim() : undefined
+        undefined
       );
       onThemeModeChange?.(themeMode);
       onAccentColorChange?.(accentColor);
@@ -152,6 +201,37 @@ export default function SettingsModal({
       setSaveError(reason instanceof Error ? reason.message : 'Einstellungen konnten nicht gespeichert werden.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handlePinSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const needsOldPin = !!hasPin && !forcePinChange;
+    if (needsOldPin && !/^\d{4}$/.test(oldPin.trim())) {
+      setPinError('Bitte gib deine aktuelle PIN ein.');
+      return;
+    }
+    if (!/^\d{4}$/.test(newPin.trim())) {
+      setPinError('Bitte gib eine vierstellige PIN ein.');
+      return;
+    }
+    setPinSaving(true);
+    setPinError('');
+    try {
+      await onSave(
+        { ...preferences, forcePinChange: false },
+        newPin.trim(),
+        undefined,
+        needsOldPin ? oldPin.trim() : undefined
+      );
+      setPinModalOpen(false);
+      setOldPin('');
+      setNewPin('');
+      setProfileNotice(forcePinChange ? 'PIN festgelegt.' : 'PIN geändert.');
+    } catch (reason) {
+      setPinError(reason instanceof Error ? reason.message : 'PIN konnte nicht geändert werden.');
+    } finally {
+      setPinSaving(false);
     }
   };
 
@@ -184,14 +264,6 @@ export default function SettingsModal({
   const gks = allCourses.filter(c => c.type === 'GK');
   const ags = allCourses.filter(c => c.type === 'AG');
 
-  const tabList: Array<{ id: typeof activeTab; label: string }> = [
-    { id: 'vp', label: 'VP-Plan' },
-    ...(!vpOnly ? [{ id: 'kurse' as const, label: 'Meine Kurse' }] : []),
-    { id: 'allgemein', label: hasPin ? 'PIN ändern' : 'PIN vergeben' },
-    { id: 'design', label: 'Aussehen' },
-    ...(!vpOnly ? [{ id: 'kategorien' as const, label: 'Kategorien' }] : [])
-  ];
-
   const renderCourseSection = (title: string, courses: Course[]) => (
     <div className="calle-set-group">
       <h4>{title}</h4>
@@ -215,6 +287,8 @@ export default function SettingsModal({
     </div>
   );
 
+  const themeLabel = themeMode === 'system' ? 'Auto' : themeMode === 'light' ? 'Hell' : 'Dunkel';
+
   return (
     <div
       className={isPage ? 'calle-settings-page' : 'cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4'}
@@ -225,7 +299,6 @@ export default function SettingsModal({
         <header className="calle-set-head">
           <div>
             <h2>Einstellungen</h2>
-            <span className="calle-set-user">{username}</span>
           </div>
           {!isPage && (
             <button type="button" onClick={requestClose} className="calle-set-close" aria-label="Schließen">
@@ -234,138 +307,102 @@ export default function SettingsModal({
           )}
         </header>
 
-        <div className="calle-set-tabs" role="tablist">
-          {tabList.map(t => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === t.id}
-              className={`calle-set-tab ${activeTab === t.id ? 'is-on' : ''}`}
-              onClick={() => setActiveTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        <SettingsProfileCard
+          username={username}
+          className={className}
+          pinLabel={hasPin ? 'PIN ändern' : 'PIN festlegen'}
+          onPinChange={openPinModal}
+          onLogout={onLogout ? () => onLogout() : undefined}
+          notice={profileNotice}
+        />
 
         <form onSubmit={handleSubmit} className="calle-set-form">
           <div className="calle-set-scroll">
-            {activeTab === 'vp' && (
-              <div className="calle-set-card">
-                <div className="calle-set-intro"><h3>Vertretungsplan</h3><p>Darstellung und Standardwerte für deinen Plan.</p></div>
-                <button type="button" className={`calle-settings-switch-row${vpBlockMode ? ' is-on' : ''}`} aria-pressed={vpBlockMode} onClick={() => setVpBlockMode(value => !value)}>
-                  <span><strong>Blöcke zusammenfassen</strong><small>Doppelstunden als Blöcke anzeigen</small></span><i aria-hidden="true"><b /></i>
-                </button>
-                <button type="button" className={`calle-settings-switch-row${vpShowTimes ? ' is-on' : ''}`} aria-pressed={vpShowTimes} onClick={() => setVpShowTimes(value => !value)}>
-                  <span><strong>Uhrzeiten anzeigen</strong><small>Beginn und Ende jeder Stunde einblenden</small></span><i aria-hidden="true"><b /></i>
-                </button>
-              </div>
-            )}
-            {activeTab === 'kurse' && (
-              <div className="calle-set-card">
-                <div className="calle-set-intro">
-                  <h3>Kurswahl</h3>
-                  <p>Wähle deine LKs, GKs und AGs für Kalender und Vertretungsplan.</p>
-                </div>
+            <SettingsAccordion
+              eyebrow="VP-Plan"
+              title="Darstellung"
+              summary={`${vpBlockMode ? 'Blöcke an' : 'Blöcke aus'} · ${vpShowTimes ? 'Uhrzeiten an' : 'Uhrzeiten aus'}`}
+              open={openSections.vp}
+              onToggle={() => toggleSection('vp')}
+            >
+              <button type="button" className={`calle-settings-switch-row${vpBlockMode ? ' is-on' : ''}`} aria-pressed={vpBlockMode} onClick={() => setVpBlockMode(value => !value)}>
+                <span><strong>Blöcke zusammenfassen</strong><small>Doppelstunden als Block</small></span><i aria-hidden="true"><b /></i>
+              </button>
+              <button type="button" className={`calle-settings-switch-row${vpShowTimes ? ' is-on' : ''}`} aria-pressed={vpShowTimes} onClick={() => setVpShowTimes(value => !value)}>
+                <span><strong>Uhrzeiten anzeigen</strong><small>Beginn und Ende einblenden</small></span><i aria-hidden="true"><b /></i>
+              </button>
+              {vpOnly && <a className="calle-primary-pill vp-only-notifications-link" href={`/${encodeURIComponent(username)}/vp/abos`}>Mitteilungen einstellen</a>}
+            </SettingsAccordion>
+
+            {!vpOnly && (
+              <SettingsAccordion
+                eyebrow="Kalender & VP"
+                title="Meine Kurse"
+                summary={`${selectedCourses.size} ${selectedCourses.size === 1 ? 'Kurs' : 'Kurse'} ausgewählt`}
+                open={openSections.kurse}
+                onToggle={() => toggleSection('kurse')}
+              >
                 {renderCourseSection('Leistungskurse (LK)', lks)}
                 {renderCourseSection('Grundkurse (GK)', gks)}
                 {renderCourseSection('Arbeitsgemeinschaften (AG)', ags)}
-              </div>
+              </SettingsAccordion>
             )}
 
-            {activeTab === 'allgemein' && (
-              <div className="calle-set-card">
-                <div className="calle-set-intro">
-                  <h3>Sicherheit</h3>
-                  <p>Schütze deinen Account mit einem 4-stelligen PIN-Code.</p>
+            <SettingsAccordion
+              eyebrow="Design"
+              title="Aussehen"
+              summary={`${themeLabel} · Akzentfarbe`}
+              open={openSections.design}
+              onToggle={() => toggleSection('design')}
+            >
+              <div className="calle-set-row">
+                <div>
+                  <strong>Erscheinungsbild</strong>
                 </div>
-
-                <div className="calle-pin-fields">
-                  {hasPin && !forcePinChange && (
-                    <label className="calle-field">
-                      <span>Aktueller PIN-Code</span>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        pattern="[0-9]{4}"
-                        autoComplete="current-password"
-                        maxLength={4}
-                        value={oldPin}
-                        onChange={e => setOldPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                        placeholder="••••"
-                      />
-                    </label>
-                  )}
-
-                  <label className="calle-field">
-                    <span>{forcePinChange ? 'Neue persönliche PIN festlegen' : hasPin ? 'Neuer PIN-Code (optional)' : '4-stelliger PIN-Code'}</span>
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      pattern="[0-9]{4}"
-                      autoComplete="new-password"
-                      maxLength={4}
-                      value={newPin}
-                      onChange={e => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                      placeholder="••••"
-                    />
-                  </label>
+                <div className="calle-seg">
+                  {(['system', 'light', 'dark'] as const).map(m => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={themeMode === m ? 'is-on' : ''}
+                      onClick={() => {
+                        setThemeMode(m);
+                        setDarkMode(m === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark');
+                      }}
+                    >
+                      {m === 'system' ? 'Auto' : m === 'light' ? 'Hell' : 'Dunkel'}
+                    </button>
+                  ))}
                 </div>
-                {vpOnly && <a className="calle-primary-pill vp-only-notifications-link" href={`/${encodeURIComponent(username)}/vp/abos`}>Mitteilungen einstellen</a>}
-
               </div>
-            )}
 
-            {activeTab === 'design' && (
-              <div className="calle-set-card">
-                <div className="calle-set-row">
-                  <div>
-                    <strong>Erscheinungsbild</strong>
-                  </div>
-                  <div className="calle-seg">
-                    {(['system', 'light', 'dark'] as const).map(m => (
-                      <button
-                        key={m}
-                        type="button"
-                        className={themeMode === m ? 'is-on' : ''}
-                        onClick={() => {
-                          setThemeMode(m);
-                          setDarkMode(m === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark');
-                        }}
-                      >
-                        {m === 'system' ? 'Auto' : m === 'light' ? 'Hell' : 'Dunkel'}
-                      </button>
-                    ))}
-                  </div>
+              <div className="calle-set-row">
+                <div>
+                  <strong>Akzentfarbe</strong>
                 </div>
-
-                <div className="calle-set-row">
-                  <div>
-                    <strong>Akzentfarbe</strong>
-                  </div>
-                  <div className="calle-swatches">
-                    {ACCENT_PRESETS.map(hex => (
-                      <button
-                        key={hex}
-                        type="button"
-                        className={`calle-swatch ${accentColor.toLowerCase() === hex ? 'is-on' : ''}`}
-                        style={{ backgroundColor: hex }}
-                        onClick={() => setAccentColor(hex)}
-                        aria-label={`Akzent ${hex}`}
-                      />
-                    ))}
-                    <input
-                      type="color"
-                      value={accentColor}
-                      onChange={e => setAccentColor(e.target.value)}
-                      className="calle-color-input"
-                      title="Eigene Farbe"
+                <div className="calle-swatches">
+                  {ACCENT_PRESETS.map(hex => (
+                    <button
+                      key={hex}
+                      type="button"
+                      className={`calle-swatch ${accentColor.toLowerCase() === hex ? 'is-on' : ''}`}
+                      style={{ backgroundColor: hex }}
+                      onClick={() => setAccentColor(hex)}
+                      aria-label={`Akzent ${hex}`}
                     />
-                  </div>
+                  ))}
+                  <input
+                    type="color"
+                    value={accentColor}
+                    onChange={e => setAccentColor(e.target.value)}
+                    className="calle-color-input"
+                    title="Eigene Farbe"
+                  />
                 </div>
+              </div>
 
-                {!vpOnly && <div className="calle-set-group">
+              {!vpOnly && categories.length > 0 && (
+                <div className="calle-set-group">
                   <h4>Kategoriefarben</h4>
                   <div className="calle-cat-colors">
                     {categories.map(cat => {
@@ -399,17 +436,19 @@ export default function SettingsModal({
                       );
                     })}
                   </div>
-                </div>}
-              </div>
-            )}
-
-            {activeTab === 'kategorien' && (
-              <div className="calle-set-card">
-                <div className="calle-set-intro">
-                  <h3>Private Kategorien</h3>
-                  <p>Nur für dich sichtbar. Maximal 5 private Kategorien.</p>
                 </div>
+              )}
+            </SettingsAccordion>
 
+            {!vpOnly && (
+              <SettingsAccordion
+                eyebrow="Kalender"
+                title="Private Kategorien"
+                summary={`${privateCategories.length} von 5 privat`}
+                open={openSections.kategorien}
+                onToggle={() => toggleSection('kategorien')}
+              >
+                <p className="calle-muted-note">Nur für dich sichtbar, maximal 5.</p>
                 {categoryError && <div className="calle-err">{categoryError}</div>}
 
                 <div className="calle-cat-add">
@@ -430,6 +469,7 @@ export default function SettingsModal({
                     className="calle-primary-pill"
                     disabled={!categoryName.trim() || privateCategories.length >= 5}
                     onClick={handleCreatePrivateCategory}
+                    aria-label="Kategorie hinzufügen"
                   >
                     <Plus className="w-4 h-4" />
                   </button>
@@ -447,9 +487,9 @@ export default function SettingsModal({
                       </button>
                     </div>
                   ))}
-                  {!privateCategories.length && <p className="calle-muted-note">Noch keine privaten Kategorien angelegt.</p>}
+                  {!privateCategories.length && <p className="calle-muted-note">Noch keine privaten Kategorien.</p>}
                 </div>
-              </div>
+              </SettingsAccordion>
             )}
 
             <div className="calle-set-actions">
@@ -459,21 +499,77 @@ export default function SettingsModal({
               </button>
             </div>
 
-            {/* Mobil-Bereich für Abmelden & Rechtliches (da oberes Menü entfällt) */}
-            {isPage && (
-              <div className="calle-set-mobile-foot">
-                {onLogout && (
-                  <button type="button" className="calle-logout-pill" onClick={onLogout}>
-                    <CalleIcon name="logout" />
-                    Abmelden ({username})
-                  </button>
-                )}
-                <LegalLinks themeMode={isDark ? 'dark' : 'light'} />
-              </div>
-            )}
+            <footer className="calle-set-foot">
+              <LegalLinks themeMode={isDark ? 'dark' : 'light'} />
+            </footer>
           </div>
         </form>
       </div>
+
+      {pinModalOpen && (
+        <div
+          className="calle-pin-overlay"
+          onClick={event => { if (event.target === event.currentTarget) closePinModal(); }}
+        >
+          <div className="calle-pin-modal" role="dialog" aria-modal="true" aria-labelledby="calle-pin-title">
+            <header>
+              <h3 id="calle-pin-title">{forcePinChange || !hasPin ? 'PIN festlegen' : 'PIN ändern'}</h3>
+              {!forcePinChange && (
+                <button type="button" className="calle-set-close" onClick={closePinModal} aria-label="Schließen">
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </header>
+            {forcePinChange && <p>Lege eine neue vierstellige PIN fest, um fortzufahren.</p>}
+            <form className="calle-set-form" onSubmit={handlePinSubmit}>
+              <div className="calle-pin-fields">
+                {hasPin && !forcePinChange && (
+                  <label className="calle-field">
+                    <span>Aktuelle PIN</span>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]{4}"
+                      autoComplete="current-password"
+                      maxLength={4}
+                      value={oldPin}
+                      onChange={e => setOldPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                      autoFocus
+                    />
+                  </label>
+                )}
+                <label className="calle-field">
+                  <span>{hasPin ? 'Neue PIN' : 'Vierstellige PIN'}</span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]{4}"
+                    autoComplete="new-password"
+                    maxLength={4}
+                    value={newPin}
+                    onChange={e => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="••••"
+                    autoFocus={!hasPin || forcePinChange}
+                  />
+                </label>
+              </div>
+              {pinError && <p className="calle-err" role="alert">{pinError}</p>}
+              <div className="calle-set-actions">
+                {!forcePinChange && (
+                  <button type="button" className="calle-soft-btn" onClick={closePinModal}>Abbrechen</button>
+                )}
+                {forcePinChange && onLogout && (
+                  <button type="button" className="calle-soft-btn" onClick={() => onLogout()}>Abmelden</button>
+                )}
+                <button type="submit" disabled={pinSaving} className="calle-primary-pill">
+                  {pinSaving ? 'Speichert…' : 'PIN speichern'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

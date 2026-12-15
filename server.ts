@@ -29,6 +29,7 @@ import {
   dbSetInfoAcknowledged,
   dbSetVpOnlyInfoAcknowledged,
   dbGetUsers,
+  dbGetVpSubjectKeys,
   dbSaveUser,
   dbSetRequiredPin,
   dbAdminSetUserPin,
@@ -75,7 +76,8 @@ import {
   dbAddAdmin,
   dbRemoveAdmin
 } from './server/db';
-import { get_week_plans_for_page } from './server/vp/data';
+import { find_free_rooms_in_plan, get_room_plan_for_page, get_week_plans_for_page } from './server/vp/data';
+import { lessonMatchesCourseIds, lessonMatchesSubjectKeys } from './server/vp/subjectFilter';
 import { monday } from './server/vp/date';
 
 function sanitizeUser(user: any) {
@@ -1209,23 +1211,34 @@ async function startServer() {
     res.status(400).json({ error: 'Invalid payload' });
   });
 
-  // Free rooms API endpoint
-  app.get('/api/vp-free-rooms', requireAuth, async (req, res) => {
+  // Free rooms API endpoint (calendar sessions and VP-only sessions).
+  app.get('/api/vp-free-rooms', async (req, res) => {
     try {
       const date = String(req.query.date || '');
       const hour = parseInt(String(req.query.hour || ''), 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(hour) || hour < 1 || hour > 12) {
         return res.status(400).json({ error: 'Invalid date or hour.' });
       }
-      const runningInDocker = fs.existsSync('/.dockerenv');
-      const publicPort = (process.env.CALLE_PORT || '3000').trim();
-      const vpBase = `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`;
-      const username = String((req as any).authenticatedUser);
-      const vpUrl = `${vpBase}/${encodeURIComponent(username)}/vp/api/raeume/frei?datum=${encodeURIComponent(date)}&stunde=${hour}`;
-      const vpResponse = await fetch(vpUrl, { headers: { Accept: 'application/json' } });
-      if (!vpResponse.ok) return res.status(vpResponse.status).json({ error: 'Free rooms unavailable.' });
-      const data = await vpResponse.json() as { freeRooms?: (string | number)[] };
-      res.json({ rooms: (data.freeRooms || []).map(String) });
+      let username = '';
+      for (const candidate of cookieTokens(req)) {
+        const calendarUser = await getSessionUsername(candidate);
+        if (calendarUser) {
+          const calendarAccount = await dbGetUser(calendarUser);
+          if (calendarAccount && calendarAccount.status !== 'BLOCKED') { username = calendarUser; break; }
+        }
+        const vpOnlyUser = await getVpOnlySessionUsername(candidate);
+        if (vpOnlyUser) { username = vpOnlyUser; break; }
+      }
+      if (!username) return res.status(401).json({ error: 'Nicht authentifiziert.' });
+      const routeUsername = (req as CalendarRequest).calendarPathUsername;
+      if (routeUsername && routeUsername.toLowerCase() !== username.toLowerCase()) {
+        return res.status(404).json({ error: 'Not Found' });
+      }
+      const plan = await get_room_plan_for_page(date);
+      if (!plan) return res.status(404).json({ error: 'Für dieses Datum sind keine Raumdaten verfügbar.' });
+      const rooms = find_free_rooms_in_plan(plan, hour);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ rooms: rooms.map(String) });
     } catch (err) { console.error('Free rooms fetch failed:', err); res.status(502).json({ error: 'Service unreachable.' }); }
   });
 
@@ -1261,6 +1274,28 @@ async function startServer() {
         className = gradeClasses.find(name => name.toLowerCase() === `${grade}a`) ?? gradeClasses[0] ?? classes[0] ?? null;
       }
       const classItem = className ? plan?.klassen?.[className] : null;
+      const rawStunden = classItem?.stunden ?? {};
+      const userCourses = Array.isArray(user?.courses)
+        ? user.courses.map((value: unknown) => String(value ?? '').trim()).filter(Boolean)
+        : [];
+      const storedSubjectKeys = className ? await dbGetVpSubjectKeys(username, className) : null;
+      const subjectKeyFilter = new Set(storedSubjectKeys ?? []);
+      const courseFilter = new Set(subjectKeyFilter.size ? [] : userCourses);
+      let stunden: Record<string, unknown> = rawStunden;
+      if ((subjectKeyFilter.size || courseFilter.size) && rawStunden && typeof rawStunden === 'object') {
+        const filtered: Record<string, unknown> = {};
+        for (const [period, entries] of Object.entries(rawStunden)) {
+          if (!Array.isArray(entries)) continue;
+          const matching = entries.filter((lesson: any) => {
+            if (!lesson || typeof lesson !== 'object') return false;
+            return subjectKeyFilter.size
+              ? lessonMatchesSubjectKeys(lesson, subjectKeyFilter, classItem)
+              : lessonMatchesCourseIds(lesson, courseFilter, classItem);
+          });
+          if (matching.length) filtered[period] = matching;
+        }
+        stunden = filtered;
+      }
       res.json({
         className,
         plan: plan ? {
@@ -1269,7 +1304,7 @@ async function startServer() {
           zusatzinfo: plan.zusatzinfo ?? null,
           unterrichtsfrei: Boolean(plan.unterrichtsfrei)
             || (Array.isArray(plan.freieTage) && plan.freieTage.includes(date)),
-          stunden: classItem?.stunden ?? {},
+          stunden,
           kurse: classItem?.kurse ?? {},
         } : null,
       });

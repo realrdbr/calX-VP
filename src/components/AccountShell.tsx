@@ -13,6 +13,7 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 
 export interface AccountShellContext {
   username: string;
+  className: string;
   vpOnly: boolean;
   themeMode: ThemeMode;
   setThemeMode: (theme: ThemeMode) => void;
@@ -23,6 +24,7 @@ export interface AccountShellContext {
   vpBlockMode: boolean;
   vpShowTimes: boolean;
   setVPDisplayPreferences: (blockMode: boolean, showTimes: boolean) => void;
+  refreshSession: () => Promise<boolean>;
   shellLogout: () => Promise<void>;
 }
 
@@ -40,6 +42,7 @@ export default function AccountShell() {
   const navigate = useNavigate();
   const encodedUsername = encodeURIComponent(username);
   const [vpOnly, setVpOnly] = useState(false);
+  const [className, setClassName] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminModeActive, setAdminModeActive] = useState(false);
   const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
@@ -90,9 +93,10 @@ export default function AccountShell() {
       try {
         const calendarResponse = await fetch(`${calendarUrl}/api/session`, { credentials: 'same-origin', cache: 'no-store' });
         if (calendarResponse.ok) {
-          const value = await calendarResponse.json() as { user?: { preferences?: { themeMode?: unknown; accentColor?: unknown; vpBlockMode?: unknown; vpShowTimes?: unknown }; status?: unknown; vpOnly?: unknown; isAdmin?: unknown } };
+          const value = await calendarResponse.json() as { user?: { className?: unknown; preferences?: { themeMode?: unknown; accentColor?: unknown; vpBlockMode?: unknown; vpShowTimes?: unknown }; status?: unknown; vpOnly?: unknown; isAdmin?: unknown } };
           if (!active) return;
           setVpOnly(value.user?.status === 'VP_ONLY' || value.user?.vpOnly === true);
+          setClassName(typeof value.user?.className === 'string' ? value.user.className : '');
           setIsAdmin(value.user?.status === 'ADMIN' || value.user?.isAdmin === true);
           setAccessLoaded(true);
           const savedTheme = value.user?.preferences?.themeMode;
@@ -111,9 +115,10 @@ export default function AccountShell() {
           return;
         }
         if (!active) return;
-        const value = await vpResponse.json() as { user?: { vpOnly?: boolean; preferences?: { accentColor?: unknown }; displayPreferences?: { vpBlockMode?: unknown; vpShowTimes?: unknown }; isAdmin?: boolean; status?: string }; csrfToken?: string };
+        const value = await vpResponse.json() as { user?: { className?: unknown; vpOnly?: boolean; preferences?: { accentColor?: unknown }; displayPreferences?: { vpBlockMode?: unknown; vpShowTimes?: unknown }; isAdmin?: boolean; status?: string }; csrfToken?: string };
         if (!active) return;
         setVpOnly(Boolean(value.user?.vpOnly));
+        setClassName(typeof value.user?.className === 'string' ? value.user.className : '');
         setIsAdmin(value.user?.isAdmin === true || value.user?.status === 'ADMIN');
         if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColor(value.user.preferences.accentColor);
         if (typeof value.user?.displayPreferences?.vpBlockMode === 'boolean') setVpBlockMode(value.user.displayPreferences.vpBlockMode);
@@ -232,6 +237,19 @@ export default function AccountShell() {
 
   const homeUrl = vpOnly ? vpUrl : calendarUrl;
 
+  const refreshSession = useCallback(async () => {
+    try {
+      const response = await fetch(`${vpUrl}api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) return false;
+      const value = await response.json() as { csrfToken?: unknown };
+      if (typeof value.csrfToken !== 'string') return false;
+      setCsrfToken(value.csrfToken);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [vpUrl]);
+
   const logout = async () => {
     if (logoutBusy) return;
     setLogoutBusy(true); setLogoutError('');
@@ -248,6 +266,16 @@ export default function AccountShell() {
     } catch (reason) { setLogoutError(reason instanceof Error ? reason.message : 'Abmelden fehlgeschlagen.'); }
     finally { setLogoutBusy(false); }
   };
+
+  const mobilePageTitle = accountSettingsRoute
+    ? 'Einstellungen'
+    : location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'Admin'
+      : location.pathname.startsWith(`${vpUrl}lehrer`) ? 'Lehrkräfte'
+        : location.pathname.startsWith(`${vpUrl}raeume`) ? 'Räume'
+          : location.pathname.startsWith(`${vpUrl}abos`) ? 'Mitteilungen'
+            : location.pathname.startsWith(`${vpUrl}pin-aendern`) ? 'PIN ändern'
+              : vpRoute ? 'Klassen'
+                : 'Kalender';
 
   return (
     <div className="app-shell" data-theme={isDark ? 'dark' : 'light'} style={{ '--accent': accentColor, '--accent-h': accentColor, '--edge': accentColor, '--cal-pink': accentColor } as CSSProperties}>
@@ -337,19 +365,14 @@ export default function AccountShell() {
 
       {/* MOBILE HEADER */}
       <header className="mobile-top mobile-only">
-        <Link to={homeUrl}><CalleLogo className="logo" /></Link>
-        <div className="user-pill">
-          <span>{username}</span>
-          <button className="logout-btn" onClick={logout} disabled={logoutBusy} title="Abmelden" aria-label="Abmelden">
-            <CalleIcon name="logout" />
-          </button>
-        </div>
+        <Link to={homeUrl} aria-label="calle Startseite"><CalleLogo className="logo" /></Link>
+        <span className="mobile-page-title">{mobilePageTitle}</span>
       </header>
 
       {/* MAIN CONTENT */}
       <main className="app-main">
         {accountStatusError && <div style={{padding:'8px 16px',color:'#9d174d',fontSize:13,fontWeight:600}}>{accountStatusError}</div>}
-        <Outlet context={{ username, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, setVPDisplayPreferences, shellLogout: logout } satisfies AccountShellContext} />
+        <Outlet context={{ username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, setVPDisplayPreferences, refreshSession, shellLogout: logout } satisfies AccountShellContext} />
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
@@ -362,7 +385,7 @@ export default function AccountShell() {
         </div>
         <span className="rail-collapsed-label">Zusammenfassung</span>
         <div className="rail-body" id="railBody">
-          {accessLoaded && <DailyOverview vpOnly={vpOnly} />}
+          {accessLoaded && <DailyOverview vpOnly={vpOnly} blockMode={vpBlockMode} />}
         </div>
       </aside>
 

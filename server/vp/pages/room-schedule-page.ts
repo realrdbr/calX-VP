@@ -45,7 +45,11 @@ function classEntries(plan: TimetablePlan): Array<[string, TimetableClass]> {
   return Object.entries(plan.klassen ?? {});
 }
 
+const roomAssignmentsCache = new WeakMap<TimetablePlan, RoomAssignment[]>();
+
 export function roomAssignments(plan: TimetablePlan): RoomAssignment[] {
+  const cached = roomAssignmentsCache.get(plan);
+  if (cached) return cached;
   const classes = classEntries(plan);
   const sources: Array<[string, TimetableClass]> = classes.length
     ? classes : Object.entries(plan.lehrer ?? {}).map(([teacher, item]) => [teacher, item]);
@@ -67,6 +71,7 @@ export function roomAssignments(plan: TimetablePlan): RoomAssignment[] {
       }
     }
   }
+  roomAssignmentsCache.set(plan, result);
   return result;
 }
 

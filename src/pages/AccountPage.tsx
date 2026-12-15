@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { X } from 'lucide-react';
 import RequiredPin from '../components/RequiredPin';
 import CalendarView from '../components/CalendarView';
+import LegalLinks from '../components/LegalLinks';
+import SettingsAccordion from '../components/SettingsAccordion';
+import SettingsProfileCard from '../components/SettingsProfileCard';
 import { useAccountShell } from '../components/AccountShell';
 import { checkUser, fetchCurrentSession, hasActiveSession, loginUser, saveUserSettings } from '../lib/api';
 import { clearStoredSession, saveStoredSession } from '../lib/auth';
@@ -16,20 +20,55 @@ export default function AccountPage() {
   const { username = '' } = useParams<{ username: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const { setThemeMode, vpOnly, accessLoaded, themeMode, accentColor, setAccentColor, csrfToken, vpBlockMode, vpShowTimes, setVPDisplayPreferences, shellLogout } = useAccountShell();
+  const {
+    className: accountClassName,
+    vpOnly,
+    accessLoaded,
+    themeMode,
+    accentColor,
+    setThemeMode,
+    setAccentColor,
+    csrfToken,
+    vpBlockMode,
+    vpShowTimes,
+    setVPDisplayPreferences,
+    refreshSession,
+    shellLogout,
+  } = useAccountShell();
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
   const [pageError, setPageError] = useState('');
-  const [vpSettingsTab, setVpSettingsTab] = useState<'vp' | 'pin' | 'look' | 'notifications'>('vp');
+  const [vpOpenSections, setVpOpenSections] = useState<Record<'vp' | 'look' | 'notifications', boolean>>({
+    vp: false,
+    look: false,
+    notifications: false,
+  });
   const [vpBlockSetting, setVpBlockSetting] = useState(vpBlockMode);
   const [vpTimesSetting, setVpTimesSetting] = useState(vpShowTimes);
   const [vpSettingsSaving, setVpSettingsSaving] = useState(false);
   const [vpSettingsMessage, setVpSettingsMessage] = useState('');
+  const [vpPinOpen, setVpPinOpen] = useState(false);
+  const [vpPin, setVpPin] = useState('');
+  const [vpPinConfirm, setVpPinConfirm] = useState('');
+  const [vpPinSaving, setVpPinSaving] = useState(false);
+  const [vpPinError, setVpPinError] = useState('');
+  const [vpProfileNotice, setVpProfileNotice] = useState('');
   const requestedPath = useMemo(() => `${location.pathname}${location.search}`, [location.pathname, location.search]);
 
   useEffect(() => { setVpBlockSetting(vpBlockMode); }, [vpBlockMode]);
   useEffect(() => { setVpTimesSetting(vpShowTimes); }, [vpShowTimes]);
+  useEffect(() => {
+    if (!vpPinOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setVpPinOpen(false);
+        setVpPinError('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [vpPinOpen]);
 
   useEffect(() => {
     let active = true;
@@ -183,6 +222,9 @@ export default function AccountPage() {
 
   if (vpOnly) {
     if (!location.pathname.endsWith('/settings')) return <Navigate to={`/${encodeURIComponent(username)}/vp/`} replace />;
+    const toggleVpSection = (id: keyof typeof vpOpenSections) => {
+      setVpOpenSections(previous => ({ ...previous, [id]: !previous[id] }));
+    };
     const saveAccent = (color: string) => {
       setAccentColor(color);
       localStorage.setItem(`calle-accent:${username}`, color);
@@ -201,29 +243,177 @@ export default function AccountPage() {
         setVpSettingsMessage(reason instanceof Error ? reason.message : 'VP-Einstellungen konnten nicht gespeichert werden.');
       } finally { setVpSettingsSaving(false); }
     };
+    const openVpPinModal = () => {
+      setVpPin('');
+      setVpPinConfirm('');
+      setVpPinError('');
+      setVpProfileNotice('');
+      setVpPinOpen(true);
+    };
+    const closeVpPinModal = () => {
+      setVpPinOpen(false);
+      setVpPinError('');
+      setVpPin('');
+      setVpPinConfirm('');
+    };
+    const saveVpPin = async (event: FormEvent) => {
+      event.preventDefault();
+      if (!/^\d{4}$/.test(vpPin)) {
+        setVpPinError('Bitte gib eine vierstellige PIN ein.');
+        return;
+      }
+      if (vpPin !== vpPinConfirm) {
+        setVpPinError('Die PIN-Wiederholung stimmt nicht überein.');
+        return;
+      }
+      setVpPinSaving(true);
+      setVpPinError('');
+      try {
+        const body = new URLSearchParams({ csrf_token: csrfToken, pin: vpPin, pin_confirm: vpPinConfirm });
+        const response = await fetch(`/${encodeURIComponent(username)}/vp/api/react/pin`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body,
+        });
+        const result = await response.json().catch(() => ({})) as { error?: string };
+        if (!response.ok) throw new Error(result.error || 'PIN konnte nicht gespeichert werden.');
+        const refreshed = await refreshSession();
+        setVpPinOpen(false);
+        setVpPin('');
+        setVpPinConfirm('');
+        setVpProfileNotice('PIN geändert.');
+        if (!refreshed) window.location.reload();
+      } catch (reason) {
+        setVpPinError(reason instanceof Error ? reason.message : 'PIN konnte nicht gespeichert werden.');
+      } finally {
+        setVpPinSaving(false);
+      }
+    };
+    const vpThemeLabel = themeMode === 'system' ? 'Auto' : themeMode === 'light' ? 'Hell' : 'Dunkel';
     return (
       <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor } as CSSProperties}>
         <div className="calle-settings-wrap">
-          <header className="calle-set-head"><div><h2>Einstellungen</h2><span className="calle-set-user">{username}</span></div></header>
-          <div className="calle-set-tabs" role="tablist" aria-label="Einstellungsbereiche">
-            {([['vp', 'VP-Plan'], ['pin', 'PIN'], ['look', 'Aussehen'], ['notifications', 'Mitteilungen']] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={vpSettingsTab === id} className={`calle-set-tab${vpSettingsTab === id ? ' is-on' : ''}`} onClick={() => setVpSettingsTab(id)}>{label}</button>)}
+          <header className="calle-set-head"><div><h2>Einstellungen</h2></div></header>
+          <SettingsProfileCard
+            username={username}
+            className={accountClassName}
+            onPinChange={openVpPinModal}
+            onLogout={() => void shellLogout()}
+            notice={vpProfileNotice}
+          />
+          <div className="calle-set-scroll">
+            <SettingsAccordion
+              eyebrow="VP-Plan"
+              title="Darstellung"
+              summary={`${vpBlockSetting ? 'Blöcke an' : 'Blöcke aus'} · ${vpTimesSetting ? 'Uhrzeiten an' : 'Uhrzeiten aus'}`}
+              open={vpOpenSections.vp}
+              onToggle={() => toggleVpSection('vp')}
+            >
+              <button type="button" className={`calle-settings-switch-row${vpBlockSetting ? ' is-on' : ''}`} aria-pressed={vpBlockSetting} onClick={() => setVpBlockSetting(value => !value)}>
+                <span><strong>Blöcke zusammenfassen</strong><small>Doppelstunden als Block</small></span><i aria-hidden="true"><b /></i>
+              </button>
+              <button type="button" className={`calle-settings-switch-row${vpTimesSetting ? ' is-on' : ''}`} aria-pressed={vpTimesSetting} onClick={() => setVpTimesSetting(value => !value)}>
+                <span><strong>Uhrzeiten anzeigen</strong><small>Beginn und Ende einblenden</small></span><i aria-hidden="true"><b /></i>
+              </button>
+              <button type="button" className="calle-primary-pill vp-only-save" onClick={() => void saveVpSettings()} disabled={vpSettingsSaving}>{vpSettingsSaving ? 'Speichert …' : 'Änderungen speichern'}</button>
+              {vpSettingsMessage && <p className="vp-settings-feedback" role="status">{vpSettingsMessage}</p>}
+            </SettingsAccordion>
+            <SettingsAccordion
+              eyebrow="Design"
+              title="Aussehen"
+              summary={`${vpThemeLabel} · Akzentfarbe`}
+              open={vpOpenSections.look}
+              onToggle={() => toggleVpSection('look')}
+            >
+              <div className="calle-set-row">
+                <strong>Design</strong>
+                <div className="calle-seg">
+                  {(['light', 'dark'] as const).map(mode => (
+                    <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>
+                      {mode === 'light' ? 'Hell' : 'Dunkel'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="calle-field">
+                <span>Akzentfarbe</span>
+                <div className="vp-only-accent-control">
+                  <div className="calle-swatches">
+                    {['#f42b6a', '#3b82f6', '#10b981', '#8b5cf6'].map(color => (
+                      <button key={color} type="button" className={`calle-swatch${accentColor.toLowerCase() === color ? ' is-on' : ''}`} style={{ backgroundColor: color }} onClick={() => saveAccent(color)} aria-label={`Akzentfarbe ${color}`} />
+                    ))}
+                  </div>
+                  <input type="color" className="calle-color-input" value={accentColor} onChange={event => saveAccent(event.target.value)} title="Eigene Farbe" />
+                </div>
+              </label>
+            </SettingsAccordion>
+            <SettingsAccordion
+              eyebrow="Mitteilungen"
+              title="Benachrichtigungen"
+              summary="Stundenplan & ntfy"
+              open={vpOpenSections.notifications}
+              onToggle={() => toggleVpSection('notifications')}
+            >
+              <p className="calle-muted-note">Stundenplan- und Kalender-Hinweise per ntfy.</p>
+              <Link className="calle-primary-pill vp-only-notifications-link" to={`/${encodeURIComponent(username)}/vp/abos`}>Benachrichtigungen einstellen</Link>
+            </SettingsAccordion>
+            <footer className="calle-set-foot">
+              <LegalLinks themeMode={themeMode === 'dark' ? 'dark' : 'light'} />
+            </footer>
           </div>
-          {vpSettingsTab === 'vp' && <section className="calle-set-card vp-only-settings-card">
-            <div className="calle-set-intro"><h3>Vertretungsplan</h3><p>Darstellung und Standardwerte für deinen Plan.</p></div>
-            <button type="button" className={`calle-settings-switch-row${vpBlockSetting ? ' is-on' : ''}`} aria-pressed={vpBlockSetting} onClick={() => setVpBlockSetting(value => !value)}><span><strong>Blöcke zusammenfassen</strong><small>Doppelstunden als Blöcke anzeigen</small></span><i aria-hidden="true"><b /></i></button>
-            <button type="button" className={`calle-settings-switch-row${vpTimesSetting ? ' is-on' : ''}`} aria-pressed={vpTimesSetting} onClick={() => setVpTimesSetting(value => !value)}><span><strong>Uhrzeiten anzeigen</strong><small>Beginn und Ende jeder Stunde einblenden</small></span><i aria-hidden="true"><b /></i></button>
-            <button type="button" className="calle-primary-pill vp-only-save" onClick={() => void saveVpSettings()} disabled={vpSettingsSaving}>{vpSettingsSaving ? 'Speichert …' : 'Änderungen speichern'}</button>
-            {vpSettingsMessage && <p className="vp-settings-feedback" role="status">{vpSettingsMessage}</p>}
-          </section>}
-          {vpSettingsTab === 'pin' && <section className="calle-set-card vp-only-settings-card"><div className="calle-set-intro"><h3>Sicherheit</h3><p>Schütze deinen Account mit einer vierstelligen PIN.</p></div><Link className="calle-primary-pill vp-only-pin-link" to={`/${encodeURIComponent(username)}/vp/pin-aendern`}>VP-PIN ändern</Link></section>}
-          {vpSettingsTab === 'look' && <section className="calle-set-card vp-only-settings-card">
-            <div className="calle-set-intro"><h3>Aussehen</h3><p>Hell/Dunkel-Modus und Akzentfarbe für deinen Vertretungsplan.</p></div>
-            <div className="calle-set-row"><strong>Design</strong><div className="calle-seg">{(['light', 'dark'] as const).map(mode => <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>{mode === 'light' ? 'Hell' : 'Dunkel'}</button>)}</div></div>
-            <label className="calle-field"><span>Akzentfarbe</span><div className="vp-only-accent-control"><div className="calle-swatches">{['#f42b6a', '#3b82f6', '#10b981', '#8b5cf6'].map(color => <button key={color} type="button" className={`calle-swatch${accentColor.toLowerCase() === color ? ' is-on' : ''}`} style={{ backgroundColor: color }} onClick={() => saveAccent(color)} aria-label={`Akzentfarbe ${color}`} />)}</div><input type="color" value={accentColor} onChange={event => saveAccent(event.target.value)} /></div></label>
-          </section>}
-          {vpSettingsTab === 'notifications' && <section className="calle-set-card vp-only-settings-card"><div className="calle-set-intro"><h3>Mitteilungen</h3><p>Stundenplan-Benachrichtigungen und ntfy-Verbindung verwalten.</p></div><Link className="calle-primary-pill vp-only-notifications-link" to={`/${encodeURIComponent(username)}/vp/abos`}>Benachrichtigungen einstellen</Link></section>}
-          <button type="button" className="calle-soft-btn vp-only-logout" onClick={() => void shellLogout()}>Abmelden</button>
         </div>
+        {vpPinOpen && (
+          <div
+            className="calle-pin-overlay"
+            onClick={event => { if (event.target === event.currentTarget) closeVpPinModal(); }}
+          >
+            <div className="calle-pin-modal" role="dialog" aria-modal="true" aria-labelledby="vp-pin-title">
+              <header>
+                <h3 id="vp-pin-title">PIN ändern</h3>
+                <button type="button" className="calle-set-close" onClick={closeVpPinModal} aria-label="Schließen">
+                  <X className="w-5 h-5" />
+                </button>
+              </header>
+              <form className="calle-set-form" onSubmit={saveVpPin}>
+                <div className="calle-pin-fields">
+                  <label className="calle-field">
+                    <span>Neue PIN</span>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]{4}"
+                      autoComplete="new-password"
+                      maxLength={4}
+                      value={vpPin}
+                      onChange={event => setVpPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                      autoFocus
+                    />
+                  </label>
+                  <label className="calle-field">
+                    <span>Neue PIN wiederholen</span>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="[0-9]{4}"
+                      autoComplete="new-password"
+                      maxLength={4}
+                      value={vpPinConfirm}
+                      onChange={event => setVpPinConfirm(event.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                    />
+                  </label>
+                </div>
+                {vpPinError && <p className="calle-err" role="alert">{vpPinError}</p>}
+                <div className="calle-set-actions">
+                  <button type="button" className="calle-soft-btn" onClick={closeVpPinModal}>Abbrechen</button>
+                  <button type="submit" disabled={vpPinSaving} className="calle-primary-pill">{vpPinSaving ? 'Speichert…' : 'PIN speichern'}</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

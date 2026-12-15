@@ -30,6 +30,7 @@ export interface UserPreferences {
 
 export interface User {
   username: string;
+  className?: string;
   courses: string[];
   hasPin?: boolean;
   preferences: UserPreferences;

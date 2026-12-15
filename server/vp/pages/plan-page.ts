@@ -12,6 +12,7 @@ import {
   weekTitle, weekVersion,
 } from './schedule-utils.ts';
 import type { SavedPlanFilter } from '../types.ts';
+import { lessonMatchesSubjectLabels } from '../subjectFilter.ts';
 
 export interface PlanPageData {
   weekPlans: WeekPlans;
@@ -169,17 +170,7 @@ export function getClassSubjectOptions(weekPlans: WeekPlans, className: string, 
 export function lessonMatchesSubjectFilter(
   lesson: TimetableLesson, selectedSubjects: readonly string[], classItem?: TimetableClass,
 ): boolean {
-  if (!selectedSubjects.length) return true;
-  const course = classItem ? courseFor(classItem, lesson) : undefined;
-  if (isCancelled(lesson) && !hasValue(lesson.fach) && !course) return true;
-  const label = getLessonSubjectLabel(lesson, classItem);
-  if (selectedSubjects.includes(label)) return true;
-  const selected = new Set(selectedSubjects.map(value => {
-    const match = value.endsWith(')') && value.includes(' (') ? value.slice(0, value.lastIndexOf(' (')) : value;
-    return match.trim().replace(/\s+/g, ' ');
-  }));
-  const subject = lessonSubject(classItem, lesson);
-  return Boolean(subject && selected.has(subject.trim().replace(/\s+/g, ' ')));
+  return lessonMatchesSubjectLabels(lesson, selectedSubjects, classItem);
 }
 
 export function collectWeekLessons(

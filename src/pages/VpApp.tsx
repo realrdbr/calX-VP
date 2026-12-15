@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addDays, addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Minus, Plus } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
+import FreeRoomsPicker from '../components/FreeRoomsPicker';
 import InfoModal from '../components/InfoModal';
 import { useAccountShell } from '../components/AccountShell';
 import './vp-app.css';
@@ -39,6 +40,10 @@ interface VpLesson {
   kursnummer?: string | number | null;
   änderung?: boolean;
   ausfall?: boolean;
+  fachänderung?: boolean;
+  lehreränderung?: boolean;
+  raumänderung?: boolean;
+  klassenänderung?: boolean;
   info?: string | null;
   beginn?: string | null;
   ende?: string | null;
@@ -89,6 +94,7 @@ interface RoomsPayload extends JsonRecord {
   date: string;
   room: string | null;
   blockMode: boolean;
+  availableRooms?: string[];
   weekPlans?: Record<string, VpPlan | null>;
   nextWeekPlans?: Record<string, VpPlan | null>;
   officialWeeklyPlans?: Array<Record<string, VpPlan | null>>;
@@ -183,6 +189,72 @@ async function requestJson<T = JsonRecord>(
   return payload as T;
 }
 
+const PAYLOAD_STORAGE_KEY = 'calle.vp.payloads.v1';
+const STORED_PAYLOAD_TTL_MS = 10 * 60 * 1000;
+const STORED_PAYLOAD_LIMIT = 4;
+
+interface StoredPayload {
+  at: number;
+  value: JsonRecord;
+}
+
+function readStoredPayloads(): Record<string, StoredPayload> {
+  try {
+    const raw = window.sessionStorage.getItem(PAYLOAD_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return {};
+    const now = Date.now();
+    const result: Record<string, StoredPayload> = {};
+    for (const [key, entry] of Object.entries(parsed)) {
+      if (!isRecord(entry) || typeof entry.at !== 'number' || !isRecord(entry.value)) continue;
+      if (now - entry.at > STORED_PAYLOAD_TTL_MS) continue;
+      result[key] = { at: entry.at, value: entry.value };
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function loadStoredPayload(cacheKey: string): StoredPayload | null {
+  return readStoredPayloads()[cacheKey] ?? null;
+}
+
+function payloadForStorage(value: JsonRecord): JsonRecord {
+  if (!Object.hasOwn(value, 'csrfToken')) return value;
+  const { csrfToken: _csrfToken, ...rest } = value;
+  return rest;
+}
+
+function storePayload(cacheKey: string, value: JsonRecord): void {
+  try {
+    const entries = readStoredPayloads();
+    entries[cacheKey] = { at: Date.now(), value: payloadForStorage(value) };
+    const sorted = Object.entries(entries).sort(([, a], [, b]) => b.at - a.at).slice(0, STORED_PAYLOAD_LIMIT);
+    window.sessionStorage.setItem(PAYLOAD_STORAGE_KEY, JSON.stringify(Object.fromEntries(sorted)));
+  } catch {
+    // Private mode or a full storage area must not break the VP page.
+  }
+}
+
+function pruneStoredPayloads(username: string): void {
+  try {
+    const prefix = `${username.toLocaleLowerCase()}|`;
+    const entries = readStoredPayloads();
+    const kept = Object.fromEntries(Object.entries(entries).filter(([key]) => key.startsWith(prefix)));
+    if (Object.keys(kept).length === Object.keys(entries).length) return;
+    if (Object.keys(kept).length) window.sessionStorage.setItem(PAYLOAD_STORAGE_KEY, JSON.stringify(kept));
+    else window.sessionStorage.removeItem(PAYLOAD_STORAGE_KEY);
+  } catch {
+    // Storage unavailable.
+  }
+}
+
+function clearStoredPayloads(): void {
+  try { window.sessionStorage.removeItem(PAYLOAD_STORAGE_KEY); } catch { /* storage unavailable */ }
+}
+
 function formBody(form: HTMLFormElement): URLSearchParams {
   const body = new URLSearchParams();
   new FormData(form).forEach((value, key) => {
@@ -239,11 +311,32 @@ function lessonStatus(lesson: VpLesson): string {
   return lesson.änderung ? 'Vertretung' : 'Regulär';
 }
 
+function lessonDisplaySubject(item: VpPlanItem | undefined, lesson: VpLesson): string {
+  const subject = lessonSubject(item, lesson);
+  if (subject !== 'Unbekannt') return subject;
+  if (lessonStatus(lesson) === 'Ausfall') return lesson.info?.trim() || 'Entfällt';
+  return subject;
+}
+
+function normalizeFilterText(value: unknown): string {
+  return String(value ?? '').trim().replace(/\s+/g, ' ');
+}
+
 function lessonMatches(lesson: VpLesson, item: VpPlanItem | undefined, selected: readonly string[]): boolean {
   if (!selected.length) return true;
-  if (lessonStatus(lesson) === 'Ausfall' && !lesson.fach) return true;
-  const subject = lessonSubject(item, lesson);
-  return selected.some(value => value === subject || value.startsWith(`${subject} (`));
+  const course = item?.kurse?.[String(lesson.kursnummer ?? '')];
+  const candidates = [lesson.fach, lesson.fachmeta, course?.kürzel, course?.fach]
+    .map(normalizeFilterText).filter(Boolean);
+  if (!candidates.length) return false;
+  const selectedRaw = selected.map(normalizeFilterText).filter(Boolean);
+  const selectedBase = new Set(selected.map(value => {
+    const normalized = normalizeFilterText(value);
+    return normalized.endsWith(')') && normalized.includes(' (')
+      ? normalized.slice(0, normalized.lastIndexOf(' (')).trim()
+      : normalized;
+  }));
+  return candidates.some(candidate => selectedBase.has(candidate)
+    || selectedRaw.some(value => value === candidate || value.startsWith(`${candidate} (`)));
 }
 
 function collectRoomLessons(plan: VpPlan | null, room: string): Array<{ period: number; lesson: VpLesson }> {
@@ -386,6 +479,7 @@ function ScheduleTable({
 
   const periods = Array.from({ length: maxPeriod }, (_, index) => index + 1)
     .filter(period => !blockMode || period % 2 === 1);
+  const periodHours = (period: number): number[] => blockMode ? [period, period + 1] : [period];
 
   const lessonsForPeriod = (day: string, period: number) => {
     const plan = plans[day] ?? null;
@@ -395,6 +489,7 @@ function ScheduleTable({
     const second = lessonsFor(plan, period + 1, day);
     const signature = (lessons: typeof items) => JSON.stringify(lessons.map(({ item, lesson }) => [
       lessonSubject(item, lesson), lesson.lehrer ?? [], lesson.räume ?? [], lessonStatus(lesson), lesson.info ?? null,
+      lesson.fachänderung ?? false, lesson.lehreränderung ?? false, lesson.raumänderung ?? false, lesson.klassenänderung ?? false,
     ]));
     return JSON.stringify(items) !== JSON.stringify(second) && signature(items) !== signature(second)
       ? [...items, ...second]
@@ -421,13 +516,9 @@ function ScheduleTable({
     return start || end ? `${start ?? '–'}–${end ?? '–'}` : null;
   };
 
-  const hasLessons = days.some(day => periods.some(period => lessonsForPeriod(day, period).length > 0));
-  const hasFreeDays = days.some(day => plans[day]?.unterrichtsfrei);
-
   if (!days.length || !days.some(day => plans[day])) {
     return <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>;
   }
-  if (!hasLessons && !hasFreeDays) return <p className="vp-empty">Für diese Woche wurden keine Stunden gefunden.</p>;
 
   return (
     <>
@@ -501,60 +592,87 @@ function ScheduleTable({
                   return (
                     <div className="vp-mobile-row is-free" key={period}>
                       <span className="vp-m-blk">{labelNum}</span>
-                      <span className="vp-m-free">Frei</span>
+                      <FreeRoomsPicker
+                        date={activeMobileDay}
+                        hours={periodHours(period)}
+                        lead={<span className="vp-m-free">Frei</span>}
+                      />
                     </div>
                   );
                 }
 
-                return items.map(({ item, lesson }, index) => {
-                  const status = lessonStatus(lesson);
-                  const isChanged = status !== 'Regulär';
-                  const roomText = (lesson.räume ?? []).join(', ');
-                  const metaParts = [
-                    (lesson.lehrer ?? []).join(', '),
-                    mode === 'teacher' && lesson.klassen?.length ? lesson.klassen.join(', ') : '',
-                    showTimes && (lesson.beginn || lesson.ende) ? `${lesson.beginn ?? ''}–${lesson.ende ?? ''}` : '',
-                  ].filter(Boolean);
-                  const infoKey = `lesson:${activeMobileDay}:${period}:${index}:${lessonSubject(item, lesson)}`;
-                  const isInfoOpen = openInfoKey === infoKey;
+                const freeBlock = items.every(({ lesson }) => lessonStatus(lesson) === 'Ausfall');
+                return (
+                  <Fragment key={period}>
+                    {items.map(({ item, lesson }, index) => {
+                      const status = lessonStatus(lesson);
+                      const cancelled = status === 'Ausfall';
+                      const subject = lessonDisplaySubject(item, lesson);
+                      const teacherText = (lesson.lehrer ?? []).join(', ');
+                      const classText = mode === 'teacher' && lesson.klassen?.length ? lesson.klassen.join(', ') : '';
+                      const timeText = showTimes && (lesson.beginn || lesson.ende) ? `${lesson.beginn ?? ''}–${lesson.ende ?? ''}` : '';
+                      const fallbackChange = Boolean(lesson.änderung && !lesson.fachänderung && !lesson.lehreränderung && !lesson.raumänderung && !lesson.klassenänderung);
+                      const subjectChanged = !cancelled && Boolean(lesson.fachänderung || fallbackChange);
+                      const teacherChanged = !cancelled && Boolean(lesson.lehreränderung);
+                      const roomChanged = !cancelled && Boolean(lesson.raumänderung);
+                      const classChanged = !cancelled && Boolean(lesson.klassenänderung);
+                      const roomText = (lesson.räume ?? []).join(', ');
+                      const infoKey = `lesson:${activeMobileDay}:${period}:${index}:${subject}`;
+                      const isInfoOpen = openInfoKey === infoKey;
 
-                  return (
-                    <div
-                      className={`vp-mobile-row ${status.toLowerCase()}${lesson.info ? ' has-info' : ''}${isInfoOpen ? ' is-open' : ''}`}
-                      key={`${period}-${index}-${lessonSubject(item, lesson)}`}
-                      role={lesson.info ? 'button' : undefined}
-                      tabIndex={lesson.info ? 0 : undefined}
-                      aria-expanded={lesson.info ? isInfoOpen : undefined}
-                      onClick={event => {
-                        if (!lesson.info) { setOpenInfoKey(null); return; }
-                        event.stopPropagation();
-                        setOpenInfoKey(current => current === infoKey ? null : infoKey);
-                      }}
-                      onKeyDown={event => {
-                        if (lesson.info && (event.key === 'Enter' || event.key === ' ')) {
-                          event.preventDefault();
-                          setOpenInfoKey(current => current === infoKey ? null : infoKey);
-                        }
-                      }}
-                    >
-                      <span className="vp-m-blk">{labelNum}</span>
-                      <div className="vp-m-main">
-                        <div className="vp-m-subj">
-                          <strong>{lessonSubject(item, lesson)}</strong>
-                          {isChanged && <span className="vp-m-tag">{status}</span>}
+                      return (
+                        <div
+                          className={`vp-mobile-row ${status.toLowerCase()}${lesson.info ? ' has-info' : ''}${isInfoOpen ? ' is-open' : ''}`}
+                          key={`${period}-${index}-${subject}`}
+                          role={lesson.info ? 'button' : undefined}
+                          tabIndex={lesson.info ? 0 : undefined}
+                          aria-expanded={lesson.info ? isInfoOpen : undefined}
+                          onClick={event => {
+                            if (!lesson.info) { setOpenInfoKey(null); return; }
+                            event.stopPropagation();
+                            setOpenInfoKey(current => current === infoKey ? null : infoKey);
+                          }}
+                          onKeyDown={event => {
+                            if (lesson.info && (event.key === 'Enter' || event.key === ' ')) {
+                              event.preventDefault();
+                              setOpenInfoKey(current => current === infoKey ? null : infoKey);
+                            }
+                          }}
+                        >
+                          <span className="vp-m-blk">{labelNum}</span>
+                          <div className="vp-m-main">
+                            <div className="vp-m-subj">
+                              <strong className={cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : undefined}>{subject}</strong>
+                            </div>
+                            {(teacherText || classText || timeText) && (
+                              <small className="vp-m-meta">
+                                {teacherText && <span className={teacherChanged ? 'is-changed' : undefined}>{teacherText}</span>}
+                                {classText && <span className={classChanged ? 'is-changed' : undefined}>{classText}</span>}
+                                {timeText && <span>{timeText}</span>}
+                              </small>
+                            )}
+                            {lesson.info && isInfoOpen && <p className="vp-m-info">{lesson.info}</p>}
+                          </div>
+                          {roomText && (
+                            <div className="vp-m-room">
+                              <b className={roomChanged ? 'is-changed' : undefined}>{roomText}</b>
+                            </div>
+                          )}
                         </div>
-                        {metaParts.length > 0 && <small>{metaParts.join(' · ')}</small>}
-                        {lesson.info && isInfoOpen && <p className="vp-m-info">{lesson.info}</p>}
+                      );
+                    })}
+                    {freeBlock && (
+                      <div className="vp-mobile-row is-free is-followup">
+                        <span className="vp-m-blk" aria-hidden="true" />
+                        <FreeRoomsPicker
+                          date={activeMobileDay}
+                          hours={periodHours(period)}
+                          lead={<span className="vp-m-free">Frei</span>}
+                        />
                       </div>
-                      {roomText && (
-                        <div className="vp-m-room">
-                          <span>Raum</span>
-                          <b>{roomText}</b>
-                        </div>
-                      )}
-                    </div>
-                  );
-                });
+                    )}
+                  </Fragment>
+                );
               })}
             </div>
           </div>
@@ -570,7 +688,7 @@ function ScheduleTable({
       >
         <table className={`vp-week-table${showTimes ? ' has-times' : ''}`}>
           <colgroup>
-            <col style={{ width: showTimes ? 108 : 58 }} />
+            <col style={{ width: showTimes ? 96 : 48 }} />
             {days.map(day => <col key={day} />)}
           </colgroup>
           <thead>
@@ -595,30 +713,57 @@ function ScheduleTable({
             {periods.map(period => {
               const timeRange = showTimes ? days.map(day => periodTimeRange(day, period)).find(Boolean) : null;
               return <tr key={period}>
-                <th><span>{blockMode ? `Block ${(period + 1) / 2}` : `Stunde ${period}`}</span>{timeRange && <small className="vp-period-time">{timeRange}</small>}</th>
+                <th><span className="vp-period-num">{blockMode ? (period + 1) / 2 : period}</span>{timeRange && <small className="vp-period-time">{timeRange}</small>}</th>
                 {days.map(day => {
                   const combined = lessonsForPeriod(day, period);
+                  const freeBlock = combined.every(({ lesson }) => lessonStatus(lesson) === 'Ausfall');
                   return (
                     <td key={day} className={day === todayKey ? 'is-today' : ''}>
-                      {combined.map((lesson, index) => {
-                        const infoKey = `lesson:${day}:${period}:${index}:${lessonSubject(lesson.item, lesson.lesson)}`;
+                      {combined.map((entry, index) => {
+                        const lesson = entry.lesson;
+                        const status = lessonStatus(lesson);
+                        const cancelled = status === 'Ausfall';
+                        const subject = lessonDisplaySubject(entry.item, lesson);
+                        const teacherText = (lesson.lehrer ?? []).join(', ');
+                        const classText = mode === 'teacher' && lesson.klassen?.length ? lesson.klassen.join(', ') : '';
+                        const roomText = (lesson.räume ?? []).join(', ');
+                        const fallbackChange = Boolean(lesson.änderung && !lesson.fachänderung && !lesson.lehreränderung && !lesson.raumänderung && !lesson.klassenänderung);
+                        const subjectChanged = !cancelled && Boolean(lesson.fachänderung || fallbackChange);
+                        const teacherChanged = !cancelled && Boolean(lesson.lehreränderung);
+                        const roomChanged = !cancelled && Boolean(lesson.raumänderung);
+                        const classChanged = !cancelled && Boolean(lesson.klassenänderung);
+                        const infoKey = `lesson:${day}:${period}:${index}:${subject}`;
                         return (
-                        <details className={`vp-lesson ${lessonStatus(lesson.lesson).toLowerCase()}${openInfoKey === infoKey && lessonPopupPosition ? ' has-fixed-popup' : ''}`} key={`${period}-${index}-${lessonSubject(lesson.item, lesson.lesson)}`} open={openInfoKey === infoKey}>
+                        <details className={`vp-lesson ${status.toLowerCase()}${openInfoKey === infoKey && lessonPopupPosition ? ' has-fixed-popup' : ''}`} key={`${period}-${index}-${subject}`} open={openInfoKey === infoKey}>
                           <summary onClick={event => { event.preventDefault(); if (openInfoKey === infoKey) { setOpenInfoKey(null); setLessonPopupPosition(null); return; } const rect = event.currentTarget.getBoundingClientRect(); const width = Math.min(280, window.innerWidth - 24); const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)); const below = Math.max(0, window.innerHeight - rect.bottom - 16); const above = Math.max(0, rect.top - 16); const openAbove = below < 160 && above > below; const maxHeight = Math.max(80, Math.min(280, openAbove ? above : below)); const top = openAbove ? Math.max(12, rect.top - maxHeight - 4) : Math.min(rect.bottom + 4, window.innerHeight - maxHeight - 12); setLessonPopupPosition({ top, left, maxHeight }); setOpenInfoKey(infoKey); }}>
-                            <strong>{lessonSubject(lesson.item, lesson.lesson)}</strong>
-                            <span>{lessonStatus(lesson.lesson)}</span>
-                            {showTimes && (lesson.lesson.beginn || lesson.lesson.ende) && <span className="vp-lesson-time">{lesson.lesson.beginn ?? '–'}–{lesson.lesson.ende ?? '–'}</span>}
+                            <strong className={cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : undefined}>{subject}</strong>
+                            {(teacherText || classText || roomText) && (
+                              <span className="vp-lesson-meta">
+                                {teacherText && <span className={teacherChanged ? 'is-changed' : undefined}>{teacherText}</span>}
+                                {classText && <span className={classChanged ? 'is-changed' : undefined}>{classText}</span>}
+                                {roomText && <span className={roomChanged ? 'is-changed' : undefined}>{roomText}</span>}
+                              </span>
+                            )}
+                            {showTimes && (lesson.beginn || lesson.ende) && <span className="vp-lesson-time">{lesson.beginn ?? '–'}–{lesson.ende ?? '–'}</span>}
                           </summary>
                           <div className="vp-lesson-details" style={openInfoKey === infoKey && lessonPopupPosition ? { position: 'fixed', top: lessonPopupPosition.top, left: lessonPopupPosition.left, right: 'auto', bottom: 'auto', width: 'min(280px, calc(100vw - 24px))', maxHeight: lessonPopupPosition.maxHeight, zIndex: 30 } : undefined}>
-                            <span>Lehrkraft: {(lesson.lesson.lehrer ?? []).join(', ') || '–'}</span>
-                            <span>Raum: {(lesson.lesson.räume ?? []).join(', ') || '–'}</span>
-                            {mode === 'teacher' && lesson.lesson.klassen?.length ? <span>Klasse: {lesson.lesson.klassen.join(', ')}</span> : null}
-                            {showTimes && (lesson.lesson.beginn || lesson.lesson.ende) ? <span>Zeit: {lesson.lesson.beginn ?? '–'}–{lesson.lesson.ende ?? '–'}</span> : null}
-                            {lesson.lesson.info ? <span>{lesson.lesson.info}</span> : null}
+                            <span>Lehrkraft: {(lesson.lehrer ?? []).join(', ') || '–'}</span>
+                            <span>Raum: {(lesson.räume ?? []).join(', ') || '–'}</span>
+                            {mode === 'teacher' && lesson.klassen?.length ? <span>Klasse: {lesson.klassen.join(', ')}</span> : null}
+                            {showTimes && (lesson.beginn || lesson.ende) ? <span>Zeit: {lesson.beginn ?? '–'}–{lesson.ende ?? '–'}</span> : null}
+                            {lesson.info ? <span>{lesson.info}</span> : null}
                           </div>
                         </details>
                         );
                       })}
+                      {freeBlock && (
+                        <FreeRoomsPicker
+                          date={day}
+                          hours={periodHours(period)}
+                          lead={<span className="vp-cell-free">Frei</span>}
+                          className="vp-cell-free-rooms"
+                        />
+                      )}
                     </td>
                   );
                 })}
@@ -666,7 +811,7 @@ function WeekControls({
 export default function VpApp() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { themeMode, vpShowTimes } = useAccountShell();
+  const { themeMode, vpBlockMode, vpShowTimes } = useAccountShell();
   const { username: routeUsername } = useParams();
   const APP_PATH = vpBasePath(location.pathname);
   const API_PATH = `${APP_PATH}/api/react`;
@@ -697,6 +842,8 @@ export default function VpApp() {
   const payloadRef = useRef<JsonRecord | null>(null);
   payloadRef.current = payload;
   const prefetchingPages = useRef(new Map<string, Promise<JsonRecord>>());
+  const earlyPages = useRef(new Map<string, Promise<JsonRecord>>());
+  const cacheEpoch = useRef(0);
   const activePayloadKey = useRef<string | null>(null);
   const filterMutationId = useRef(0);
   const [loading, setLoading] = useState(false);
@@ -748,14 +895,24 @@ export default function VpApp() {
       if (!active) return;
       const failure = reason as Partial<ApiFailure>;
       if (failure.status === 428 && failure.payload) {
+        cacheEpoch.current += 1;
+        payloadCache.current.clear();
+        payloadFetchedAt.current.clear();
+        earlyPages.current.clear();
+        prefetchingPages.current.clear();
+        clearStoredPayloads();
+        activePayloadKey.current = null;
         setSessionFromPayload(failure.payload, true);
         setSessionChecked(true);
         if (page !== 'pin') navigate(`${APP_PATH}/pin-aendern`, { replace: true });
         return;
       }
       if (failure.status === 401) {
+        cacheEpoch.current += 1;
         payloadCache.current.clear();
         payloadFetchedAt.current.clear();
+        earlyPages.current.clear();
+        clearStoredPayloads();
         activePayloadKey.current = null;
         setSession(null);
         setSessionChecked(true);
@@ -784,6 +941,18 @@ export default function VpApp() {
   }, [page]);
 
   useEffect(() => {
+    if (session || page === 'login' || page === 'pin' || page === 'subscriptions') return;
+    const endpoint = page === 'plan' ? 'plan' : page === 'teacher' ? 'teacher' : 'rooms';
+    const params = new URLSearchParams(location.search);
+    const query = params.toString();
+    const requestUrl = `${API_PATH}/${endpoint}${query ? `?${query}` : ''}`;
+    if (earlyPages.current.has(requestUrl)) return;
+    const request = requestJson<JsonRecord>(requestUrl);
+    earlyPages.current.set(requestUrl, request);
+    void request.catch(() => undefined);
+  }, [API_PATH, location.search, page, session]);
+
+  useEffect(() => {
     if (!sessionChecked || !session || page === 'login' || page === 'pin') {
       setPayload(null);
       return;
@@ -798,7 +967,15 @@ export default function VpApp() {
     const cacheKey = `${session.user.username.toLocaleLowerCase()}|${endpoint}|${query}`;
     activePayloadKey.current = cacheKey;
     let active = true;
-    const cachedPayload = payloadCache.current.get(cacheKey);
+    const epoch = cacheEpoch.current;
+    if (endpoint !== 'subscriptions') pruneStoredPayloads(session.user.username);
+    const stored = endpoint === 'subscriptions' ? null : loadStoredPayload(cacheKey);
+    let cachedPayload = payloadCache.current.get(cacheKey);
+    if (!cachedPayload && stored) {
+      cachedPayload = stored.value;
+      payloadCache.current.set(cacheKey, cachedPayload);
+      payloadFetchedAt.current.set(cacheKey, stored.at);
+    }
     if (cachedPayload) {
       payloadCache.current.delete(cacheKey);
       payloadCache.current.set(cacheKey, cachedPayload);
@@ -806,13 +983,16 @@ export default function VpApp() {
     setLoading(!cachedPayload);
     setPayload(cachedPayload ?? null);
     setPageError('');
+    const requestUrl = `${API_PATH}/${endpoint}${query ? `?${query}` : ''}`;
+    const earlyRequest = earlyPages.current.get(requestUrl);
+    if (earlyRequest) earlyPages.current.delete(requestUrl);
+    const pendingRequest = prefetchingPages.current.get(cacheKey) ?? earlyRequest;
     if (cachedPayload && Date.now() - (payloadFetchedAt.current.get(cacheKey) ?? 0) < 15_000) {
+      void pendingRequest?.catch(() => undefined);
       return () => { active = false; };
     }
-    const requestUrl = `${API_PATH}/${endpoint}${query ? `?${query}` : ''}`;
-    const pendingRequest = prefetchingPages.current.get(cacheKey);
     void (pendingRequest ?? requestJson<JsonRecord>(requestUrl)).then(value => {
-      if (!active) return;
+      if (!active || cacheEpoch.current !== epoch) return;
       if (params.has('fach') || params.has('fach_clear')) {
         params.delete('fach');
         params.delete('fach_clear');
@@ -831,6 +1011,7 @@ export default function VpApp() {
       payloadCache.current.delete(cacheKey);
       payloadCache.current.set(cacheKey, pagePayload);
       payloadFetchedAt.current.set(cacheKey, Date.now());
+      if (endpoint !== 'subscriptions') storePayload(cacheKey, pagePayload);
       while (payloadCache.current.size > 40) payloadCache.current.delete(payloadCache.current.keys().next().value!);
       while (payloadFetchedAt.current.size > 40) payloadFetchedAt.current.delete(payloadFetchedAt.current.keys().next().value!);
       setPayload(pagePayload);
@@ -838,8 +1019,11 @@ export default function VpApp() {
       if (!active) return;
       const failure = reason as Partial<ApiFailure>;
       if (failure.status === 401) {
+        cacheEpoch.current += 1;
         payloadCache.current.clear();
         payloadFetchedAt.current.clear();
+        earlyPages.current.clear();
+        clearStoredPayloads();
         activePayloadKey.current = null;
         setSession(null);
         navigate(`/login?${new URLSearchParams({
@@ -847,6 +1031,13 @@ export default function VpApp() {
           next: `${location.pathname}${location.search}`,
         }).toString()}`, { replace: true });
       } else if (failure.status === 428) {
+        cacheEpoch.current += 1;
+        payloadCache.current.clear();
+        payloadFetchedAt.current.clear();
+        earlyPages.current.clear();
+        prefetchingPages.current.clear();
+        clearStoredPayloads();
+        activePayloadKey.current = null;
         if (failure.payload) setSessionFromPayload(failure.payload, true);
         navigate(`${APP_PATH}/pin-aendern`, { replace: true });
       } else setPageError(reason instanceof Error ? reason.message : 'Die VP-Daten konnten nicht geladen werden.');
@@ -856,6 +1047,7 @@ export default function VpApp() {
 
   useEffect(() => {
     if (!session || page === 'login' || page === 'pin') return;
+    const epoch = cacheEpoch.current;
     const timers = new Map<Element, number>();
     const warmTarget = (element: Element, delay: number) => {
       const label = element.textContent?.trim().toLocaleLowerCase() ?? '';
@@ -870,6 +1062,7 @@ export default function VpApp() {
         const request = requestJson<JsonRecord>(`${API_PATH}/${endpoint}${query ? `?${query}` : ''}`);
         prefetchingPages.current.set(key, request);
         void request.then(value => {
+          if (cacheEpoch.current !== epoch) return;
           const cached = endpoint === 'teacher' ? normalizeTeacherPayload(value) : value;
           const resolvedWeek = typeof cached.selectedDate === 'string' ? cached.selectedDate
             : typeof cached.date === 'string' ? cached.date : null;
@@ -917,11 +1110,74 @@ export default function VpApp() {
   }, [API_PATH, page, session]);
 
   useEffect(() => {
+    if (!session || page === 'login' || page === 'pin' || page === 'subscriptions') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const epoch = cacheEpoch.current;
+    const username = session.user.username.toLocaleLowerCase();
+    const allTargets: Array<{ endpoint: 'plan' | 'teacher' | 'rooms'; query: string }> = [
+      { endpoint: 'plan', query: '' },
+      { endpoint: 'teacher', query: `woche=${encodeURIComponent(formatWeek(defaultScheduleWeek()))}` },
+      { endpoint: 'rooms', query: '' },
+    ];
+    const targets = allTargets.filter(target => target.endpoint !== page);
+    const warm = () => {
+      for (const { endpoint, query } of targets) {
+        const key = `${username}|${endpoint}|${query}`;
+        if (payloadCache.current.has(key) || prefetchingPages.current.has(key)) continue;
+        const request = requestJson<JsonRecord>(`${API_PATH}/${endpoint}${query ? `?${query}` : ''}`);
+        prefetchingPages.current.set(key, request);
+        void request.then(value => {
+          if (cacheEpoch.current !== epoch) return;
+          const cached = endpoint === 'teacher' ? normalizeTeacherPayload(value) : value;
+          const resolvedWeek = typeof cached.selectedDate === 'string' ? cached.selectedDate
+            : typeof cached.date === 'string' ? cached.date : null;
+          const cacheKey = endpoint === 'teacher' && resolvedWeek
+            ? `${username}|teacher|woche=${encodeURIComponent(resolvedWeek)}` : key;
+          payloadCache.current.delete(cacheKey);
+          payloadCache.current.set(cacheKey, cached);
+          payloadFetchedAt.current.set(cacheKey, Date.now());
+          while (payloadCache.current.size > 40) payloadCache.current.delete(payloadCache.current.keys().next().value!);
+          while (payloadFetchedAt.current.size > 40) payloadFetchedAt.current.delete(payloadFetchedAt.current.keys().next().value!);
+        }).catch(() => undefined).finally(() => {
+          prefetchingPages.current.delete(key);
+        });
+      }
+    };
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    let idleId: number | null = null;
+    let timeoutId: number | null = null;
+    if (typeof idleWindow.requestIdleCallback === 'function') {
+      idleId = idleWindow.requestIdleCallback(warm, { timeout: 3000 });
+    } else {
+      timeoutId = window.setTimeout(warm, 2000);
+    }
+    return () => {
+      if (idleId !== null) idleWindow.cancelIdleCallback?.(idleId);
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+    };
+  }, [API_PATH, page, session]);
+
+  useEffect(() => {
     if (!session || page === 'login' || page === 'pin') return;
     let timer: number | null = null;
     let stopped = false;
+    let fastPollsRemaining = 15;
     const search = new URLSearchParams(location.search);
     const freeRoomView = page === 'rooms' && (search.has('datum') || search.get('frei') === '1');
+    const payloadIncomplete = (current: JsonRecord | null): boolean => {
+      if (!current) return true;
+      if (freeRoomView) return current.loading === true;
+      if (page === 'plan' || page === 'teacher' || page === 'rooms') {
+        if (page === 'rooms' && current.missingWeekData === true) return true;
+        if (!isRecord(current.weekPlans)) return true;
+        const values = Object.values(current.weekPlans);
+        return values.length === 0 || values.every(plan => plan === null);
+      }
+      return false;
+    };
     const refreshVersion = async () => {
       try {
         if (document.visibilityState !== 'visible') return;
@@ -956,14 +1212,13 @@ export default function VpApp() {
       if (stopped || document.visibilityState !== 'visible') return;
       const current = payloadRef.current as { loading?: boolean } | null;
       const waitingForRoomPlan = freeRoomView && current?.loading === true;
+      const incomplete = fastPollsRemaining > 0 && payloadIncomplete(payloadRef.current);
+      if (incomplete && !waitingForRoomPlan) fastPollsRemaining -= 1;
+      const fast = waitingForRoomPlan || incomplete;
       timer = window.setTimeout(async () => {
         await refreshVersion();
-        if (waitingForRoomPlan) {
-          schedule(2000);
-        } else {
-          schedule(60_000);
-        }
-      }, delay ?? (waitingForRoomPlan ? 1000 : 60_000));
+        schedule(fast ? 2000 : 60_000);
+      }, delay ?? (waitingForRoomPlan ? 1000 : fast ? 2000 : 60_000));
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') schedule(0);
@@ -999,8 +1254,11 @@ export default function VpApp() {
     if (!session) return;
     try {
       await postApi('logout', new URLSearchParams({ csrf_token: session.csrfToken }));
+      cacheEpoch.current += 1;
       payloadCache.current.clear();
       payloadFetchedAt.current.clear();
+      earlyPages.current.clear();
+      clearStoredPayloads();
       activePayloadKey.current = null;
       setSession(null);
       navigate(`${APP_PATH}/login`, { replace: true });
@@ -1016,6 +1274,13 @@ export default function VpApp() {
     body.set('csrf_token', session.csrfToken);
     try {
       await postApi('pin', body);
+      cacheEpoch.current += 1;
+      payloadCache.current.clear();
+      payloadFetchedAt.current.clear();
+      earlyPages.current.clear();
+      prefetchingPages.current.clear();
+      clearStoredPayloads();
+      activePayloadKey.current = null;
       setSession({ ...session, user: { ...session.user, mustChangePin: false } });
       navigate(`${APP_PATH}/`, { replace: true });
     } catch (reason) {
@@ -1137,7 +1402,7 @@ export default function VpApp() {
   return (
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
       <main className="vp-main">
-        <header className="vp-page-header">
+        <header className="page-header vp-page-header">
           <div><h1>{pageHeading}</h1></div>
         </header>
         {pageError && <p className="vp-error" role="alert">{pageError}</p>}
@@ -1146,6 +1411,7 @@ export default function VpApp() {
           <PlanView
             data={planData}
             date={weekDate}
+            blockMode={vpBlockMode}
             showLessonTimes={showLessonTimes}
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
@@ -1166,6 +1432,7 @@ export default function VpApp() {
           <TeacherView
             data={teacherData}
             date={weekDate}
+            blockMode={vpBlockMode}
             showLessonTimes={showLessonTimes}
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
@@ -1175,6 +1442,7 @@ export default function VpApp() {
           <RoomsView
             data={roomData}
             date={weekDate}
+            blockMode={vpBlockMode}
             showLessonTimes={showLessonTimes}
             schedule={roomSchedule}
             onWeek={changeWeek}
@@ -1208,6 +1476,7 @@ export default function VpApp() {
 function PlanView({
   data,
   date,
+  blockMode,
   showLessonTimes,
   onWeek,
   onQuery,
@@ -1217,6 +1486,7 @@ function PlanView({
 }: {
   data: PlanPayload;
   date: Date;
+  blockMode: boolean;
   showLessonTimes: boolean;
   onWeek: (offset: number) => void;
   onQuery: (values: Record<string, string | null>) => void;
@@ -1293,7 +1563,7 @@ function PlanView({
             mode="class"
             selectedSubjects={data.selectedSubjects}
             filtersActive={data.filtersActive}
-            blockMode={data.blockMode}
+            blockMode={blockMode}
             showTimes={showLessonTimes}
           />
         </>
@@ -1305,12 +1575,14 @@ function PlanView({
 function TeacherView({
   data,
   date,
+  blockMode,
   showLessonTimes,
   onWeek,
   onQuery,
 }: {
   data: TeacherPayload;
   date: Date;
+  blockMode: boolean;
   showLessonTimes: boolean;
   onWeek: (offset: number) => void;
   onQuery: (values: Record<string, string | null>) => void;
@@ -1330,7 +1602,7 @@ function TeacherView({
         </div>
       </section>
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
-      {data.teacher && <ScheduleTable plans={data.weekPlans} selected={data.teacher} mode="teacher" blockMode={data.blockMode} showTimes={showLessonTimes} teacherLessons={data.teacherLessons} />}
+      {data.teacher && <ScheduleTable plans={data.weekPlans} selected={data.teacher} mode="teacher" blockMode={blockMode} showTimes={showLessonTimes} teacherLessons={data.teacherLessons} />}
     </div>
   );
 }
@@ -1338,6 +1610,7 @@ function TeacherView({
 function RoomsView({
   data,
   date,
+  blockMode,
   showLessonTimes,
   schedule,
   onWeek,
@@ -1346,13 +1619,14 @@ function RoomsView({
 }: {
   data: RoomsPayload;
   date: Date;
+  blockMode: boolean;
   showLessonTimes: boolean;
   schedule: boolean;
   onWeek: (offset: number) => void;
   onQuery: (values: Record<string, string | null>) => void;
   onRetry: () => void;
 }) {
-  const rooms = useMemo(() => allRooms(
+  const rooms = useMemo(() => data.availableRooms ?? allRooms(
     data.weekPlans,
     data.nextWeekPlans,
     ...(data.officialWeeklyPlans ?? []),
@@ -1380,7 +1654,7 @@ function RoomsView({
               {data.missingWeekData && <small>Nicht alle Plandaten sind verfügbar.</small>}
             </div>
           </section>
-          {data.room && data.weekPlans && <ScheduleTable plans={data.weekPlans} selected={data.room} mode="room" blockMode={data.blockMode} showTimes={showLessonTimes} />}
+          {data.room && data.weekPlans && <ScheduleTable plans={data.weekPlans} selected={data.room} mode="room" blockMode={blockMode} showTimes={showLessonTimes} />}
         </>
       ) : (
         <>

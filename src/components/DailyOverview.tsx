@@ -1,25 +1,30 @@
-import { useEffect, useMemo, useState } from 'react';
-import { addDays, format, isSameDay } from 'date-fns';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { addDays, format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { fetchCategories, fetchEvents, getApiUrl } from '../lib/api';
 import { AppEvent, COURSES, EventCategory } from '../types';
+import FreeRoomsPicker from './FreeRoomsPicker';
 
 type VpDayLesson = {
   period: number;
   subject: string;
   teacher: string;
   room: string;
-  time: string;
-  status: string;
   info: string;
   cancelled: boolean;
+  changed: boolean;
+  fachänderung: boolean;
+  lehreränderung: boolean;
+  raumänderung: boolean;
+  klassenänderung: boolean;
 };
 
 type VpDayState = {
   loading: boolean;
   error: string | null;
   unterrichtsfrei: boolean;
+  planAvailable: boolean;
   lessons: VpDayLesson[];
 };
 
@@ -51,7 +56,16 @@ function courseName(courseId: string, categories: EventCategory[]): string {
   return COURSES.find(course => course.id === courseId)?.name || courseId;
 }
 
-export default function DailyOverview({ vpOnly }: { vpOnly: boolean }) {
+function textValue(value: unknown): string {
+  return String(value ?? '').trim();
+}
+
+function meaningfulValue(value: unknown): string {
+  const text = textValue(value);
+  return text && !['-', '--', '---', '–', '—'].includes(text) ? text : '';
+}
+
+export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: boolean; blockMode?: boolean }) {
   const today = useMemo(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -61,7 +75,13 @@ export default function DailyOverview({ vpOnly }: { vpOnly: boolean }) {
   const [categories, setCategories] = useState<EventCategory[]>([]);
   const [eventsLoading, setEventsLoading] = useState(!vpOnly);
   const [eventsError, setEventsError] = useState<string | null>(null);
-  const [vpDay, setVpDay] = useState<VpDayState>({ loading: true, error: null, unterrichtsfrei: false, lessons: [] });
+  const [vpDay, setVpDay] = useState<VpDayState>({
+    loading: true,
+    error: null,
+    unterrichtsfrei: false,
+    planAvailable: false,
+    lessons: [],
+  });
   const [refreshTick, setRefreshTick] = useState(0);
 
   const selectedKey = format(selectedDate, 'yyyy-MM-dd');
@@ -106,7 +126,7 @@ export default function DailyOverview({ vpOnly }: { vpOnly: boolean }) {
 
   useEffect(() => {
     let active = true;
-    setVpDay({ loading: true, error: null, unterrichtsfrei: false, lessons: [] });
+    setVpDay({ loading: true, error: null, unterrichtsfrei: false, planAvailable: false, lessons: [] });
     const load = async () => {
       try {
         const res = await fetch(`${getApiUrl()}/api/vp-day?date=${encodeURIComponent(selectedKey)}`, {
@@ -119,40 +139,65 @@ export default function DailyOverview({ vpOnly }: { vpOnly: boolean }) {
             zeitplan?: Record<string, [string | null, string | null] | null> | null;
             unterrichtsfrei?: boolean;
             stunden?: Record<string, Array<Record<string, any>>>;
-            kurse?: Record<string, { kürzel?: string | null; fach?: string | null }>;
+            kurse?: Record<string, { kürzel?: string | null; fach?: string | null; lehrer?: string | null }>;
           } | null;
         };
         if (!active) return;
         const plan = data.plan ?? null;
         if (!plan) {
-          setVpDay({ loading: false, error: null, unterrichtsfrei: false, lessons: [] });
+          setVpDay({ loading: false, error: null, unterrichtsfrei: false, planAvailable: false, lessons: [] });
           return;
         }
         const lessons: VpDayLesson[] = [];
         for (const [periodKey, entries] of Object.entries(plan.stunden ?? {})) {
           const period = Number(periodKey);
-          const timetable = plan.zeitplan?.[periodKey];
           for (const lesson of entries ?? []) {
             const course = plan.kurse?.[String(lesson.kursnummer ?? '')];
-            const subject = String(lesson.fach || lesson.fachmeta || course?.kürzel || course?.fach || 'Unbekannt');
-            const beginn = lesson.beginn || timetable?.[0] || '';
-            const ende = lesson.ende || timetable?.[1] || '';
+            const rawSubject = [
+              lesson.fach,
+              lesson.fachmeta,
+              course?.kürzel,
+              course?.fach,
+            ].map(meaningfulValue).find(Boolean) || '';
+            const teachers = (lesson.lehrer ?? []).map(textValue).filter(Boolean);
+            const rooms = (lesson.räume ?? []).map(textValue).filter(Boolean);
+            const info = textValue(lesson.info);
+            const cancelled = Boolean(lesson.ausfall)
+              || (!meaningfulValue(lesson.fach) && !teachers.length && !rooms.length && Boolean(info));
+            const subject = rawSubject || (cancelled ? info || 'Entfällt' : 'Unbekannt');
             lessons.push({
               period,
               subject,
-              teacher: (lesson.lehrer ?? []).join(', '),
-              room: (lesson.räume ?? []).join(', '),
-              time: beginn ? `${beginn}${ende ? `–${ende}` : ''}` : '',
-              status: lesson.ausfall ? 'Ausfall' : lesson.änderung ? 'Vertretung' : '',
-              info: String(lesson.info ?? ''),
-              cancelled: Boolean(lesson.ausfall),
+              teacher: teachers.join(', '),
+              room: rooms.join(', '),
+              info: info && info !== subject ? info : '',
+              cancelled,
+              changed: Boolean(lesson.änderung),
+              fachänderung: Boolean(lesson.fachänderung),
+              lehreränderung: Boolean(lesson.lehreränderung),
+              raumänderung: Boolean(lesson.raumänderung),
+              klassenänderung: Boolean(lesson.klassenänderung),
             });
           }
         }
         lessons.sort((a, b) => a.period - b.period);
-        setVpDay({ loading: false, error: null, unterrichtsfrei: Boolean(plan.unterrichtsfrei), lessons });
+        setVpDay({
+          loading: false,
+          error: null,
+          unterrichtsfrei: Boolean(plan.unterrichtsfrei),
+          planAvailable: true,
+          lessons,
+        });
       } catch {
-        if (active) setVpDay({ loading: false, error: 'Stundenplan ist gerade nicht verfügbar.', unterrichtsfrei: false, lessons: [] });
+        if (active) {
+          setVpDay({
+            loading: false,
+            error: 'Stundenplan ist gerade nicht verfügbar.',
+            unterrichtsfrei: false,
+            planAvailable: false,
+            lessons: [],
+          });
+        }
       }
     };
     void load();
@@ -166,35 +211,60 @@ export default function DailyOverview({ vpOnly }: { vpOnly: boolean }) {
     [events, selectedKey],
   );
 
+  const periods = useMemo(() => {
+    const maxPeriod = Math.max(8, ...vpDay.lessons.map(lesson => lesson.period));
+    return Array.from({ length: maxPeriod }, (_, index) => index + 1)
+      .filter(period => !blockMode || period % 2 === 1);
+  }, [vpDay.lessons, blockMode]);
+
+  const periodHours = (period: number): number[] => blockMode ? [period, period + 1] : [period];
+
+  const lessonsForPeriod = (period: number): VpDayLesson[] => {
+    const items = vpDay.lessons.filter(lesson => lesson.period === period
+      || (blockMode && lesson.period === period + 1));
+    if (!blockMode) return items;
+    const seen = new Set<string>();
+    return items.filter(lesson => {
+      const signature = [
+        lesson.subject, lesson.teacher, lesson.room, lesson.cancelled,
+        lesson.fachänderung, lesson.lehreränderung, lesson.raumänderung,
+      ].join('|');
+      if (seen.has(signature)) return false;
+      seen.add(signature);
+      return true;
+    });
+  };
+
   return (
     <aside className="calendar-today-panel rail-overview" aria-label="Tagesübersicht">
       <header className="calendar-today-heading">
-        <div className="calendar-today-heading-top">
-          <span>{dayLabel(selectedDate, today)}</span>
-          <div className="calendar-today-nav">
-            <button
-              type="button"
-              onClick={() => setSelectedDate(date => addDays(date, -1))}
-              aria-label="Vorheriger Tag"
-              title="Vorheriger Tag"
-            >
-              <ChevronLeft aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedDate(date => addDays(date, 1))}
-              aria-label="Nächster Tag"
-              title="Nächster Tag"
-            >
-              <ChevronRight aria-hidden="true" />
-            </button>
-          </div>
+        <div className="calendar-today-heading-text">
+          <span className="calendar-today-daylabel">{dayLabel(selectedDate, today)}</span>
+          <strong className="calendar-today-date">{format(selectedDate, 'EEEE, d. MMMM', { locale: de })}</strong>
         </div>
-        <strong>{format(selectedDate, 'EEEE, d. MMMM', { locale: de })}</strong>
+        <div className="calendar-today-nav">
+          <button
+            type="button"
+            onClick={() => setSelectedDate(date => addDays(date, -1))}
+            aria-label="Vorheriger Tag"
+            title="Vorheriger Tag"
+          >
+            <ChevronLeft aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedDate(date => addDays(date, 1))}
+            aria-label="Nächster Tag"
+            title="Nächster Tag"
+          >
+            <ChevronRight aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       {!vpOnly && (
-        <>
+        <section className="calendar-today-section">
+          <h3 className="calendar-today-section-title">Kalender</h3>
           {eventsLoading ? (
             <p className="calendar-today-empty">calle lädt …</p>
           ) : eventsError ? (
@@ -203,60 +273,102 @@ export default function DailyOverview({ vpOnly }: { vpOnly: boolean }) {
             <div className="calendar-today-list">
               {dayEvents.map(event => {
                 const category = categories.find(item => item.id === event.type);
+                const eventColor = category?.color || '#3d60c7';
                 return (
-                  <div
+                  <article
                     key={event.id}
                     className="calendar-today-event"
-                    style={{ borderLeftColor: category?.color || '#3d60c7' }}
+                    style={{ '--event-color': eventColor } as CSSProperties}
                   >
-                    <span className="calendar-today-time">
-                      {event.startTime
-                        ? `${event.startTime}${event.endTime ? `–${event.endTime}` : ''}`
-                        : 'Ganztägig'}
-                    </span>
+                    <div className="calendar-today-event-head">
+                      <span className="calendar-today-event-dot" aria-hidden="true" />
+                      <span className="calendar-today-time">
+                        {event.startTime
+                          ? `${event.startTime}${event.endTime ? `–${event.endTime}` : ''}`
+                          : 'Ganztägig'}
+                      </span>
+                      {event.completed && <span className="calendar-today-completed">Erledigt</span>}
+                    </div>
                     <strong>{event.title}</strong>
                     <span className="calendar-today-course">
                       {courseName(event.courseId, categories)}
                       {category && !category.isPrivate ? ` · ${category.name}` : ''}
                     </span>
-                    {event.completed && <span className="calendar-today-completed">Erledigt</span>}
-                  </div>
+                  </article>
                 );
               })}
             </div>
           ) : (
             <p className="calendar-today-empty">Keine Termine eingetragen.</p>
           )}
-        </>
+        </section>
       )}
 
-      <div className="calendar-today-vp">
-        <h3 className="calendar-today-vp-title">Stundenplan</h3>
+      <section className="calendar-today-section calendar-today-vp">
+        <h3 className="calendar-today-section-title">Stundenplan</h3>
         {vpDay.loading ? (
           <p className="calendar-today-vp-hint">Stundenplan wird geladen …</p>
         ) : vpDay.error ? (
           <p className="calendar-today-vp-hint">{vpDay.error}</p>
         ) : vpDay.unterrichtsfrei ? (
           <p className="calendar-today-vp-hint">Unterrichtsfrei.</p>
-        ) : vpDay.lessons.length ? (
-          <div className="calendar-today-list">
-            {vpDay.lessons.map((lesson, index) => (
-              <div key={`${lesson.period}-${index}`} className={`calendar-today-lesson${lesson.cancelled ? ' is-cancelled' : ''}`}>
-                <span className="calendar-today-time">
-                  {lesson.time ? `${lesson.time} · ` : ''}Stunde {lesson.period}
-                </span>
-                <strong>{lesson.subject}</strong>
-                <span className="calendar-today-course">
-                  {[lesson.teacher, lesson.room, lesson.status].filter(Boolean).join(' · ') || 'Ohne weitere Angaben'}
-                </span>
-                {lesson.info && <span className="calendar-today-course">{lesson.info}</span>}
-              </div>
-            ))}
+        ) : vpDay.planAvailable ? (
+          <div className="calendar-today-schedule">
+            {periods.map(period => {
+              const items = lessonsForPeriod(period);
+              const freePeriod = items.every(lesson => lesson.cancelled);
+              return (
+                <div key={period} className={`calendar-today-period${freePeriod ? ' is-free' : ''}`}>
+                  <span className="calendar-today-period-num">{blockMode ? (period + 1) / 2 : period}</span>
+                  <div className="calendar-today-period-body">
+                    {items.map((lesson, index) => {
+                      const fallbackChange = lesson.changed
+                        && !lesson.fachänderung && !lesson.lehreränderung
+                        && !lesson.raumänderung && !lesson.klassenänderung;
+                      const subjectChanged = !lesson.cancelled && (lesson.fachänderung || fallbackChange);
+                      const teacherChanged = !lesson.cancelled && lesson.lehreränderung;
+                      const roomChanged = !lesson.cancelled && lesson.raumänderung;
+                      return (
+                        <div
+                          key={`${period}-${index}-${lesson.subject}`}
+                          className={`calendar-today-lesson${lesson.cancelled ? ' is-cancelled' : ''}`}
+                        >
+                          <strong className={lesson.cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : undefined}>
+                            {lesson.subject}
+                          </strong>
+                          {(lesson.teacher || lesson.room) && (
+                            <span className="calendar-today-lesson-meta">
+                              {lesson.teacher && (
+                                <span className={teacherChanged ? 'is-changed' : undefined}>{lesson.teacher}</span>
+                              )}
+                              {lesson.teacher && lesson.room && (
+                                <span className="calendar-today-lesson-sep" aria-hidden="true">·</span>
+                              )}
+                              {lesson.room && (
+                                <span className={roomChanged ? 'is-changed' : undefined}>{lesson.room}</span>
+                              )}
+                            </span>
+                          )}
+                          {lesson.info && <span className="calendar-today-lesson-info">{lesson.info}</span>}
+                        </div>
+                      );
+                    })}
+                    {freePeriod && (
+                      <FreeRoomsPicker
+                        date={selectedKey}
+                        hours={periodHours(period)}
+                        lead={<span className="calendar-today-free">Frei</span>}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : (
           <p className="calendar-today-vp-hint">Keine Stunden eingetragen.</p>
         )}
-      </div>
+      </section>
     </aside>
   );
 }
