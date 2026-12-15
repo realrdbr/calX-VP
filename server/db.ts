@@ -138,6 +138,23 @@ export async function generateSessionToken(username: string): Promise<string> {
   return token;
 }
 
+export async function getVpOnlySessionUsername(sessionToken: string): Promise<string | null> {
+  if (!sessionToken || !isConnected || !pool) return null;
+  try {
+    const hash = crypto.createHash('sha256').update(sessionToken).digest('hex');
+    const [rows]: any = await pool.query(
+      `SELECT s.username FROM vp_only_sessions s
+       JOIN vp_only_users o ON LOWER(o.username) = LOWER(s.username)
+       JOIN vp_users v ON LOWER(v.username) = LOWER(s.username)
+       WHERE s.token_hash = ? AND s.expires_at > NOW() AND o.active = 1 AND v.active = 1`,
+      [hash],
+    );
+    return rows.length ? String(rows[0].username).toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getSessionUsername(sessionToken: string): Promise<string | null> {
   if (!sessionToken) return null;
   if (isConnected && pool) {
@@ -277,14 +294,12 @@ export const DEFAULT_PREFERENCES = {
 const memoryStore: {
   users: Record<string, any>;
   events: any[];
-  feedbacks: any[];
   courses: Course[];
   admins: string[];
   categories: any[];
 } = {
   users: {},
   events: [],
-  feedbacks: [],
   courses: [...DEFAULT_COURSES],
   admins: [],
   categories: [
@@ -529,16 +544,6 @@ export async function initDatabase() {
         await conn.query('ALTER TABLE courses MODIFY COLUMN id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL;');
         await conn.query('ALTER TABLE courses MODIFY COLUMN name VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL;');
       } catch (e) {}
-
-      // Create feedbacks table
-      await conn.query(`
-        CREATE TABLE IF NOT EXISTS feedbacks (
-          id VARCHAR(64) PRIMARY KEY,
-          username VARCHAR(64),
-          text LONGTEXT,
-          date VARCHAR(64)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-      `);
 
       // Seed one random administrator on a genuinely empty installation.
       const [rows]: any = await conn.query('SELECT COUNT(*) as count FROM users');
@@ -1367,19 +1372,6 @@ export async function dbRestoreEvent(id: string) {
     delete event.deletedBy;
   }
   return true;
-}
-
-// Feedback Operations
-export async function dbCreateFeedback(feedback: any) {
-  if (isConnected && pool) {
-    await pool.query(
-      'INSERT INTO feedbacks (id, username, text, date) VALUES (?, ?, ?, ?)',
-      [feedback.id, feedback.username, feedback.text, feedback.date]
-    );
-    return feedback;
-  }
-  memoryStore.feedbacks.push(feedback);
-  return feedback;
 }
 
 // Admin Operations

@@ -308,8 +308,9 @@ function ScheduleTable({
   teacherLessons?: Record<string, Record<string, VpLesson[]>>;
 }) {
   const days = dateKeys(plans);
-  const todayKey = new Date().toLocaleDateString('sv-SE');
-  const [mobileDay, setMobileDay] = useState(todayKey);
+  const todayKey = format(new Date(), 'yyyy-MM-dd');
+  const daysKey = days.join('|');
+  const [mobileDay, setMobileDay] = useState<string | null>(null);
   const [showWeekOnMobile, setShowWeekOnMobile] = useState(false);
   const touchX = useRef<number | null>(null);
   const [openInfoKey, setOpenInfoKey] = useState<string | null>(null);
@@ -342,7 +343,14 @@ function ScheduleTable({
     };
   }, [openInfoKey]);
 
-  const activeMobileDay = days.includes(mobileDay) ? mobileDay : days.find(day => day === todayKey) ?? days[0];
+  useEffect(() => {
+    setMobileDay(null);
+    setShowWeekOnMobile(false);
+  }, [daysKey]);
+
+  const activeMobileDay = mobileDay && days.includes(mobileDay)
+    ? mobileDay
+    : days.includes(todayKey) ? todayKey : days[0];
   const activeMobileDayIndex = days.indexOf(activeMobileDay);
 
   const selectMobileDay = (offset: number) => {
@@ -443,7 +451,6 @@ function ScheduleTable({
         <div className="vp-mobile-tabs" role="tablist">
           {days.map(day => {
             const date = new Date(`${day}T12:00:00`);
-            const hasChange = periods.some(p => lessonsForPeriod(day, p).some(({ lesson }) => lessonStatus(lesson) !== 'Regulär'));
             const active = !showWeekOnMobile && day === activeMobileDay;
             return (
               <button
@@ -453,7 +460,6 @@ function ScheduleTable({
                 aria-pressed={active}
                 onClick={() => { setMobileDay(day); setShowWeekOnMobile(false); }}
               >
-                {hasChange && <i className="vp-mobile-tab-dot" aria-hidden="true" />}
                 <span>{format(date, 'EE', { locale: de }).replace('.', '')}</span>
                 <strong>{format(date, 'd.')}</strong>
               </button>
@@ -506,7 +512,7 @@ function ScheduleTable({
                   const roomText = (lesson.räume ?? []).join(', ');
                   const metaParts = [
                     (lesson.lehrer ?? []).join(', '),
-                    lesson.klassen?.length ? lesson.klassen.join(', ') : '',
+                    mode === 'teacher' && lesson.klassen?.length ? lesson.klassen.join(', ') : '',
                     showTimes && (lesson.beginn || lesson.ende) ? `${lesson.beginn ?? ''}–${lesson.ende ?? ''}` : '',
                   ].filter(Boolean);
                   const infoKey = `lesson:${activeMobileDay}:${period}:${index}:${lessonSubject(item, lesson)}`;
@@ -606,7 +612,7 @@ function ScheduleTable({
                           <div className="vp-lesson-details" style={openInfoKey === infoKey && lessonPopupPosition ? { position: 'fixed', top: lessonPopupPosition.top, left: lessonPopupPosition.left, right: 'auto', bottom: 'auto', width: 'min(280px, calc(100vw - 24px))', maxHeight: lessonPopupPosition.maxHeight, zIndex: 30 } : undefined}>
                             <span>Lehrkraft: {(lesson.lesson.lehrer ?? []).join(', ') || '–'}</span>
                             <span>Raum: {(lesson.lesson.räume ?? []).join(', ') || '–'}</span>
-                            {lesson.lesson.klassen?.length ? <span>Klasse: {lesson.lesson.klassen.join(', ')}</span> : null}
+                            {mode === 'teacher' && lesson.lesson.klassen?.length ? <span>Klasse: {lesson.lesson.klassen.join(', ')}</span> : null}
                             {showTimes && (lesson.lesson.beginn || lesson.lesson.ende) ? <span>Zeit: {lesson.lesson.beginn ?? '–'}–{lesson.lesson.ende ?? '–'}</span> : null}
                             {lesson.lesson.info ? <span>{lesson.lesson.info}</span> : null}
                           </div>

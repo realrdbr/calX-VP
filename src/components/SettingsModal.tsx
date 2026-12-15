@@ -1,8 +1,8 @@
 import { useState, FormEvent } from 'react';
 import type { CSSProperties } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES } from '../types';
-import { createPrivateCategory, deletePrivateCategory, submitFeedback } from '../lib/api';
-import { X, Check, AlertCircle, Trash2, Plus } from 'lucide-react';
+import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
+import { X, Trash2, Plus } from 'lucide-react';
 import LegalLinks from './LegalLinks';
 import CalleIcon from './CalleIcon';
 
@@ -18,7 +18,7 @@ interface Props {
   initialCourses?: string[];
   allCourses?: Course[];
   categories?: EventCategory[];
-  defaultTab?: 'vp' | 'allgemein' | 'design' | 'kurse' | 'feedback';
+  defaultTab?: 'vp' | 'allgemein' | 'design' | 'kurse';
   forcePinChange?: boolean;
   vpOnly?: boolean;
   onSave: (prefs: UserPreferences, newPin?: string, newCourses?: string[], oldPin?: string) => void | Promise<void>;
@@ -52,14 +52,12 @@ export default function SettingsModal({
   username,
   onCategoriesChanged
 }: Props) {
-  const [activeTab, setActiveTab] = useState<'vp' | 'allgemein' | 'design' | 'kurse' | 'kategorien' | 'feedback'>(defaultTab);
+  const [activeTab, setActiveTab] = useState<'vp' | 'allgemein' | 'design' | 'kurse' | 'kategorien'>(defaultTab);
   const [privateCategories, setPrivateCategories] = useState(() => categories.filter(category => category.isPrivate));
   const [categoryName, setCategoryName] = useState('');
   const [categoryColor, setCategoryColor] = useState('#64748b');
   const [categoryError, setCategoryError] = useState('');
 
-  const [feedbackText, setFeedbackText] = useState('');
-  const [feedbackStatus, setFeedbackStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const isPage = display === 'page';
@@ -157,19 +155,6 @@ export default function SettingsModal({
     }
   };
 
-  const handleFeedbackSubmit = async () => {
-    if (!feedbackText.trim()) return;
-    setFeedbackStatus('sending');
-    try {
-      await submitFeedback(username, feedbackText.trim());
-      setFeedbackStatus('success');
-      setFeedbackText('');
-      setTimeout(() => setFeedbackStatus('idle'), 3000);
-    } catch {
-      setFeedbackStatus('error');
-    }
-  };
-
   const handleCreatePrivateCategory = async () => {
     if (!categoryName.trim()) return;
     setCategoryError('');
@@ -204,8 +189,7 @@ export default function SettingsModal({
     ...(!vpOnly ? [{ id: 'kurse' as const, label: 'Meine Kurse' }] : []),
     { id: 'allgemein', label: hasPin ? 'PIN ändern' : 'PIN vergeben' },
     { id: 'design', label: 'Aussehen' },
-    ...(!vpOnly ? [{ id: 'kategorien' as const, label: 'Kategorien' }] : []),
-    ...(!vpOnly ? [{ id: 'feedback' as const, label: 'Kritik' }] : [])
+    ...(!vpOnly ? [{ id: 'kategorien' as const, label: 'Kategorien' }] : [])
   ];
 
   const renderCourseSection = (title: string, courses: Course[]) => (
@@ -468,43 +452,12 @@ export default function SettingsModal({
               </div>
             )}
 
-            {activeTab === 'feedback' && (
-              <div className="calle-set-card">
-                <div className="calle-set-intro">
-                  <h3>Kritik & Ideen</h3>
-                  <p>Nachricht wird als {username} gespeichert.</p>
-                </div>
-                <textarea
-                  value={feedbackText}
-                  onChange={e => setFeedbackText(e.target.value)}
-                  placeholder="Was läuft noch nicht rund? Welche Features fehlen dir?"
-                  rows={4}
-                  className="calle-textarea"
-                />
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={handleFeedbackSubmit}
-                    disabled={feedbackStatus === 'sending' || !feedbackText.trim()}
-                    className="calle-primary-pill"
-                  >
-                    {feedbackStatus === 'sending' ? 'Sendet…' : feedbackStatus === 'success' ? <><Check className="w-4 h-4" /> Gesendet</> : 'Absenden'}
-                  </button>
-                  {feedbackStatus === 'error' && (
-                    <span className="text-xs text-rose-500 flex items-center gap-1"><AlertCircle className="w-4 h-4" /> Fehler beim Senden.</span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {activeTab !== 'feedback' && (
-              <div className="calle-set-actions">
-                {saveError && <p className="calle-err">{saveError}</p>}
-                <button type="submit" disabled={saving} className="calle-primary-pill">
-                  {saving ? 'Speichert…' : 'Änderungen speichern'}
-                </button>
-              </div>
-            )}
+            <div className="calle-set-actions">
+              {saveError && <p className="calle-err">{saveError}</p>}
+              <button type="submit" disabled={saving} className="calle-primary-pill">
+                {saving ? 'Speichert…' : 'Änderungen speichern'}
+              </button>
+            </div>
 
             {/* Mobil-Bereich für Abmelden & Rechtliches (da oberes Menü entfällt) */}
             {isPage && (

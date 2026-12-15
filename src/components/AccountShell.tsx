@@ -6,6 +6,7 @@ import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import { clearStoredSession } from '../lib/auth';
 import { exitAdminMode, fetchAdminMode } from '../lib/api';
 import BottomDock from './BottomDock';
+import DailyOverview from './DailyOverview';
 import { LogOut, ShieldCheck } from 'lucide-react';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -360,7 +361,9 @@ export default function AccountShell() {
           </button>
         </div>
         <span className="rail-collapsed-label">Zusammenfassung</span>
-        <div className="rail-body" id="railBody"></div>
+        <div className="rail-body" id="railBody">
+          {accessLoaded && <DailyOverview vpOnly={vpOnly} />}
+        </div>
       </aside>
 
       {/* MOBILE BOTTOM DOCK */}

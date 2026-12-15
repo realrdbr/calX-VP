@@ -73,7 +73,6 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const [infoAcknowledged, setInfoAcknowledged] = useState(!!user.infoAcknowledged);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isMobileMonthOpen, setIsMobileMonthOpen] = useState(false);
-  const [todayPanelCollapsed, setTodayPanelCollapsed] = useState(false);
   const [adminMode, setAdminMode] = useState(false);
   const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
   const [edgeSwipePreview, setEdgeSwipePreview] = useState<{ edge: EdgeSwipeDirection; distance: number; armed: boolean } | null>(null);
@@ -634,31 +633,6 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   }));
   const allDayHeight = Math.max(48, ...allDayBars.map(bar => (bar.lane + 1) * 44 + 8));
 
-  // Zeitabhängiges Label für die Tagesübersicht (ab 17:00 → nächster Tag, WE → Montag)
-  const SWITCH_HOUR = 17;
-  const panelTarget = useMemo(() => {
-    const now = new Date();
-    let target = new Date(now);
-    if (now.getHours() >= SWITCH_HOUR) target.setDate(target.getDate() + 1);
-    const td = target.getDay(); // 0=So, 6=Sa
-    if (td === 6) target.setDate(target.getDate() + 2);
-    else if (td === 0) target.setDate(target.getDate() + 1);
-    const isToday = target.toDateString() === now.toDateString();
-    const isTomorrow = target.getDate() === now.getDate() + 1 && target.getMonth() === now.getMonth();
-    let label = 'Heute';
-    if (!isToday) {
-      if (target.getDay() === 1 && (now.getDay() === 5 || now.getDay() === 6 || now.getDay() === 0)) label = 'Montag';
-      else if (isTomorrow) label = 'Übersicht Morgen';
-      else label = ['Sonntag','Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag'][target.getDay()];
-    }
-    return { target, label, isToday };
-  }, []);
-
-  const panelTargetKey = format(panelTarget.target, 'yyyy-MM-dd');
-  const panelTargetEvents = calendarEvents
-    .filter(event => event.date <= panelTargetKey && (event.endDate || event.date) >= panelTargetKey)
-    .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
-
   return (
     <div className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Main Content */}
@@ -701,7 +675,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
         </header>
 
         {/* Calendar Grid */}
-        <div className={`calendar-content relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col has-today-agenda`} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>
+        <div className={`calendar-content relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>
           <section className="mobile-calendar md:hidden" aria-label="Wochenübersicht">
             <div className="mobile-calendar-title">
               <div>
@@ -1023,63 +997,6 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
               </div>
             )}
           </div>
-          <aside className={`calendar-today-panel ${todayPanelCollapsed ? 'is-collapsed' : ''}`} aria-label="Tagesübersicht">
-            <header className="calendar-today-heading">
-              <div className="calendar-today-heading-top">
-                <span>{panelTarget.label}</span>
-                <button
-                  type="button"
-                  className="calendar-today-collapse"
-                  onClick={() => setTodayPanelCollapsed(c => !c)}
-                  aria-expanded={!todayPanelCollapsed}
-                  aria-label={todayPanelCollapsed ? 'Tagesübersicht einblenden' : 'Tagesübersicht ausblenden'}
-                  title={todayPanelCollapsed ? 'Einblenden' : 'Ausblenden'}
-                >
-                  <svg viewBox="0 0 24 24" className="collapse-icon"><path d="M9 18l6-6-6-6"/></svg>
-                </button>
-              </div>
-              <strong>{format(panelTarget.target, 'EEEE, d. MMMM', { locale: de })}</strong>
-            </header>
-            {!todayPanelCollapsed && (
-            <>
-            {loading ? (
-              <p className="calendar-today-empty">calle lädt …</p>
-            ) : panelTargetEvents.length ? (
-              <div className="calendar-today-list">
-                {panelTargetEvents.map(event => {
-                  const categoryName = categories.find(category => category.id === event.type)?.name;
-                  return (
-                    <button
-                      key={event.id}
-                      type="button"
-                      className="calendar-today-event"
-                      style={{ borderLeftColor: getEventTypeStyle(event.type).backgroundColor }}
-                      onClick={() => openEditEventModal(event)}
-                    >
-                      <span className="calendar-today-time">
-                        {event.startTime
-                          ? `${event.startTime}${event.endTime ? `–${event.endTime}` : ''}`
-                          : 'Ganztägig'}
-                      </span>
-                      <strong>{event.title}</strong>
-                      <span className="calendar-today-course">
-                        {getEventCourseName(event)}{categoryName ? ` · ${categoryName}` : ''}
-                      </span>
-                      {event.completed && <span className="calendar-today-completed">Erledigt</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="calendar-today-empty">Keine Termine eingetragen.</p>
-            )}
-            {/* VP-Stundenplan (wird über VP-API geladen, hier als Platzhalter) */}
-            <div className="calendar-today-vp">
-              <h3 className="calendar-today-vp-title">Stundenplan</h3>
-            </div>
-            </>
-            )}
-          </aside>
         </div>
       </div>
 

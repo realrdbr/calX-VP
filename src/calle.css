@@ -678,35 +678,19 @@
 .mobile-calendar { display: none; }
 .calendar-today-panel { display: none; }
 
-@media (min-width: 1600px) {
-  .calendar-content.has-today-agenda .calendar-month-grid { margin: 0; }
-  .calendar-content.has-today-agenda {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 280px;
-    align-items: start;
-    gap: 20px;
-    padding: 18px 20px 24px;
-  }
-  .desktop-calendar { min-width: 0; min-height: 0; flex: none; }
-  .calendar-content.has-today-agenda > .desktop-calendar { position: relative; z-index: 1; }
-  .desktop-calendar > div[class*="min-w-"] { min-width: 0; margin: 0; }
+/* Tagesübersicht lebt jetzt in der rechten Leiste (AccountShell) und ist auf allen Seiten sichtbar. */
+.app-shell > aside.rail:not(.collapsed) { width: 280px; }
+.app-shell > .rail .rail-body { width: 100%; }
+.rail .calendar-today-panel { display: grid; min-width: 0; align-content: start; gap: 14px; }
+.calendar-today-nav { display: flex; gap: 4px; }
+.calendar-today-nav button { display: grid; width: 26px; height: 26px; place-items: center; border: 1px solid var(--cal-border); border-radius: 50%; background: var(--cal-surface); color: var(--cal-muted); cursor: pointer; }
+.calendar-today-nav button:hover { background: var(--cal-field); color: var(--cal-text); }
+.calendar-today-nav svg { width: 14px; height: 14px; }
+@media (min-width: 901px) and (max-width: 1180px) {
+  .app-shell > aside.rail:not(.collapsed) { width: 236px; }
+}
+@media (min-width: 1280px) {
   .desktop-calendar .calendar-week { min-width: 0; }
-  .calendar-today-panel {
-    position: sticky;
-    z-index: 21;
-    top: 12px;
-    display: grid;
-    min-width: 0;
-    max-height: calc(100dvh - 112px);
-    align-content: start;
-    gap: 14px;
-    overflow: auto;
-    padding: 18px;
-    border: 1px solid var(--cal-border);
-    border-radius: 18px;
-    background: var(--cal-surface);
-    box-shadow: 0 8px 26px #00000008;
-  }
 }
 
 .calendar-today-heading { display: grid; gap: 4px; }
@@ -730,9 +714,11 @@
 .calendar-today-vp-hint { margin: 0; padding: 10px; border-radius: 10px; background: var(--cal-bg); color: var(--cal-muted); font-size: 12px; line-height: 1.4; }
 .mobile-month-name { font-size: 20px; font-weight: 750; letter-spacing: -.02em; }
 .calendar-today-list { display: grid; gap: 8px; }
-.calendar-today-event { display: grid; gap: 4px; padding: 10px 11px; border: 1px solid var(--cal-border); border-left: 3px solid var(--cal-pink); border-radius: 10px; background: var(--cal-bg); color: var(--cal-text); font: inherit; text-align: left; cursor: pointer; transition: transform .16s ease, box-shadow .16s ease; }
-.calendar-today-event:hover { transform: translateY(-1px); box-shadow: 0 5px 14px #00000012; }
+.calendar-today-event { display: grid; gap: 4px; padding: 10px 11px; border: 1px solid var(--cal-border); border-left: 3px solid var(--cal-pink); border-radius: 10px; background: var(--cal-bg); color: var(--cal-text); font: inherit; text-align: left; }
 .calendar-today-event strong { overflow-wrap: anywhere; font-size: 13px; }
+.calendar-today-lesson { display: grid; gap: 4px; padding: 10px 11px; border: 1px solid var(--cal-border); border-left: 3px solid var(--cal-pink); border-radius: 10px; background: var(--cal-bg); color: var(--cal-text); }
+.calendar-today-lesson strong { overflow-wrap: anywhere; font-size: 13px; }
+.calendar-today-lesson.is-cancelled strong { opacity: .62; text-decoration: line-through; }
 .calendar-today-time, .calendar-today-course, .calendar-today-completed { color: var(--cal-muted); font-size: 11px; }
 .calendar-today-time { font-weight: 750; }
 .calendar-today-completed { color: #15803d; }
@@ -852,12 +838,6 @@
   .cal-modal .event-view-completion,
   .cal-modal .event-view-notes,
   .cal-modal .event-view-attachments { padding: 12px; border-radius: 14px; }
-}
-
-/* Keep the calendar's side agenda out of the way until both columns fit. */
-@media (min-width: 1280px) and (max-width: 1599px) {
-  .calendar-content.has-today-agenda { display: block; padding: 18px 20px 24px; }
-  .calendar-today-panel { display: none !important; }
 }
 
 /* Settings content fills the actual account content column instead of a narrow centered card. */
@@ -1209,7 +1189,7 @@ input:-webkit-autofill:focus {
   .account-shell-content { padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
   .app-shell > .app-main > .calle-settings-page { width:100%; min-width:0; height:100%; min-height:0; overflow-x:hidden; }
   .app-shell > .app-main .calle-settings-wrap { width:min(100%,760px); min-width:0; padding:16px 14px calc(112px + env(safe-area-inset-bottom)); }
-  .app-shell > .app-main .calle-set-tabs { display:flex; width:100%; min-width:0; }
+  .app-shell > .app-main .calle-set-tabs { min-width: 0; }
   .app-shell > .app-main .calle-pin-fields,
   .app-shell > .app-main .calle-pin-fields input { width:100%; min-width:0; }
   .app-shell > .app-main .calle-set-card { min-width:0; }
@@ -1478,13 +1458,35 @@ input:-webkit-autofill:focus {
   .calle-set-actions .calle-err { width: 100%; text-align: center; }
 }
 
-/* Keep every settings section reachable on narrow and medium screens. */
+/* Keep every settings section reachable: one horizontal scrollable bar on narrow screens. */
 @media (max-width: 1100px) {
-  .calle-set-tabs { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; overflow: visible; }
-  .calle-set-tab { width: 100%; min-width: 0; min-height: 38px; padding: 8px 7px; white-space: normal; line-height: 1.2; }
+  .calle-set-tabs {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .calle-set-tabs::-webkit-scrollbar { display: none; }
+  .calle-set-tab {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 0;
+    min-height: 38px;
+    padding: 8px 12px;
+    white-space: nowrap;
+    scroll-snap-align: start;
+  }
 }
 @media (max-width: 380px) {
-  .calle-set-tabs { grid-template-columns: minmax(0, 1fr); }
+  .calle-set-tabs { padding: 3px; }
+  .calle-set-tab { padding: 8px 10px; }
 }
 @media (min-width: 1200px) {
   .vp-only-settings-card { width: min(100%, 980px); }

@@ -255,16 +255,6 @@ export async function deleteEvent(id: string) {
   return result;
 }
 
-export async function submitFeedback(username: string, text: string) {
-  const res = await fetch(`${getApiUrl()}/api/feedback`, {
-    method: 'POST',
-    headers: getHeaders(),
-    body: JSON.stringify({ username, text }),
-  });
-  if (!res.ok) throw new Error('Failed to submit feedback');
-  return res.json();
-}
-
 export async function fetchCourses() {
   const res = await fetch(`${getApiUrl()}/api/courses`, { headers: getHeaders() });
   return res.json();

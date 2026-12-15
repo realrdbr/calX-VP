@@ -54,7 +54,6 @@ import {
   dbGetCalendarIpLoginLockRemaining,
   dbCleanupExpiredLoginAttempts,
   dbGetEventById,
-  dbCreateFeedback,
   dbGetCourses,
   dbSaveCourse,
   dbDeleteCourse,
@@ -68,6 +67,7 @@ import {
   generateSessionToken,
   verifySessionToken,
   getSessionUsername,
+  getVpOnlySessionUsername,
   deleteSessionToken,
   deleteUserSessions,
   dbGetAdmins,
@@ -75,6 +75,8 @@ import {
   dbAddAdmin,
   dbRemoveAdmin
 } from './server/db';
+import { get_week_plans_for_page } from './server/vp/data';
+import { monday } from './server/vp/date';
 
 function sanitizeUser(user: any) {
   if (!user) return null;
@@ -905,17 +907,6 @@ async function startServer() {
     res.json(updated);
   });
 
-  app.post('/api/feedback', requireAuth, async (req, res) => {
-    const { username, text } = req.body;
-    if (typeof text !== 'string' || text.trim().length === 0 || text.length > 5000) {
-      return res.status(400).json({ error: 'Das Feedback ist ungültig oder zu lang.' });
-    }
-    const currentUser = (req as any).authenticatedUser;
-    const newFeedback = { id: uuidv4(), username: currentUser || username, text, date: new Date().toISOString() };
-    const saved = await dbCreateFeedback(newFeedback);
-    res.status(201).json(saved);
-  });
-
   // File Upload API Route (Saves files to disk instead of DB, max 10MB)
   app.post('/api/upload', requireWriteAuth, async (req, res) => {
     try {
@@ -1236,6 +1227,56 @@ async function startServer() {
       const data = await vpResponse.json() as { freeRooms?: (string | number)[] };
       res.json({ rooms: (data.freeRooms || []).map(String) });
     } catch (err) { console.error('Free rooms fetch failed:', err); res.status(502).json({ error: 'Service unreachable.' }); }
+  });
+
+  // Daily VP schedule for the shared daily overview (calendar sessions and VP-only sessions).
+  app.get('/api/vp-day', async (req, res) => {
+    const date = String(req.query.date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ error: 'Ungültiges Datum.' });
+    }
+    let username = '';
+    let vpOnlySession = false;
+    for (const candidate of cookieTokens(req)) {
+      const calendarUser = await getSessionUsername(candidate);
+      if (calendarUser) {
+        const calendarAccount = await dbGetUser(calendarUser);
+        if (calendarAccount && calendarAccount.status !== 'BLOCKED') { username = calendarUser; break; }
+      }
+      const vpOnlyUser = await getVpOnlySessionUsername(candidate);
+      if (vpOnlyUser) { username = vpOnlyUser; vpOnlySession = true; break; }
+    }
+    if (!username) return res.status(401).json({ error: 'Nicht authentifiziert (Session-Token fehlt).' });
+    try {
+      const user = await dbGetUser(username);
+      const accountClass = String(user?.className || '').trim();
+      const plans = await get_week_plans_for_page(monday(date));
+      const plan = (plans.get(date) ?? null) as Record<string, any> | null;
+      const classes = Object.keys(plan?.klassen ?? {});
+      const normalized = accountClass.toLocaleLowerCase('de');
+      let className = classes.find(name => name.toLocaleLowerCase('de') === normalized) ?? null;
+      if (!className) {
+        const grade = normalized.match(/^\s*(\d+)/)?.[1];
+        const gradeClasses = grade ? classes.filter(name => new RegExp(`^${grade}(?:\\D|$)`, 'i').test(name)) : [];
+        className = gradeClasses.find(name => name.toLowerCase() === `${grade}a`) ?? gradeClasses[0] ?? classes[0] ?? null;
+      }
+      const classItem = className ? plan?.klassen?.[className] : null;
+      res.json({
+        className,
+        plan: plan ? {
+          zeitstempel: plan.zeitstempel ?? null,
+          zeitplan: plan.zeitplan ?? null,
+          zusatzinfo: plan.zusatzinfo ?? null,
+          unterrichtsfrei: Boolean(plan.unterrichtsfrei)
+            || (Array.isArray(plan.freieTage) && plan.freieTage.includes(date)),
+          stunden: classItem?.stunden ?? {},
+          kurse: classItem?.kurse ?? {},
+        } : null,
+      });
+    } catch (err) {
+      console.error('VP-Tagesplan konnte nicht geladen werden:', err);
+      res.status(502).json({ error: 'Der Stundenplan konnte nicht geladen werden.' });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

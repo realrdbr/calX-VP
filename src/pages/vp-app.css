@@ -418,8 +418,10 @@
   .vp-page-subnav { display: none; }
   .vp-page-content { gap: 10px; padding: 10px 12px calc(140px + env(safe-area-inset-bottom)); }
   .vp-card { padding: 14px; border-radius: 16px; }
-  .vp-settings-card { border-radius: 20px; }
-  .vp-collapse-trigger { min-height: 34px; }
+  .vp-settings-card { border-radius: 20px; padding: 12px 14px; gap: 10px; }
+  .vp-collapse-trigger { min-height: 0; padding: 0; }
+  .vp-settings-card .vp-card-heading strong { font-size: 16px; }
+  .vp-settings-card .vp-eyebrow { margin-bottom: 2px; }
 
   .vp-vp-toolbar {
     display: grid;
@@ -499,16 +501,6 @@
   .vp-mobile-tab.is-active > strong { color: #fff; }
   .vp-mobile-tab.is-all { display: grid; width: 42px; flex: none; place-items: center; }
   .vp-mobile-tab.is-all svg { width: 17px; height: 17px; }
-  .vp-mobile-tab-dot {
-    position: absolute;
-    top: 4px;
-    right: 7px;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--vp-accent);
-  }
-  .vp-mobile-tab-dot, .vp-mobile-tab.is-active .vp-mobile-tab-dot { background: #18181b; }
 
   .vp-mobile-meta {
     display: flex;
