@@ -5,9 +5,9 @@ import {
 } from './web-utils.ts';
 import {
   LessonsByPeriod, TimetableClass, TimetableLesson, TimetablePlan, WeekPlans,
-  dateFromKey, detailSignature, entriesOfWeek, formatDate, formatTimestamp,
+  dateFromKey, detailSignature, entriesOfWeek, formatDate,
   formatTuple, getAbWeekLabel as abWeek, hasValue, isCancelled, latestTimestampText,
-  naturalCompare, parseTimestamp, renderDayInfoMarker, renderLessonCell, renderLessonDetails,
+  naturalCompare, renderDayInfoMarker, renderLessonCell, renderLessonDetails,
   renderPopupPositioningScript, renderWeekNavigation as scheduleNavigation,
   weekTitle, weekVersion,
 } from './schedule-utils.ts';
@@ -282,9 +282,7 @@ export function renderWeekTable(
     const todayClass = date.getDay() > 0 && date.getDay() < 6 && key === new Date().toLocaleDateString('sv-SE')
       ? ' class="day-head--today"' : '';
     const free = plan?.unterrichtsfrei ? '<small class="day-free-label">Unterrichtsfrei</small>' : '';
-    const planTimestamp = parseTimestamp(plan?.zeitstempel);
-    const timestamp = planTimestamp ? `<small>Planstand: ${escapeHtml(formatTimestamp(planTimestamp))}</small>` : '';
-    return `<th${todayClass} data-plan-date="${key}">${renderDayInfoMarker(plan)}<div class="day-head-marker"><span>${dayName}</span><small>${formatDate(date)}</small>${free}${timestamp}</div></th>`;
+    return `<th${todayClass} data-plan-date="${key}">${renderDayInfoMarker(plan)}<div class="day-head-marker"><span>${dayName}</span><small>${formatDate(date)}</small>${free}</div></th>`;
   }).join('');
   const periods = Array.from({ length: maxPeriod }, (_, index) => index + 1).filter(period => !blockMode || period % 2 === 1);
   const rows = periods.map(period => {
@@ -349,7 +347,7 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
     void params;
   }
   const pageTitle = weekTitle(week);
-  const timestamp = latestTimestampText(week);
+  const planstand = latestTimestampText(week);
   const version = weekVersion(week);
   const navigation = renderPlanWeekNavigation(selectedDate, options.selectedClass ?? null, filtersActive, blockMode);
   const safeVersion = JSON.stringify(version).replace(/</g, '\\u003c');
@@ -993,7 +991,7 @@ export function renderPlanPage(selectedDate: Date, options: PlanPageOptions = {}
             .filter-preset-select { min-height:32px; padding-inline:4px; font-size:.7rem; }
             .filter-preset-action { min-height:32px !important; padding-inline:6px !important; font-size:.68rem !important; }
         }
-    </style></head><body><main><header class="topbar"><div class="brand"><h1>Vertretungsplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel"><div class="selected-week-label">Ausgewählte Woche: <strong>${escapeHtml(pageTitle || `${formatDate(selectedDate, true)} ${abWeek(selectedDate)}`)}</strong></div>${navigation}<div class="meta">Neuester Planstand: ${escapeHtml(timestamp === 'unbekannt' ? 'Keine Plandaten verfügbar' : timestamp)}</div></section>${content}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}${renderPopupPositioningScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-class-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));</script>${presetScript}${versionScript}</body></html>`;
+    </style></head><body><main><header class="topbar"><div class="brand"><h1>Vertretungsplan</h1>${renderIdentity(options.sessionUsername)}</div>${renderNavigation(options, nonce)}</header><section class="panel">${navigation}</section>${content}${planstand !== 'unbekannt' ? `<p class="planstand" style="margin:10px 4px 0;color:var(--muted);font-size:12px;text-align:right">Planstand ${escapeHtml(planstand)}</p>` : ''}</main>${renderThemeScript(nonce)}${renderTodayMarkerScript(nonce)}${renderPopupPositioningScript(nonce)}<script nonce="${escapeHtml(nonce)}">document.querySelector('[data-plan-class-select]')?.addEventListener('change',event=>window.location.assign(event.currentTarget.value));</script>${presetScript}${versionScript}</body></html>`;
 }
 
 function renderIdentity(username?: string | null): string {

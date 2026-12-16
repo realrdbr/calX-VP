@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormE
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addDays, addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Minus, Plus } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Settings, X } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import FreeRoomsPicker from '../components/FreeRoomsPicker';
@@ -381,6 +381,121 @@ function allRooms(...plans: Array<Record<string, VpPlan | null> | VpPlan[] | und
   return [...rooms].sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
 }
 
+type VpEntityKind = 'class' | 'teacher' | 'room';
+interface VpEntityTarget { kind: VpEntityKind; value: string; }
+
+function vpAbWeek(date: Date): string {
+  return getISOWeek(date) % 2 === 0 ? 'A-Woche' : 'B-Woche';
+}
+
+function collectPlanClasses(...sources: Array<Record<string, VpPlan | null> | readonly (VpPlan | null)[] | undefined>): string[] {
+  const names = new Set<string>();
+  for (const source of sources) {
+    const plans = Array.isArray(source) ? source : Object.values(source ?? {});
+    for (const plan of plans) {
+      for (const name of Object.keys(plan?.klassen ?? {})) {
+        const trimmed = name.trim();
+        if (trimmed) names.add(trimmed);
+      }
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
+}
+
+const EMPTY_PLACEHOLDERS = new Set(['', '-', '--', '---', '–', '—']);
+
+function collectPlanTeachers(...sources: Array<Record<string, VpPlan | null> | readonly (VpPlan | null)[] | undefined>): string[] {
+  const names = new Set<string>();
+  const add = (value: unknown) => {
+    const trimmed = String(value ?? '').trim();
+    if (!trimmed || EMPTY_PLACEHOLDERS.has(trimmed) || ['lehrkräfte', 'lehrkraft'].includes(trimmed.toLocaleLowerCase('de'))) return;
+    names.add(trimmed);
+  };
+  for (const source of sources) {
+    const plans: Array<VpPlan | null> = Array.isArray(source)
+      ? source as Array<VpPlan | null>
+      : Object.values((source ?? {}) as Record<string, VpPlan | null>);
+    for (const plan of plans) {
+      for (const name of Object.keys(plan?.lehrer ?? {})) add(name);
+      for (const item of Object.values(plan?.klassen ?? {})) {
+        for (const lessons of Object.values(item.stunden ?? {})) {
+          for (const lesson of lessons) for (const name of lesson.lehrer ?? []) add(name);
+        }
+      }
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
+}
+
+function getLessonTeacher(item: VpPlanItem | undefined, lesson: VpLesson, cancelled: boolean): { teacherText: string; teacherCancelled: boolean } {
+  const direct = (lesson.lehrer ?? []).map(value => String(value ?? '').trim()).filter(value => !EMPTY_PLACEHOLDERS.has(value));
+  if (direct.length) return { teacherText: direct.join(', '), teacherCancelled: false };
+  const course = item?.kurse?.[String(lesson.kursnummer ?? '')];
+  const courseTeacher = String(course?.lehrer ?? '').trim();
+  if (!cancelled && courseTeacher && !EMPTY_PLACEHOLDERS.has(courseTeacher)) {
+    return { teacherText: courseTeacher, teacherCancelled: true };
+  }
+  return { teacherText: '', teacherCancelled: false };
+}
+
+function VpEntitySelect({
+  current,
+  classes,
+  teachers,
+  rooms,
+  onSelect,
+}: {
+  current: VpEntityTarget | null;
+  classes: readonly string[];
+  teachers: readonly string[];
+  rooms: readonly string[];
+  onSelect: (target: VpEntityTarget) => void;
+}) {
+  const encode = (kind: VpEntityKind, value: string) => `${kind}:${value}`;
+  const ensure = (items: readonly string[], currentValue?: string) =>
+    currentValue && !items.includes(currentValue) ? [currentValue, ...items] : [...items];
+  const classList = ensure(classes, current?.kind === 'class' ? current.value : undefined);
+  const teacherList = ensure(teachers, current?.kind === 'teacher' ? current.value : undefined);
+  const roomList = ensure(rooms, current?.kind === 'room' ? current.value : undefined);
+  const selected = current ? encode(current.kind, current.value) : '';
+  const placeholder = current?.kind === 'teacher' ? 'Lehrkraft auswählen' : current?.kind === 'room' ? 'Raum auswählen' : 'Klasse auswählen';
+  return (
+    <label className="vp-entity-select">
+      <select
+        aria-label="Klasse, Lehrkraft oder Raum auswählen"
+        value={selected}
+        onChange={event => {
+          const raw = event.target.value;
+          const separator = raw.indexOf(':');
+          if (separator < 1) return;
+          const kind = raw.slice(0, separator) as VpEntityKind;
+          const value = raw.slice(separator + 1);
+          if (kind === current?.kind && value === current.value) return;
+          onSelect({ kind, value });
+        }}
+      >
+        {!selected && <option value="">{placeholder}</option>}
+        {classList.length > 0 && (
+          <optgroup label="Klassen">
+            {classList.map(name => <option key={`class:${name}`} value={encode('class', name)}>Klasse {name}</option>)}
+          </optgroup>
+        )}
+        {teacherList.length > 0 && (
+          <optgroup label="Lehrkräfte">
+            {teacherList.map(name => <option key={`teacher:${name}`} value={encode('teacher', name)}>Lehrer {name}</option>)}
+          </optgroup>
+        )}
+        {roomList.length > 0 && (
+          <optgroup label="Räume">
+            {roomList.map(name => <option key={`room:${name}`} value={encode('room', name)}>Raum {name}</option>)}
+          </optgroup>
+        )}
+      </select>
+      <ChevronDown aria-hidden="true" />
+    </label>
+  );
+}
+
 function ScheduleTable({
   plans,
   selected,
@@ -519,6 +634,11 @@ function ScheduleTable({
   if (!days.length || !days.some(day => plans[day])) {
     return <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>;
   }
+  const planTimestamp = days
+    .map(day => plans[day]?.zeitstempel)
+    .filter((value): value is string => Boolean(value) && !Number.isNaN(Date.parse(value!)))
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  const planstand = formatTimestamp(planTimestamp);
 
   return (
     <>
@@ -569,13 +689,6 @@ function ScheduleTable({
 
         {!showWeekOnMobile && activeMobileDay && (
           <div className="vp-mobile-day-body" key={activeMobileDay}>
-            <div className="vp-mobile-meta">
-              <strong>{dateLabel(activeMobileDay, true)}</strong>
-              {plans[activeMobileDay]?.zeitstempel && (
-                <span>Stand {formatTimestamp(plans[activeMobileDay]?.zeitstempel)}</span>
-              )}
-            </div>
-
             {plans[activeMobileDay]?.unterrichtsfrei && (
               <p className="vp-mobile-note">An diesem Tag ist unterrichtsfrei.</p>
             )}
@@ -592,11 +705,13 @@ function ScheduleTable({
                   return (
                     <div className="vp-mobile-row is-free" key={period}>
                       <span className="vp-m-blk">{labelNum}</span>
-                      <FreeRoomsPicker
-                        date={activeMobileDay}
-                        hours={periodHours(period)}
-                        lead={<span className="vp-m-free">Frei</span>}
-                      />
+                      {mode === 'class'
+                        ? <FreeRoomsPicker
+                          date={activeMobileDay}
+                          hours={periodHours(period)}
+                          lead={<span className="vp-m-free">Frei</span>}
+                        />
+                        : <span className="vp-m-free">Frei</span>}
                     </div>
                   );
                 }
@@ -608,32 +723,37 @@ function ScheduleTable({
                       const status = lessonStatus(lesson);
                       const cancelled = status === 'Ausfall';
                       const subject = lessonDisplaySubject(item, lesson);
-                      const teacherText = (lesson.lehrer ?? []).join(', ');
+                      const { teacherText, teacherCancelled } = mode === 'teacher'
+                        ? { teacherText: '', teacherCancelled: false }
+                        : getLessonTeacher(item, lesson, cancelled);
                       const classText = mode === 'teacher' && lesson.klassen?.length ? lesson.klassen.join(', ') : '';
                       const timeText = showTimes && (lesson.beginn || lesson.ende) ? `${lesson.beginn ?? ''}–${lesson.ende ?? ''}` : '';
                       const fallbackChange = Boolean(lesson.änderung && !lesson.fachänderung && !lesson.lehreränderung && !lesson.raumänderung && !lesson.klassenänderung);
                       const subjectChanged = !cancelled && Boolean(lesson.fachänderung || fallbackChange);
-                      const teacherChanged = !cancelled && Boolean(lesson.lehreränderung);
+                      const teacherChanged = !cancelled && !teacherCancelled && Boolean(lesson.lehreränderung);
                       const roomChanged = !cancelled && Boolean(lesson.raumänderung);
                       const classChanged = !cancelled && Boolean(lesson.klassenänderung);
                       const roomText = (lesson.räume ?? []).join(', ');
+                      const inlineInfo = Boolean(lesson.info?.trim()) && teacherCancelled;
+                      const expandableInfo = Boolean(lesson.info?.trim()) && !inlineInfo;
+                      const rowFreeRooms = freeBlock && index === items.length - 1 && mode === 'class';
                       const infoKey = `lesson:${activeMobileDay}:${period}:${index}:${subject}`;
                       const isInfoOpen = openInfoKey === infoKey;
 
                       return (
                         <div
-                          className={`vp-mobile-row ${status.toLowerCase()}${lesson.info ? ' has-info' : ''}${isInfoOpen ? ' is-open' : ''}`}
+                          className={`vp-mobile-row ${status.toLowerCase()}${expandableInfo ? ' has-info' : ''}${inlineInfo ? ' has-inline-info' : ''}${isInfoOpen ? ' is-open' : ''}`}
                           key={`${period}-${index}-${subject}`}
-                          role={lesson.info ? 'button' : undefined}
-                          tabIndex={lesson.info ? 0 : undefined}
-                          aria-expanded={lesson.info ? isInfoOpen : undefined}
+                          role={expandableInfo ? 'button' : undefined}
+                          tabIndex={expandableInfo ? 0 : undefined}
+                          aria-expanded={expandableInfo ? isInfoOpen : undefined}
                           onClick={event => {
-                            if (!lesson.info) { setOpenInfoKey(null); return; }
+                            if (!expandableInfo) { setOpenInfoKey(null); return; }
                             event.stopPropagation();
                             setOpenInfoKey(current => current === infoKey ? null : infoKey);
                           }}
                           onKeyDown={event => {
-                            if (lesson.info && (event.key === 'Enter' || event.key === ' ')) {
+                            if (expandableInfo && (event.key === 'Enter' || event.key === ' ')) {
                               event.preventDefault();
                               setOpenInfoKey(current => current === infoKey ? null : infoKey);
                             }
@@ -644,33 +764,31 @@ function ScheduleTable({
                             <div className="vp-m-subj">
                               <strong className={cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : undefined}>{subject}</strong>
                             </div>
-                            {(teacherText || classText || timeText) && (
+                            {(teacherText || classText || timeText || inlineInfo) && (
                               <small className="vp-m-meta">
-                                {teacherText && <span className={teacherChanged ? 'is-changed' : undefined}>{teacherText}</span>}
+                                {teacherText && <span className={teacherCancelled ? 'is-teacher-cancelled' : teacherChanged ? 'is-changed' : undefined}>{teacherText}</span>}
+                                {inlineInfo && <span className="vp-m-info-inline">{lesson.info}</span>}
                                 {classText && <span className={classChanged ? 'is-changed' : undefined}>{classText}</span>}
                                 {timeText && <span>{timeText}</span>}
                               </small>
                             )}
-                            {lesson.info && isInfoOpen && <p className="vp-m-info">{lesson.info}</p>}
+                            {expandableInfo && isInfoOpen && <p className="vp-m-info">{lesson.info}</p>}
                           </div>
-                          {roomText && (
-                            <div className="vp-m-room">
-                              <b className={roomChanged ? 'is-changed' : undefined}>{roomText}</b>
+                          {(roomText || rowFreeRooms) && (
+                            <div className={`vp-m-room${rowFreeRooms ? ' has-picker' : ''}`}>
+                              {roomText && <b className={roomChanged ? 'is-changed' : undefined}>{roomText}</b>}
+                              {rowFreeRooms && (
+                                <FreeRoomsPicker
+                                  date={activeMobileDay}
+                                  hours={periodHours(period)}
+                                  lead={<span className="vp-m-free">Frei</span>}
+                                />
+                              )}
                             </div>
                           )}
                         </div>
                       );
                     })}
-                    {freeBlock && (
-                      <div className="vp-mobile-row is-free is-followup">
-                        <span className="vp-m-blk" aria-hidden="true" />
-                        <FreeRoomsPicker
-                          date={activeMobileDay}
-                          hours={periodHours(period)}
-                          lead={<span className="vp-m-free">Frei</span>}
-                        />
-                      </div>
-                    )}
                   </Fragment>
                 );
               })}
@@ -698,7 +816,6 @@ function ScheduleTable({
                 <th key={day} className={day === todayKey ? 'is-today' : ''}>
                   <span>{dateLabel(day)}</span>
                   {plans[day]?.unterrichtsfrei && <small>Unterrichtsfrei</small>}
-                  {plans[day]?.zeitstempel && <small>Planstand {formatTimestamp(plans[day]?.zeitstempel)}</small>}
                   {plans[day]?.zusatzinfo && (
                     <details className="vp-day-info" open={openInfoKey === `day:${day}`}>
                       <summary aria-label="Zusatzinfo" onClick={event => { event.preventDefault(); event.stopPropagation(); setOpenInfoKey(current => current === `day:${day}` ? null : `day:${day}`); }}>i</summary>
@@ -724,22 +841,26 @@ function ScheduleTable({
                         const status = lessonStatus(lesson);
                         const cancelled = status === 'Ausfall';
                         const subject = lessonDisplaySubject(entry.item, lesson);
-                        const teacherText = (lesson.lehrer ?? []).join(', ');
+                        const { teacherText, teacherCancelled } = mode === 'teacher'
+                          ? { teacherText: '', teacherCancelled: false }
+                          : getLessonTeacher(entry.item, lesson, cancelled);
                         const classText = mode === 'teacher' && lesson.klassen?.length ? lesson.klassen.join(', ') : '';
                         const roomText = (lesson.räume ?? []).join(', ');
                         const fallbackChange = Boolean(lesson.änderung && !lesson.fachänderung && !lesson.lehreränderung && !lesson.raumänderung && !lesson.klassenänderung);
                         const subjectChanged = !cancelled && Boolean(lesson.fachänderung || fallbackChange);
-                        const teacherChanged = !cancelled && Boolean(lesson.lehreränderung);
+                        const teacherChanged = !cancelled && !teacherCancelled && Boolean(lesson.lehreränderung);
                         const roomChanged = !cancelled && Boolean(lesson.raumänderung);
                         const classChanged = !cancelled && Boolean(lesson.klassenänderung);
+                        const inlineInfo = Boolean(lesson.info?.trim()) && teacherCancelled;
                         const infoKey = `lesson:${day}:${period}:${index}:${subject}`;
                         return (
                         <details className={`vp-lesson ${status.toLowerCase()}${openInfoKey === infoKey && lessonPopupPosition ? ' has-fixed-popup' : ''}`} key={`${period}-${index}-${subject}`} open={openInfoKey === infoKey}>
                           <summary onClick={event => { event.preventDefault(); if (openInfoKey === infoKey) { setOpenInfoKey(null); setLessonPopupPosition(null); return; } const rect = event.currentTarget.getBoundingClientRect(); const width = Math.min(280, window.innerWidth - 24); const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)); const below = Math.max(0, window.innerHeight - rect.bottom - 16); const above = Math.max(0, rect.top - 16); const openAbove = below < 160 && above > below; const maxHeight = Math.max(80, Math.min(280, openAbove ? above : below)); const top = openAbove ? Math.max(12, rect.top - maxHeight - 4) : Math.min(rect.bottom + 4, window.innerHeight - maxHeight - 12); setLessonPopupPosition({ top, left, maxHeight }); setOpenInfoKey(infoKey); }}>
                             <strong className={cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : undefined}>{subject}</strong>
-                            {(teacherText || classText || roomText) && (
+                            {(teacherText || classText || roomText || inlineInfo) && (
                               <span className="vp-lesson-meta">
-                                {teacherText && <span className={teacherChanged ? 'is-changed' : undefined}>{teacherText}</span>}
+                                {teacherText && <span className={teacherCancelled ? 'is-teacher-cancelled' : teacherChanged ? 'is-changed' : undefined}>{teacherText}</span>}
+                                {inlineInfo && <span className="vp-m-info-inline">{lesson.info}</span>}
                                 {classText && <span className={classChanged ? 'is-changed' : undefined}>{classText}</span>}
                                 {roomText && <span className={roomChanged ? 'is-changed' : undefined}>{roomText}</span>}
                               </span>
@@ -756,14 +877,7 @@ function ScheduleTable({
                         </details>
                         );
                       })}
-                      {freeBlock && (
-                        <FreeRoomsPicker
-                          date={day}
-                          hours={periodHours(period)}
-                          lead={<span className="vp-cell-free">Frei</span>}
-                          className="vp-cell-free-rooms"
-                        />
-                      )}
+                      {freeBlock && <span className="vp-cell-free">Frei</span>}
                     </td>
                   );
                 })}
@@ -772,6 +886,7 @@ function ScheduleTable({
           </tbody>
         </table>
       </div>
+      {planstand && <p className="vp-planstand">Planstand {planstand}</p>}
     </>
   );
 }
@@ -780,29 +895,27 @@ function WeekControls({
   date,
   onChange,
   children,
-  rangeLabel = false,
 }: {
   date: Date;
   onChange: (offset: number) => void;
   children?: ReactNode;
-  rangeLabel?: boolean;
 }) {
   const shortDate = (value: Date) => format(value, 'dd. MMM yy', { locale: de }).replace(/(\p{L})\. /u, '$1 ');
   const compactDate = (value: Date) => format(value, 'd. MMM', { locale: de });
-  const label = rangeLabel
-    ? `${shortDate(date)} - ${shortDate(addDays(date, 4))}`
-    : `KW ${getISOWeek(date)} · ${format(date, 'd. MMMM yyyy', { locale: de })}`;
-  const compactLabel = rangeLabel
-    ? `${compactDate(date)} – ${compactDate(addDays(date, 4))}`
-    : `KW ${getISOWeek(date)} · ${compactDate(date)}`;
+  const abWeek = vpAbWeek(date);
+  const label = `${shortDate(date)} – ${shortDate(addDays(date, 4))} · ${abWeek}`;
+  const compactLabel = `${compactDate(date)} – ${compactDate(addDays(date, 4))} · ${abWeek}`;
   return (
     <div className="vp-week-toolbar">
       <div className="vp-week-selector">
-        <button type="button" onClick={() => onChange(-1)} aria-label="Vorherige Woche"><ChevronLeft /></button>
-        <span className="vp-week-label"><span className="vp-week-label-full">{label}</span><span className="vp-week-label-compact">{compactLabel}</span></span>
-        <button type="button" onClick={() => onChange(1)} aria-label="Nächste Woche"><ChevronRight /></button>
+        <button type="button" className="vp-week-arrow" onClick={() => onChange(-1)} aria-label="Vorherige Woche"><ChevronLeft /></button>
+        <button type="button" className="vp-week-label" onClick={() => onChange(0)} title="Diese Woche" aria-label={`${label} · Diese Woche anzeigen`}>
+          <span className="vp-week-label-full">{label}</span>
+          <span className="vp-week-label-compact">{compactLabel}</span>
+        </button>
+        <button type="button" className="vp-week-arrow" onClick={() => onChange(1)} aria-label="Nächste Woche"><ChevronRight /></button>
       </div>
-      <button type="button" className={`vp-today-button${formatWeek(date) === formatWeek(new Date()) ? ' is-current-week' : ' is-other-week'}`} onClick={() => onChange(0)}>Diese Woche</button>
+      <button type="button" className={`vp-today-button vp-week-today${formatWeek(date) === formatWeek(new Date()) ? ' is-current-week' : ' is-other-week'}`} onClick={() => onChange(0)}>Diese Woche</button>
       {children}
     </div>
   );
@@ -1351,7 +1464,7 @@ export default function VpApp() {
 
   if (page === 'login') return <Navigate to={loginPageUrl} replace />;
   if (!sessionChecked) {
-    return <div className="vp-loading-inline" role="status">calle lädt …</div>;
+    return <div className="calle-loading is-page" role="status">calle lädt …</div>;
   }
   if (page === 'pin') {
     return (
@@ -1395,18 +1508,30 @@ export default function VpApp() {
       ?? planData?.selectedDate ?? teacherData?.date ?? roomData?.date,
   );
   const roomSchedule = page === 'rooms' && !new URLSearchParams(location.search).has('frei') && !new URLSearchParams(location.search).has('datum');
-  const pageHeading = page === 'subscriptions' ? 'Mitteilungen'
-    : page === 'teacher' ? 'Lehrkräfte'
-      : page === 'rooms' ? 'Räume' : 'Klassen';
+  const selectEntity = (target: VpEntityTarget) => {
+    const params = new URLSearchParams({ woche: formatWeek(weekDate) });
+    if (target.kind === 'class') {
+      params.set('klasse', target.value);
+      navigate(`${APP_PATH}/?${params.toString()}`);
+    } else if (target.kind === 'teacher') {
+      params.set('lehrer', target.value);
+      navigate(`${APP_PATH}/lehrer?${params.toString()}`);
+    } else {
+      params.set('raum', target.value);
+      navigate(`${APP_PATH}/raeume?${params.toString()}`);
+    }
+  };
 
   return (
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
       <main className="vp-main">
-        <header className="page-header vp-page-header">
-          <div><h1>{pageHeading}</h1></div>
-        </header>
+        {page === 'subscriptions' && (
+          <header className="page-header vp-page-header">
+            <div><h1>Mitteilungen</h1></div>
+          </header>
+        )}
         {pageError && <p className="vp-error" role="alert">{pageError}</p>}
-        {loading && !payload && <div className="vp-loading-inline" role="status">calle lädt …</div>}
+        {loading && !payload && <div className="calle-loading" role="status">calle lädt …</div>}
         {payload && page === 'plan' && planData && (
           <PlanView
             data={planData}
@@ -1415,6 +1540,7 @@ export default function VpApp() {
             showLessonTimes={showLessonTimes}
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
+            onSelectTarget={selectEntity}
             onClassChange={(className) => {
               const params = new URLSearchParams(location.search);
               params.delete('fach');
@@ -1436,6 +1562,7 @@ export default function VpApp() {
             showLessonTimes={showLessonTimes}
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
+            onSelectTarget={selectEntity}
           />
         )}
         {payload && page === 'rooms' && roomData && (
@@ -1447,6 +1574,7 @@ export default function VpApp() {
             schedule={roomSchedule}
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
+            onSelectTarget={selectEntity}
             onRetry={() => {
               if (activePayloadKey.current) payloadFetchedAt.current.delete(activePayloadKey.current);
               setReloadKey(value => value + 1);
@@ -1481,6 +1609,7 @@ function PlanView({
   onWeek,
   onQuery,
   onClassChange,
+  onSelectTarget,
   onFilter,
   onToggleFilters,
 }: {
@@ -1491,35 +1620,40 @@ function PlanView({
   onWeek: (offset: number) => void;
   onQuery: (values: Record<string, string | null>) => void;
   onClassChange: (className: string) => void;
+  onSelectTarget: (target: VpEntityTarget) => void;
   onFilter: (values: string[]) => void;
   onToggleFilters: () => void;
 }) {
   const [filterValues, setFilterValues] = useState<string[]>(data.selectedSubjects);
-  const filterDetails = useRef<HTMLDetailsElement>(null);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   useEffect(() => setFilterValues(data.selectedSubjects), [data.selectedSubjects]);
+  const closeFilterSheet = () => setFilterSheetOpen(false);
   const submitFilters = () => {
     onFilter(filterValues);
-    if (filterDetails.current) filterDetails.current.open = false;
+    closeFilterSheet();
+  };
+  const clearFilters = () => {
+    setFilterValues([]);
+    onFilter([]);
+    closeFilterSheet();
   };
   const changeClass = (className: string) => onClassChange(className);
-  const showPlus = data.adminMode ? !data.filtersActive : data.filtersActive;
-  const filterToggleLabel = data.filtersActive
-    ? 'Alle Fächer vorübergehend anzeigen'
-    : 'Gespeicherte Fachfilter vorübergehend aktivieren';
+  const pickerClasses = data.selectedClass && !data.availableClasses.includes(data.selectedClass)
+    ? [data.selectedClass, ...data.availableClasses]
+    : data.availableClasses;
 
   return (
     <div className="vp-page-content">
-      <section className="vp-card vp-vp-toolbar">
-        {data.selectedClass ? (
-          <label className="vp-title-select">
-            <select aria-label="Klasse auswählen" value={data.selectedClass} onChange={event => changeClass(event.target.value)}>
-              {data.availableClasses.map(name => <option key={name} value={name}>Klasse {name}</option>)}
-            </select>
-            <ChevronDown />
-          </label>
-        ) : <h2>Klasse auswählen</h2>}
+      <section className="vp-vp-toolbar">
+        <VpEntitySelect
+          current={data.selectedClass ? { kind: 'class', value: data.selectedClass } : null}
+          classes={pickerClasses}
+          teachers={collectPlanTeachers(data.weekPlans)}
+          rooms={allRooms(data.weekPlans)}
+          onSelect={onSelectTarget}
+        />
         <div className="vp-vp-week">
-          <WeekControls date={date} onChange={onWeek} rangeLabel />
+          <WeekControls date={date} onChange={onWeek} />
         </div>
       </section>
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
@@ -1528,32 +1662,29 @@ function PlanView({
       ) : (
         <>
           {data.subjectOptions.length > 0 && (
-            <section className="vp-card vp-filters">
-              <details ref={filterDetails}>
-                <summary>Fächer filtern</summary>
-                <div className="vp-subject-list">
-                  {data.subjectOptions.map(option => (
-                    <label key={option.key}><input type="checkbox" checked={filterValues.includes(option.label)} onChange={event => setFilterValues(current => event.target.checked ? [...current, option.label] : current.filter(item => item !== option.label))} /><span>{option.label}</span></label>
-                  ))}
-                </div>
-                <div className="vp-actions">
-                  <button type="button" onClick={submitFilters}>Filter speichern</button>
-                <button type="button" className="secondary" onClick={() => {
-                    setFilterValues([]);
-                    onFilter([]);
-                    if (filterDetails.current) filterDetails.current.open = false;
-                  }}>Filter löschen</button>
-                </div>
-              </details>
+            <section className="vp-filter-bar">
+              <div className="vp-filter-switch" role="group" aria-label="Fächeranzeige">
+                <button
+                  type="button"
+                  className={data.filtersActive ? 'is-active' : ''}
+                  aria-pressed={data.filtersActive}
+                  onClick={() => { if (!data.filtersActive) onToggleFilters(); }}
+                >Meine Kurse</button>
+                <button
+                  type="button"
+                  className={!data.filtersActive ? 'is-active' : ''}
+                  aria-pressed={!data.filtersActive}
+                  onClick={() => { if (data.filtersActive) onToggleFilters(); }}
+                >Alle Kurse</button>
+              </div>
               <button
                 type="button"
-                className="vp-filter-toggle"
-                onClick={onToggleFilters}
-                aria-label={filterToggleLabel}
-                title={`${filterToggleLabel} (bis zum Neuladen)`}
+                className="vp-filter-settings"
+                onClick={() => setFilterSheetOpen(true)}
+                aria-label="Eigene Fächer auswählen"
+                title="Eigene Fächer auswählen"
               >
-                {showPlus ? <Plus aria-hidden="true" /> : <Minus aria-hidden="true" />}
-                <span>{data.filtersActive ? 'Alle Fächer' : 'Meine Fächer'}</span>
+                <Settings aria-hidden="true" />
               </button>
             </section>
           )}
@@ -1566,6 +1697,43 @@ function PlanView({
             blockMode={blockMode}
             showTimes={showLessonTimes}
           />
+          {filterSheetOpen && (
+            <div className="vp-sheet-backdrop" role="presentation" onClick={closeFilterSheet}>
+              <section
+                className="vp-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Eigene Fächer auswählen"
+                onClick={event => event.stopPropagation()}
+              >
+                <header className="vp-sheet-head">
+                  <div>
+                    <strong>Eigene Fächer</strong>
+                    <small>Wähle die Fächer für „Meine Kurse“.</small>
+                  </div>
+                  <button type="button" className="vp-sheet-close" aria-label="Schließen" onClick={closeFilterSheet}>
+                    <X aria-hidden="true" />
+                  </button>
+                </header>
+                <div className="vp-subject-list">
+                  {data.subjectOptions.map(option => (
+                    <label key={option.key}>
+                      <input
+                        type="checkbox"
+                        checked={filterValues.includes(option.label)}
+                        onChange={event => setFilterValues(current => event.target.checked ? [...current, option.label] : current.filter(item => item !== option.label))}
+                      />
+                      <span>{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="vp-actions">
+                  <button type="button" onClick={submitFilters}>Filter speichern</button>
+                  <button type="button" className="secondary" onClick={clearFilters}>Filter löschen</button>
+                </div>
+              </section>
+            </div>
+          )}
         </>
       )}
     </div>
@@ -1579,6 +1747,7 @@ function TeacherView({
   showLessonTimes,
   onWeek,
   onQuery,
+  onSelectTarget,
 }: {
   data: TeacherPayload;
   date: Date;
@@ -1586,17 +1755,22 @@ function TeacherView({
   showLessonTimes: boolean;
   onWeek: (offset: number) => void;
   onQuery: (values: Record<string, string | null>) => void;
+  onSelectTarget: (target: VpEntityTarget) => void;
 }) {
+  const pickerTeachers = [...new Set([
+    ...data.availableTeachers.map(name => name.trim()).filter(name => name && !['lehrkräfte', 'lehrkraft'].includes(name.toLocaleLowerCase('de'))),
+    ...collectPlanTeachers(data.weekPlans, data.nextWeekPlans),
+  ])].sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
   return (
     <div className="vp-page-content">
-      <section className="vp-card vp-vp-toolbar">
-        <label className="vp-title-select">
-          <select aria-label="Lehrkraft auswählen" value={data.teacher ?? ''} onChange={event => onQuery({ lehrer: event.target.value, woche: formatWeek(date) })}>
-            <option value="">Lehrkraft auswählen</option>
-            {data.availableTeachers.filter(name => !['lehrkräfte', 'lehrkraft'].includes(name.trim().toLocaleLowerCase('de'))).map(name => <option key={name} value={name}>{name}</option>)}
-          </select>
-          <ChevronDown />
-        </label>
+      <section className="vp-vp-toolbar">
+        <VpEntitySelect
+          current={data.teacher ? { kind: 'teacher', value: data.teacher } : null}
+          classes={collectPlanClasses(data.weekPlans, data.nextWeekPlans)}
+          teachers={pickerTeachers}
+          rooms={allRooms(data.weekPlans, data.nextWeekPlans)}
+          onSelect={onSelectTarget}
+        />
         <div className="vp-vp-week">
           <WeekControls date={date} onChange={onWeek} />
         </div>
@@ -1616,6 +1790,7 @@ function RoomsView({
   onWeek,
   onQuery,
   onRetry,
+  onSelectTarget,
 }: {
   data: RoomsPayload;
   date: Date;
@@ -1625,8 +1800,21 @@ function RoomsView({
   onWeek: (offset: number) => void;
   onQuery: (values: Record<string, string | null>) => void;
   onRetry: () => void;
+  onSelectTarget: (target: VpEntityTarget) => void;
 }) {
   const rooms = useMemo(() => data.availableRooms ?? allRooms(
+    data.weekPlans,
+    data.nextWeekPlans,
+    ...(data.officialWeeklyPlans ?? []),
+    data.subjectCatalogPlans,
+  ), [data]);
+  const pickerClasses = useMemo(() => collectPlanClasses(
+    data.weekPlans,
+    data.nextWeekPlans,
+    ...(data.officialWeeklyPlans ?? []),
+    data.subjectCatalogPlans,
+  ), [data]);
+  const pickerTeachers = useMemo(() => collectPlanTeachers(
     data.weekPlans,
     data.nextWeekPlans,
     ...(data.officialWeeklyPlans ?? []),
@@ -1639,17 +1827,17 @@ function RoomsView({
     <div className="vp-page-content">
       {schedule ? (
         <>
-          <section className="vp-card vp-vp-toolbar">
-            <label className="vp-title-select">
-              <select aria-label="Raum auswählen" value={data.room ?? ''} onChange={event => onQuery({ raum: event.target.value, woche: formatWeek(date) })}>
-                <option value="">Raum auswählen</option>
-                {rooms.map(room => <option key={room} value={room}>{room}</option>)}
-              </select>
-              <ChevronDown />
-            </label>
+          <section className="vp-vp-toolbar">
+            <VpEntitySelect
+              current={data.room ? { kind: 'room', value: data.room } : null}
+              classes={pickerClasses}
+              teachers={pickerTeachers}
+              rooms={rooms}
+              onSelect={onSelectTarget}
+            />
             <div className="vp-vp-week">
               <WeekControls date={date} onChange={onWeek}>
-              <button type="button" className="vp-today-button" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
+              <button type="button" className="vp-today-button is-current-week vp-free-rooms-link" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
               </WeekControls>
               {data.missingWeekData && <small>Nicht alle Plandaten sind verfügbar.</small>}
             </div>
@@ -1661,7 +1849,7 @@ function RoomsView({
           <section className="vp-card vp-free-room-form">
             <label>Datum<input type="date" value={freeDate} onChange={event => setFreeDate(event.target.value)} /></label>
             <label>Stunde<select value={hour} onChange={event => setHour(Number(event.target.value))}>{Array.from({ length: 8 }, (_, i) => <option value={i + 1} key={i}>{i + 1}. Stunde</option>)}</select></label>
-            <button type="button" onClick={() => onQuery({ frei: '1', datum: freeDate, stunde: String(hour) })}>Freie Räume anzeigen</button>
+            <button type="button" className="secondary" onClick={() => onQuery({ frei: '1', datum: freeDate, stunde: String(hour) })}>Freie Räume anzeigen</button>
             <button type="button" className="secondary" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Zum Raumplan</button>
           </section>
 {data.loading ? <section className="vp-card vp-room-loading" aria-label="Freie Räume"><strong>Freie Räume · {data.hour}. Stunde</strong></section> : (
@@ -1672,7 +1860,6 @@ function RoomsView({
               </section>
             ) : <section className="vp-card">
               <strong>Freie Räume · {data.hour}. Stunde</strong>
-              <p className="vp-muted">{dateLabel(data.date, true)}{data.planDescription ? ` · ${data.planDescription}` : ''}</p>
               {data.freeRooms?.length ? <div className="vp-room-grid">{data.freeRooms.map(room => <span className="vp-room-card" key={room}>{room}</span>)}</div> : <p className="vp-empty">In dieser Stunde wurde kein freier Raum gefunden.</p>}
             </section>
           )}

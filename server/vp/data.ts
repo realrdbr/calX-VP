@@ -184,8 +184,20 @@ export function collect_relevant_classes(plan: { klassen: Map<string, RoomClassL
   return entries.sort(([a], [b]) => naturalSort(a, b)).map(([, item]) => item);
 }
 
+/** ALL_ROOMS is configured as JSON; entries may be numbers or room names like "101" / "A101". */
+export function normalize_room_list(allRooms: unknown[]): number[] {
+  const result: number[] = [];
+  for (const room of allRooms) {
+    const value = typeof room === 'number' ? room : extract_room_number(room);
+    if (value === null || !Number.isFinite(value) || result.includes(value)) continue;
+    result.push(value);
+  }
+  return result;
+}
+
 export function find_occupied_rooms(classes: Array<RoomClassLike>, selected_hour: number, allRooms: unknown[] = ALL_ROOMS): Set<number> {
   const occupied = new Set<number>();
+  const knownRooms = normalize_room_list(allRooms);
   for (const classItem of classes) {
     const periods = classItem.stunden instanceof Map ? [...classItem.stunden] : Object.entries(classItem.stunden ?? {}).map(([key, value]) => [Number(key), value] as const);
     for (const [period, lessons] of periods) {
@@ -199,7 +211,7 @@ export function find_occupied_rooms(classes: Array<RoomClassLike>, selected_hour
             if (interval) {
               const first = Math.min(Number(interval[1]), Number(interval[2]));
               const last = Math.max(Number(interval[1]), Number(interval[2]));
-              for (const candidate of allRooms) if (typeof candidate === 'number' && candidate >= first && candidate <= last) occupied.add(candidate);
+              for (const candidate of knownRooms) if (candidate >= first && candidate <= last) occupied.add(candidate);
             } else {
               const roomNumber = extract_room_number(value);
               if (roomNumber !== null) occupied.add(roomNumber);
@@ -222,7 +234,7 @@ export function find_occupied_rooms_in_plan(plan: RoomPlanLike, selected_hour: n
 
 export function find_free_rooms_in_plan(plan: Parameters<typeof find_occupied_rooms_in_plan>[0], selected_hour: number, allRooms: unknown[] = ALL_ROOMS): number[] {
   const occupied = find_occupied_rooms_in_plan(plan, selected_hour, allRooms);
-  return allRooms.filter((room): room is number => typeof room === 'number' && !occupied.has(room));
+  return normalize_room_list(allRooms).filter(room => !occupied.has(room));
 }
 
 function naturalSort(a: string, b: string): number {

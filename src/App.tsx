@@ -43,7 +43,7 @@ function VpRoute() {
 export default function App() {
   return (
     <BrowserRouter>
-      <Suspense fallback={<div className="vp-loading-inline" role="status">calle lädt …</div>}>
+      <Suspense fallback={<div className="calle-loading is-page" role="status">calle lädt …</div>}>
         <Routes>
           <Route path="/datenschutz" element={<Legal />} />
           <Route path="/impressum" element={<Legal imprint />} />

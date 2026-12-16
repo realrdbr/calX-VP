@@ -181,6 +181,8 @@ aside.side {
 .nav-btn.on { background: var(--accent); color: #fff; --cut-c: var(--accent); }
 .nav-btn.on .ico .ac, .nav-btn.on .calle-icon .ac { stroke: #fff; }
 .nav-btn.on .ico .ac-f, .nav-btn.on .calle-icon .ac-f { fill: #fff; opacity: .92; }
+.nav-btn.is-disabled { opacity: .38; cursor: not-allowed; pointer-events: none; background: transparent; color: var(--muted); }
+.nav-btn.is-disabled:hover { background: transparent; color: var(--muted); }
 
 .sub-nav {
   display: none; flex-direction: column; gap: 2px;
@@ -442,6 +444,11 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
   .dock-btn.on { background: var(--accent); color: #fff; --cut-c: var(--accent); }
   .dock-btn.on .ico .ac, .dock-btn.on .calle-icon .ac { stroke: #fff; }
   .dock-btn.on .ico .ac-f, .dock-btn.on .calle-icon .ac-f { fill: #fff; opacity: .92; }
+  .app-shell > .dock-wrap > .dock > .dock-btn.is-disabled,
+  .dock-btn.is-disabled { opacity: .38; cursor: not-allowed; pointer-events: none; background: transparent !important; color: var(--muted) !important; border-color: transparent !important; box-shadow: none !important; }
+  .app-shell > .dock-wrap > .dock > .dock-btn.is-disabled .ac,
+  .app-shell > .dock-wrap > .dock > .dock-btn.is-disabled .ac-f,
+  .dock-btn.is-disabled .ac, .dock-btn.is-disabled .ac-f { stroke: var(--muted); fill: var(--muted); }
 
   .mobile-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 0 14px; }
   .mobile-top .calle-logo { width: 92px; height: 38px; }
@@ -618,13 +625,13 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
   flex: none;
   display: grid;
   place-items: center;
-  border: 1px solid color-mix(in srgb, var(--cal-pink) 38%, var(--cal-border));
+  border: 1px solid var(--cal-pink);
   border-radius: 17px;
-  background: color-mix(in srgb, var(--cal-pink) 14%, var(--cal-surface));
-  color: var(--cal-pink);
+  background: var(--cal-pink);
+  color: #fff;
 }
 .calle-profile-avatar .calle-icon { width: 27px; height: 27px; }
-.calle-profile-avatar .calle-icon .ink { stroke: var(--cal-pink); }
+.calle-profile-avatar .calle-icon .ink { stroke: #fff; }
 .calle-profile-text { display: grid; min-width: 0; gap: 2px; }
 .calle-profile-text strong { overflow-wrap: anywhere; font-size: 20px; font-weight: 750; letter-spacing: -.02em; }
 .calle-profile-text span { color: var(--cal-muted); font-size: 13px; font-weight: 600; }
@@ -714,6 +721,23 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
   animation: calle-rise .2s ease both;
 }
 .calle-acc-body > .calle-set-actions { padding-top: 2px; }
+.calle-set-section { display: grid; gap: 0; padding: 0; overflow: hidden; border-radius: 22px; }
+.calle-set-section-head { display: grid; gap: 2px; padding: 14px 18px 10px; }
+.calle-set-section-head small {
+  color: var(--cal-muted);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.calle-set-section-head h3 { margin: 0; font-size: 16px; font-weight: 750; }
+.calle-set-section-body { display: grid; gap: 14px; padding: 0 18px 18px; }
+.calle-set-count { margin-left: 8px; color: var(--cal-muted); font-size: 11.5px; font-weight: 650; }
+@media (max-width: 720px) {
+  .calle-set-section { border-radius: 18px; }
+  .calle-set-section-head { padding: 12px 15px 8px; }
+  .calle-set-section-body { padding: 0 15px 15px; }
+}
 .calle-set-foot {
   display: flex;
   flex-wrap: wrap;
@@ -767,7 +791,7 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
 .calle-pin-modal .calle-set-actions { flex-direction: row; align-items: center; justify-content: flex-end; }
 .calle-pin-modal .calle-soft-btn, .calle-pin-modal .calle-primary-pill { cursor: pointer; }
 
-@media (max-width: 1200px) {
+@media (max-width: 900px) {
   .mobile-calendar { padding: 10px 12px 18px; }
   .mobile-calendar-title { margin: 0 2px 10px; }
   .mobile-calendar-title .mobile-month-name { font-size: 18px; font-weight: 750; letter-spacing: -.02em; }

@@ -5,7 +5,6 @@ import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
 import { X, Trash2, Plus } from 'lucide-react';
 import LegalLinks from './LegalLinks';
 import SettingsProfileCard from './SettingsProfileCard';
-import SettingsAccordion from './SettingsAccordion';
 
 interface Props {
   isOpen: boolean;
@@ -29,7 +28,6 @@ interface Props {
 }
 
 const ACCENT_PRESETS = ['#f42b6a', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6'];
-type SectionId = 'vp' | 'kurse' | 'design' | 'kategorien';
 
 export default function SettingsModal({
   isOpen,
@@ -48,7 +46,6 @@ export default function SettingsModal({
     { id: 'SONSTIGES', name: 'Sonstiges', color: '#3d60c7' },
     { id: 'FERIEN', name: 'Freie Tage / Ferien', color: '#f1c40f' }
   ],
-  defaultTab = 'allgemein',
   forcePinChange = false,
   vpOnly = false,
   onSave,
@@ -56,12 +53,6 @@ export default function SettingsModal({
   className,
   onCategoriesChanged
 }: Props) {
-  const [openSections, setOpenSections] = useState<Record<SectionId, boolean>>(() => ({
-    vp: false,
-    kurse: defaultTab === 'kurse',
-    design: defaultTab === 'design',
-    kategorien: false,
-  }));
   const [privateCategories, setPrivateCategories] = useState(() => categories.filter(category => category.isPrivate));
   const [categoryName, setCategoryName] = useState('');
   const [categoryColor, setCategoryColor] = useState('#64748b');
@@ -136,10 +127,6 @@ export default function SettingsModal({
       return;
     }
     onClose();
-  };
-
-  const toggleSection = (id: SectionId) => {
-    setOpenSections(previous => ({ ...previous, [id]: !previous[id] }));
   };
 
   const openPinModal = () => {
@@ -287,13 +274,11 @@ export default function SettingsModal({
     </div>
   );
 
-  const themeLabel = themeMode === 'system' ? 'Auto' : themeMode === 'light' ? 'Hell' : 'Dunkel';
-
   return (
     <div
       className={isPage ? 'calle-settings-page' : 'cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4'}
       data-theme={isDark ? 'dark' : 'light'}
-      style={{ '--cal-pink': accentColor } as CSSProperties}
+      style={{ '--cal-pink': accentColor, '--cal-edge': accentColor } as CSSProperties}
     >
       <div className={isPage ? 'calle-settings-wrap' : 'cal-modal-panel calle-settings-modal'}>
         <header className="calle-set-head">
@@ -318,43 +303,86 @@ export default function SettingsModal({
 
         <form onSubmit={handleSubmit} className="calle-set-form">
           <div className="calle-set-scroll">
-            <SettingsAccordion
-              eyebrow="VP-Plan"
-              title="Darstellung"
-              summary={`${vpBlockMode ? 'Blöcke an' : 'Blöcke aus'} · ${vpShowTimes ? 'Uhrzeiten an' : 'Uhrzeiten aus'}`}
-              open={openSections.vp}
-              onToggle={() => toggleSection('vp')}
-            >
-              <button type="button" className={`calle-settings-switch-row${vpBlockMode ? ' is-on' : ''}`} aria-pressed={vpBlockMode} onClick={() => setVpBlockMode(value => !value)}>
-                <span><strong>Blöcke zusammenfassen</strong><small>Doppelstunden als Block</small></span><i aria-hidden="true"><b /></i>
-              </button>
-              <button type="button" className={`calle-settings-switch-row${vpShowTimes ? ' is-on' : ''}`} aria-pressed={vpShowTimes} onClick={() => setVpShowTimes(value => !value)}>
-                <span><strong>Uhrzeiten anzeigen</strong><small>Beginn und Ende einblenden</small></span><i aria-hidden="true"><b /></i>
-              </button>
-              {vpOnly && <a className="calle-primary-pill vp-only-notifications-link" href={`/${encodeURIComponent(username)}/vp/abos`}>Mitteilungen einstellen</a>}
-            </SettingsAccordion>
+            <section className="calle-set-card calle-set-section">
+              <header className="calle-set-section-head">
+                <small>Unterricht</small>
+                <h3>Stundenplan</h3>
+              </header>
+              <div className="calle-set-section-body">
+                <button type="button" className={`calle-settings-switch-row${vpBlockMode ? ' is-on' : ''}`} aria-pressed={vpBlockMode} onClick={() => setVpBlockMode(value => !value)}>
+                  <span><strong>Blöcke zusammenfassen</strong></span><i aria-hidden="true"><b /></i>
+                </button>
+                <button type="button" className={`calle-settings-switch-row${vpShowTimes ? ' is-on' : ''}`} aria-pressed={vpShowTimes} onClick={() => setVpShowTimes(value => !value)}>
+                  <span><strong>Uhrzeiten anzeigen</strong></span><i aria-hidden="true"><b /></i>
+                </button>
+              </div>
+            </section>
 
             {!vpOnly && (
-              <SettingsAccordion
-                eyebrow="Kalender & VP"
-                title="Meine Kurse"
-                summary={`${selectedCourses.size} ${selectedCourses.size === 1 ? 'Kurs' : 'Kurse'} ausgewählt`}
-                open={openSections.kurse}
-                onToggle={() => toggleSection('kurse')}
-              >
-                {renderCourseSection('Leistungskurse (LK)', lks)}
-                {renderCourseSection('Grundkurse (GK)', gks)}
-                {renderCourseSection('Arbeitsgemeinschaften (AG)', ags)}
-              </SettingsAccordion>
+              <section className="calle-set-card calle-set-section">
+                <header className="calle-set-section-head">
+                  <small>Kalender</small>
+                  <h3>Kurse &amp; Kategorien</h3>
+                </header>
+                <div className="calle-set-section-body">
+                  <div className="calle-set-group">
+                    <h4>Meine Kurse <span className="calle-set-count">{selectedCourses.size} gewählt</span></h4>
+                    {renderCourseSection('Leistungskurse (LK)', lks)}
+                    {renderCourseSection('Grundkurse (GK)', gks)}
+                    {renderCourseSection('Arbeitsgemeinschaften (AG)', ags)}
+                  </div>
+                  <div className="calle-set-group">
+                    <h4>Private Kategorien <span className="calle-set-count">{privateCategories.length}/5</span></h4>
+                    {categoryError && <div className="calle-err">{categoryError}</div>}
+
+                    <div className="calle-cat-add">
+                      <input
+                        maxLength={64}
+                        placeholder="Neue Kategorie…"
+                        value={categoryName}
+                        onChange={e => setCategoryName(e.target.value)}
+                      />
+                      <input
+                        type="color"
+                        value={categoryColor}
+                        onChange={e => setCategoryColor(e.target.value)}
+                        className="calle-color-input"
+                      />
+                      <button
+                        type="button"
+                        className="calle-primary-pill"
+                        disabled={!categoryName.trim() || privateCategories.length >= 5}
+                        onClick={handleCreatePrivateCategory}
+                        aria-label="Kategorie hinzufügen"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="calle-cat-list">
+                      {privateCategories.map(cat => (
+                        <div key={cat.id} className="calle-set-row">
+                          <span className="flex items-center gap-2 font-semibold">
+                            <i className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: cat.color }} />
+                            {cat.name}
+                          </span>
+                          <button type="button" onClick={() => handleDeletePrivateCategory(cat)} className="text-rose-500 p-1" aria-label={`${cat.name} löschen`}>
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </section>
             )}
 
-            <SettingsAccordion
-              eyebrow="Design"
-              title="Aussehen"
-              summary={`${themeLabel} · Akzentfarbe`}
-              open={openSections.design}
-              onToggle={() => toggleSection('design')}
-            >
+            <section className="calle-set-card calle-set-section">
+              <header className="calle-set-section-head">
+                <small>Darstellung</small>
+                <h3>Aussehen</h3>
+              </header>
+              <div className="calle-set-section-body">
               <div className="calle-set-row">
                 <div>
                   <strong>Erscheinungsbild</strong>
@@ -438,59 +466,8 @@ export default function SettingsModal({
                   </div>
                 </div>
               )}
-            </SettingsAccordion>
-
-            {!vpOnly && (
-              <SettingsAccordion
-                eyebrow="Kalender"
-                title="Private Kategorien"
-                summary={`${privateCategories.length} von 5 privat`}
-                open={openSections.kategorien}
-                onToggle={() => toggleSection('kategorien')}
-              >
-                <p className="calle-muted-note">Nur für dich sichtbar, maximal 5.</p>
-                {categoryError && <div className="calle-err">{categoryError}</div>}
-
-                <div className="calle-cat-add">
-                  <input
-                    maxLength={64}
-                    placeholder="Neue Kategorie…"
-                    value={categoryName}
-                    onChange={e => setCategoryName(e.target.value)}
-                  />
-                  <input
-                    type="color"
-                    value={categoryColor}
-                    onChange={e => setCategoryColor(e.target.value)}
-                    className="calle-color-input"
-                  />
-                  <button
-                    type="button"
-                    className="calle-primary-pill"
-                    disabled={!categoryName.trim() || privateCategories.length >= 5}
-                    onClick={handleCreatePrivateCategory}
-                    aria-label="Kategorie hinzufügen"
-                  >
-                    <Plus className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="calle-cat-list">
-                  {privateCategories.map(cat => (
-                    <div key={cat.id} className="calle-set-row">
-                      <span className="flex items-center gap-2 font-semibold">
-                        <i className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: cat.color }} />
-                        {cat.name}
-                      </span>
-                      <button type="button" onClick={() => handleDeletePrivateCategory(cat)} className="text-rose-500 p-1" aria-label={`${cat.name} löschen`}>
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                  {!privateCategories.length && <p className="calle-muted-note">Noch keine privaten Kategorien.</p>}
-                </div>
-              </SettingsAccordion>
-            )}
+              </div>
+            </section>
 
             <div className="calle-set-actions">
               {saveError && <p className="calle-err">{saveError}</p>}

@@ -3,8 +3,10 @@ import path from 'node:path';
 import { addDays, monday, todayLocal } from './date';
 import { parseXml } from './xml';
 import type { LocalDate } from './models';
+import { orderServers } from './servers';
 
 let weeks: LocalDate[] = [];
+let preferredServer: string | null = null;
 let lastAttempt: number | null = null;
 let refreshing = false;
 let refreshPromise: Promise<void> | null = null;
@@ -43,22 +45,31 @@ async function refreshImpl(school: string | number, username: string, password: 
   if (!force && lastAttempt !== null && Date.now() - lastAttempt < REFRESH_INTERVAL_MS) return;
   lastAttempt = Date.now();
   if (!weeks.length) restoreCache(school, cacheDir);
-  try {
-    const response = await fetch(`https://www.stundenplan24.de/${encodeURIComponent(String(school))}/wplan/wdatenk/SPlanKl_Basis.xml`, {
-      headers: { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) return;
-    const updated = parse_school_weeks(new Uint8Array(await response.arrayBuffer()));
-    weeks = updated;
-    const file = path.join(cacheDir, 'school-weeks.json');
-    const temporary = path.join(cacheDir, 'school-weeks.tmp');
+  const headers = { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` };
+  let updated: LocalDate[] | null = null;
+  for (const server of orderServers(preferredServer)) {
     try {
-      fs.mkdirSync(cacheDir, { recursive: true });
-      fs.writeFileSync(temporary, JSON.stringify({ school: String(school), weeks: updated }));
-      fs.renameSync(temporary, file);
-    } catch { /* Cache persistence is best effort. */ }
-  } catch { /* Preserve cache and never invent a calendar on network or parse failure. */ }
+      const response = await fetch(`${server}${encodeURIComponent(String(school))}/wplan/wdatenk/SPlanKl_Basis.xml`, {
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status === 401 || response.status === 403) break;
+      if (!response.ok) continue;
+      const parsed = parse_school_weeks(new Uint8Array(await response.arrayBuffer()));
+      preferredServer = server;
+      updated = parsed;
+      break;
+    } catch { /* Try the next mirror. */ }
+  }
+  if (!updated) return;
+  weeks = updated;
+  const file = path.join(cacheDir, 'school-weeks.json');
+  const temporary = path.join(cacheDir, 'school-weeks.tmp');
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(temporary, JSON.stringify({ school: String(school), weeks: updated }));
+    fs.renameSync(temporary, file);
+  } catch { /* Cache persistence is best effort. */ }
 }
 
 function restoreCache(school: string | number, cacheDir: string): void {
@@ -90,7 +101,7 @@ export function is_instructional_week(value: LocalDate): boolean | null {
 
 export function get_school_weeks(): readonly LocalDate[] { return [...weeks]; }
 export function set_school_weeks(values: LocalDate[]): void { weeks = [...new Set(values)].sort(); }
-export function reset_school_weeks(): void { weeks = []; lastAttempt = null; refreshing = false; refreshPromise = null; }
+export function reset_school_weeks(): void { weeks = []; lastAttempt = null; refreshing = false; refreshPromise = null; preferredServer = null; }
 export async function wait_for_school_week_refresh(): Promise<void> { await refreshPromise; }
 
 function parseGerman(value: string): LocalDate {

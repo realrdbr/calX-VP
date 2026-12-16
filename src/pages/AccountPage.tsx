@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
-import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { X } from 'lucide-react';
 import RequiredPin from '../components/RequiredPin';
 import CalendarView from '../components/CalendarView';
 import LegalLinks from '../components/LegalLinks';
-import SettingsAccordion from '../components/SettingsAccordion';
 import SettingsProfileCard from '../components/SettingsProfileCard';
 import { useAccountShell } from '../components/AccountShell';
 import { checkUser, fetchCurrentSession, hasActiveSession, loginUser, saveUserSettings } from '../lib/api';
@@ -39,11 +38,6 @@ export default function AccountPage() {
   const [user, setUser] = useState<User | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
   const [pageError, setPageError] = useState('');
-  const [vpOpenSections, setVpOpenSections] = useState<Record<'vp' | 'look' | 'notifications', boolean>>({
-    vp: false,
-    look: false,
-    notifications: false,
-  });
   const [vpBlockSetting, setVpBlockSetting] = useState(vpBlockMode);
   const [vpTimesSetting, setVpTimesSetting] = useState(vpShowTimes);
   const [vpSettingsSaving, setVpSettingsSaving] = useState(false);
@@ -217,14 +211,11 @@ export default function AccountPage() {
   };
 
   if (loading) {
-    return <div className="account-page-status" role="status">calle lädt …</div>;
+    return <div className="calle-loading" role="status">calle lädt …</div>;
   }
 
   if (vpOnly) {
     if (!location.pathname.endsWith('/settings')) return <Navigate to={`/${encodeURIComponent(username)}/vp/`} replace />;
-    const toggleVpSection = (id: keyof typeof vpOpenSections) => {
-      setVpOpenSections(previous => ({ ...previous, [id]: !previous[id] }));
-    };
     const saveAccent = (color: string) => {
       setAccentColor(color);
       localStorage.setItem(`calle-accent:${username}`, color);
@@ -290,9 +281,8 @@ export default function AccountPage() {
         setVpPinSaving(false);
       }
     };
-    const vpThemeLabel = themeMode === 'system' ? 'Auto' : themeMode === 'light' ? 'Hell' : 'Dunkel';
     return (
-      <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor } as CSSProperties}>
+      <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor, '--cal-edge': accentColor } as CSSProperties}>
         <div className="calle-settings-wrap">
           <header className="calle-set-head"><div><h2>Einstellungen</h2></div></header>
           <SettingsProfileCard
@@ -303,61 +293,51 @@ export default function AccountPage() {
             notice={vpProfileNotice}
           />
           <div className="calle-set-scroll">
-            <SettingsAccordion
-              eyebrow="VP-Plan"
-              title="Darstellung"
-              summary={`${vpBlockSetting ? 'Blöcke an' : 'Blöcke aus'} · ${vpTimesSetting ? 'Uhrzeiten an' : 'Uhrzeiten aus'}`}
-              open={vpOpenSections.vp}
-              onToggle={() => toggleVpSection('vp')}
-            >
-              <button type="button" className={`calle-settings-switch-row${vpBlockSetting ? ' is-on' : ''}`} aria-pressed={vpBlockSetting} onClick={() => setVpBlockSetting(value => !value)}>
-                <span><strong>Blöcke zusammenfassen</strong><small>Doppelstunden als Block</small></span><i aria-hidden="true"><b /></i>
-              </button>
-              <button type="button" className={`calle-settings-switch-row${vpTimesSetting ? ' is-on' : ''}`} aria-pressed={vpTimesSetting} onClick={() => setVpTimesSetting(value => !value)}>
-                <span><strong>Uhrzeiten anzeigen</strong><small>Beginn und Ende einblenden</small></span><i aria-hidden="true"><b /></i>
-              </button>
-              <button type="button" className="calle-primary-pill vp-only-save" onClick={() => void saveVpSettings()} disabled={vpSettingsSaving}>{vpSettingsSaving ? 'Speichert …' : 'Änderungen speichern'}</button>
-              {vpSettingsMessage && <p className="vp-settings-feedback" role="status">{vpSettingsMessage}</p>}
-            </SettingsAccordion>
-            <SettingsAccordion
-              eyebrow="Design"
-              title="Aussehen"
-              summary={`${vpThemeLabel} · Akzentfarbe`}
-              open={vpOpenSections.look}
-              onToggle={() => toggleVpSection('look')}
-            >
-              <div className="calle-set-row">
-                <strong>Design</strong>
-                <div className="calle-seg">
-                  {(['light', 'dark'] as const).map(mode => (
-                    <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>
-                      {mode === 'light' ? 'Hell' : 'Dunkel'}
-                    </button>
-                  ))}
-                </div>
+            <section className="calle-set-card calle-set-section">
+              <header className="calle-set-section-head">
+                <small>Unterricht</small>
+                <h3>Stundenplan</h3>
+              </header>
+              <div className="calle-set-section-body">
+                <button type="button" className={`calle-settings-switch-row${vpBlockSetting ? ' is-on' : ''}`} aria-pressed={vpBlockSetting} onClick={() => setVpBlockSetting(value => !value)}>
+                  <span><strong>Blöcke zusammenfassen</strong></span><i aria-hidden="true"><b /></i>
+                </button>
+                <button type="button" className={`calle-settings-switch-row${vpTimesSetting ? ' is-on' : ''}`} aria-pressed={vpTimesSetting} onClick={() => setVpTimesSetting(value => !value)}>
+                  <span><strong>Uhrzeiten anzeigen</strong></span><i aria-hidden="true"><b /></i>
+                </button>
+                <button type="button" className="calle-primary-pill vp-only-save" onClick={() => void saveVpSettings()} disabled={vpSettingsSaving}>{vpSettingsSaving ? 'Speichert …' : 'Änderungen speichern'}</button>
+                {vpSettingsMessage && <p className="vp-settings-feedback" role="status">{vpSettingsMessage}</p>}
               </div>
-              <label className="calle-field">
-                <span>Akzentfarbe</span>
-                <div className="vp-only-accent-control">
-                  <div className="calle-swatches">
-                    {['#f42b6a', '#3b82f6', '#10b981', '#8b5cf6'].map(color => (
-                      <button key={color} type="button" className={`calle-swatch${accentColor.toLowerCase() === color ? ' is-on' : ''}`} style={{ backgroundColor: color }} onClick={() => saveAccent(color)} aria-label={`Akzentfarbe ${color}`} />
+            </section>
+            <section className="calle-set-card calle-set-section">
+              <header className="calle-set-section-head">
+                <small>Darstellung</small>
+                <h3>Aussehen</h3>
+              </header>
+              <div className="calle-set-section-body">
+                <div className="calle-set-row">
+                  <strong>Design</strong>
+                  <div className="calle-seg">
+                    {(['light', 'dark'] as const).map(mode => (
+                      <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>
+                        {mode === 'light' ? 'Hell' : 'Dunkel'}
+                      </button>
                     ))}
                   </div>
-                  <input type="color" className="calle-color-input" value={accentColor} onChange={event => saveAccent(event.target.value)} title="Eigene Farbe" />
                 </div>
-              </label>
-            </SettingsAccordion>
-            <SettingsAccordion
-              eyebrow="Mitteilungen"
-              title="Benachrichtigungen"
-              summary="Stundenplan & ntfy"
-              open={vpOpenSections.notifications}
-              onToggle={() => toggleVpSection('notifications')}
-            >
-              <p className="calle-muted-note">Stundenplan- und Kalender-Hinweise per ntfy.</p>
-              <Link className="calle-primary-pill vp-only-notifications-link" to={`/${encodeURIComponent(username)}/vp/abos`}>Benachrichtigungen einstellen</Link>
-            </SettingsAccordion>
+                <label className="calle-field">
+                  <span>Akzentfarbe</span>
+                  <div className="vp-only-accent-control">
+                    <div className="calle-swatches">
+                      {['#f42b6a', '#3b82f6', '#10b981', '#8b5cf6'].map(color => (
+                        <button key={color} type="button" className={`calle-swatch${accentColor.toLowerCase() === color ? ' is-on' : ''}`} style={{ backgroundColor: color }} onClick={() => saveAccent(color)} aria-label={`Akzentfarbe ${color}`} />
+                      ))}
+                    </div>
+                    <input type="color" className="calle-color-input" value={accentColor} onChange={event => saveAccent(event.target.value)} title="Eigene Farbe" />
+                  </div>
+                </label>
+              </div>
+            </section>
             <footer className="calle-set-foot">
               <LegalLinks themeMode={themeMode === 'dark' ? 'dark' : 'light'} />
             </footer>

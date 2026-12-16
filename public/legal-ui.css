@@ -20,6 +20,8 @@ html[data-theme="light"] .info-dialog { --info-surface:#fff; --info-bg:#f8fafc; 
 .info-dialog .info-close { border:0; background:transparent; color:var(--info-muted); font:inherit; width:32px; min-height:32px; padding:4px; cursor:pointer; }
 .info-dialog .info-content { color:var(--info-muted); font-size:14px; line-height:1.65; }
 .info-dialog .info-content p { margin:14px 0; }
+.info-dialog .info-content h3 { margin:18px 0 6px; color:var(--info-text); font-size:15px; font-weight:750; line-height:1.35; }
+.info-dialog .info-content section:first-child h3 { margin-top:0; }
 .info-dialog .info-content a { color:inherit; text-decoration:underline; text-underline-offset:3px; }
 .info-dialog .info-submit { width:100%; min-height:40px; margin-top:16px; padding:10px 16px; background:var(--legal-accent,#e91e63); color:white; border:0; border-radius:6px; font:inherit; font-size:14px; font-weight:700; cursor:pointer; }
 .info-dialog button:focus-visible { outline:2px solid var(--legal-accent,#e91e63); outline-offset:3px; }

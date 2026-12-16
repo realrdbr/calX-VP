@@ -1,6 +1,7 @@
 import { addDays, monday, todayLocal } from './date';
 import type { LocalDate, ClockTime } from './models';
 import { parseXml, type XmlNode } from './xml';
+import { vpmobilServers } from './servers';
 
 export interface WeeklyLesson {
   periode: number;
@@ -30,6 +31,8 @@ export interface WeeklyAccess {
   schulnummer: string | number;
   benutzername: string;
   passwort: string;
+  baseUrls?: () => string[];
+  noteBase?: (base: string) => void;
 }
 
 function descendants(node: XmlNode, name: string): XmlNode[] {
@@ -62,12 +65,37 @@ function splitValues(value: string): string[] {
   if (!value || value === '&nbsp;') return [];
   return value.split(',').map(part => part.trim()).filter(Boolean);
 }
-function httpError(response: Response): Error { return new Error(`HTTP ${response.status} ${response.statusText}`); }
+class WeeklyAccessDenied extends Error {}
+function httpError(response: Response): Error {
+  if (response.status === 401 || response.status === 403) return new WeeklyAccessDenied(`HTTP ${response.status} ${response.statusText}`);
+  return new Error(`HTTP ${response.status} ${response.statusText}`);
+}
 
 export async function fetch_weekly_plans(access: WeeklyAccess, start_date: LocalDate = todayLocal()): Promise<Map<LocalDate, WeeklyDayPlan>> {
-  const weekStart = monday(start_date);
-  const baseUrl = `https://www.stundenplan24.de/${encodeURIComponent(String(access.schulnummer))}/wplan/`;
   const headers = { Authorization: `Basic ${Buffer.from(`${access.benutzername}:${access.passwort}`).toString('base64')}` };
+  const servers = access.baseUrls?.() ?? vpmobilServers();
+  let lastError: unknown = null;
+  for (const server of servers) {
+    try {
+      const plans = await fetch_weekly_plans_from_server(access, server, headers, start_date);
+      access.noteBase?.(server);
+      return plans;
+    } catch (error) {
+      if (error instanceof WeeklyAccessDenied) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error('Wochenplan konnte auf keinem Server geladen werden.');
+}
+
+async function fetch_weekly_plans_from_server(
+  access: WeeklyAccess,
+  server: string,
+  headers: Record<string, string>,
+  start_date: LocalDate,
+): Promise<Map<LocalDate, WeeklyDayPlan>> {
+  const weekStart = monday(start_date);
+  const baseUrl = `${server.replace(/\/+$/, '/')}${encodeURIComponent(String(access.schulnummer))}/wplan/`;
   const request = (path: string) => fetch(baseUrl + path, { headers, signal: AbortSignal.timeout(15_000) });
   const basisResponse = await request('wdatenk/SPlanKl_Basis.xml');
   if (!basisResponse.ok) throw httpError(basisResponse);

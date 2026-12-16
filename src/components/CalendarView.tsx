@@ -610,7 +610,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     : undefined;
   const canEditSelectedEvent = !editingEvent || (
     categoriesResolved
-    && ((isAdmin && adminMode) || (!!selectedCategory && !selectedCategory.locked))
+    && (isAdmin || (!!selectedCategory && !selectedCategory.locked))
   );
 
   const abWeek = getISOWeek(currentDate) % 2 === 0 ? 'A-Woche' : 'B-Woche';
@@ -648,12 +648,9 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
             <button onClick={navigateNext} aria-label="Weiter" className={`px-2 md:px-3 py-1 hover:opacity-80`}><ChevronRight /></button>
           </div>
 
-          <div className={`cal-view-switch hidden md:flex ${view === 'month' ? 'is-month' : 'is-week'}`} role="group" aria-label="Kalenderansicht">
-            <span className={view === 'week' ? 'is-selected' : ''}>Woche</span>
-            <button type="button" role="switch" aria-label="Monatsansicht" aria-checked={view === 'month'} onClick={() => setView(view === 'month' ? 'week' : 'month')}>
-              <span />
-            </button>
-            <span className={view === 'month' ? 'is-selected' : ''}>Monat</span>
+          <div className="cal-view-switch hidden md:flex" role="group" aria-label="Kalenderansicht">
+            <button type="button" className={view === 'week' ? 'is-active' : ''} aria-pressed={view === 'week'} onClick={() => setView('week')}>Woche</button>
+            <button type="button" className={view === 'month' ? 'is-active' : ''} aria-pressed={view === 'month'} onClick={() => setView('month')}>Monat</button>
           </div>
 
           <div className="calendar-period-title font-bold text-sm md:text-lg flex items-center gap-1 md:gap-2">
@@ -1028,7 +1025,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           preferences={{ ...preferences, darkMode: isDark }}
           isReadOnly={isReadOnly}
           canEdit={canEditSelectedEvent && !isReadOnly}
-          isAdmin={isAdmin && adminMode}
+          isAdmin={isAdmin}
           conflict={editConflict}
           onDismissConflict={() => setEditConflict(false)}
           onSaveAsNew={editingEvent ? handleSaveEventAsNew : undefined}

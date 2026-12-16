@@ -30,6 +30,21 @@
   }
 }
 
+.calle-loading {
+  display: grid;
+  min-height: 150px;
+  flex: 1;
+  place-items: center;
+  gap: 12px;
+  background: var(--cal-bg, var(--bg, #f4f4f6));
+  color: var(--cal-muted, var(--muted, #6b6b78));
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 650;
+  text-align: center;
+}
+.calle-loading.is-page { min-height: 100dvh; }
+
 @keyframes calle-rise {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
@@ -604,42 +619,37 @@
 .cal-view-switch {
   min-height: 38px;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border: 1px solid var(--cal-border);
-  border-radius: 999px;
-  background: var(--cal-surface);
-  color: var(--cal-muted);
-  font-size: 12px;
-  font-weight: 650;
-}
-.cal-view-switch > span { transition: color .16s ease, transform .16s ease; }
-.cal-view-switch > span.is-selected { color: var(--cal-text); transform: scale(1.03); }
-.cal-view-switch > button {
-  position: relative;
-  width: 42px;
-  height: 24px;
-  flex: none;
+  gap: 2px;
   padding: 3px;
   border: 1px solid var(--cal-border);
   border-radius: 999px;
   background: var(--cal-field);
+  color: var(--cal-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+.cal-view-switch > button {
+  min-height: 30px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--cal-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
   cursor: pointer;
-  transition: background .18s ease, border-color .18s ease;
+  transition: background .18s ease, color .18s ease, border-color .18s ease, box-shadow .18s ease;
 }
-.cal-view-switch > button > span {
-  display: block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--cal-surface);
-  box-shadow: 0 1px 3px #0003;
-  transform: translateX(0);
-  transition: transform .2s cubic-bezier(.22, 1, .36, 1), background .18s ease;
+.cal-toolbar .cal-view-switch > button:hover { color: var(--cal-text); background: color-mix(in srgb, var(--cal-surface) 70%, transparent); }
+.cal-toolbar .cal-view-switch > button.is-active,
+.cal-toolbar .cal-view-switch > button.is-active:hover {
+  border-color: var(--cal-pink);
+  background: var(--cal-pink);
+  color: #fff;
+  box-shadow: 0 1px 4px #0002;
 }
-.cal-view-switch.is-month > button { border-color: var(--cal-pink); background: var(--cal-pink); }
-.cal-view-switch.is-month > button > span { background: #fff; transform: translateX(16px); }
-.cal-view-switch > button:focus-visible { outline: 2px solid var(--cal-pink); outline-offset: 3px; }
+.cal-view-switch > button:focus-visible { outline: 2px solid var(--cal-pink); outline-offset: 2px; }
 .calendar-nav button,
 .cal-toolbar > div[class*="border"] button { min-height: 34px; }
 .calendar-nav svg { width: 16px; height: 16px; }
@@ -688,6 +698,9 @@
 .calendar-today-nav svg { width: 14px; height: 14px; }
 @media (min-width: 901px) and (max-width: 1180px) {
   .app-shell > aside.rail:not(.collapsed) { width: 236px; }
+  .desktop-calendar > div[class*="min-w-"],
+  .calendar-month-grid { min-width: 0; margin: 10px 12px 14px; }
+  .desktop-calendar .calendar-week { min-width: 0; }
 }
 @media (min-width: 1280px) {
   .desktop-calendar .calendar-week { min-width: 0; }
@@ -766,13 +779,14 @@
 .free-rooms-toggle {
   display: inline-flex; align-items: center; gap: 3px; min-height: 0; padding: 3px 8px;
   border: 1px solid var(--cal-border); border-radius: 999px;
-  background: var(--cal-surface); color: var(--cal-pink);
-  font: inherit; font-size: 10.5px; font-weight: 750; line-height: 1.25;
+  background: var(--cal-surface); color: var(--cal-muted);
+  font: inherit; font-size: 10.5px; font-weight: 650; line-height: 1.25;
   box-shadow: none; cursor: pointer; transition: border-color .15s ease, background .15s ease;
 }
 .free-rooms-toggle:hover {
-  border-color: var(--cal-pink);
-  background: var(--cal-soft-pink, var(--cal-field));
+  border-color: var(--cal-muted);
+  background: var(--cal-field);
+  color: var(--cal-text);
 }
 .free-rooms-toggle svg { width: 12px; height: 12px; flex: none; transition: transform .18s ease; }
 .free-rooms-picker.is-open .free-rooms-toggle svg { transform: rotate(180deg); }
@@ -946,7 +960,7 @@
 .info-dialog { border-radius: 20px; font-family: 'Space Grotesk', system-ui, sans-serif; }
 .info-dialog .info-submit { border-radius: 999px; background: var(--cal-pink); }
 
-@media (max-width: 1200px) {
+@media (max-width: 900px) {
   .auth-card { width: min(100% - 28px, 420px); padding: 24px 20px; }
   .auth-heading { margin-bottom: 22px; }
   .auth-logo { width: 178px; height: 74px; }

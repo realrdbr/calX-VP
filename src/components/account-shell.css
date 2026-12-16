@@ -211,6 +211,17 @@
   text-decoration: none;
 }
 .account-legal-links a:hover { color: var(--shell-text); text-decoration: underline; }
+.app-shell > .side .foot .legal-links { display: grid; gap: 5px; }
+.app-shell > .side .foot .legal-link {
+  width: fit-content;
+  min-height: 0;
+  justify-content: flex-start;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+}
+.app-shell > .side .foot .legal-link:hover { color: var(--accent); }
 .account-user-bar {
   display: flex;
   align-items: center;

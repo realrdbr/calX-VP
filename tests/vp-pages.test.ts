@@ -145,8 +145,8 @@ test('teacher schedule and room catalogue keep weekly grid with missing days', (
   ]);
   const table = renderTeacherWeekTable(week, 'AB');
   assert.equal((table.match(/class="period-head"/g) ?? []).length, 9);
-  assert.match(table, /Planstand: 14\.09\.2026 07:00/);
-  assert.doesNotMatch(table, /Planstand: 00\.00\.0000|plan-placeholder--hidden/);
+  assert.doesNotMatch(table, /Planstand/);
+  assert.doesNotMatch(table, /plan-placeholder--hidden/);
   assert.match(table, /Stundeninfo &lt;sicher&gt;/);
   assert.deepEqual(availableRooms(week), ['101']);
   assert.equal(roomTablePlans(week).get('2026-09-15'), null);

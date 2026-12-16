@@ -40,11 +40,11 @@ export default function BottomDock({
     : location.pathname.endsWith('/raeume') ? 'Räume' : 'Klassen';
 
   const tabs = useMemo(() => [
-    { path: `${base}/calendar`, label: 'Kalender', icon: 'calendar', match: (p: string) => p.startsWith(`${base}/calendar`) },
-    { path: `${base}/vp/`, label: 'Plan', icon: 'plan', match: (p: string) => p.startsWith(`${base}/vp`) && !p.startsWith(`${base}/vp/abos`) },
-    { path: `${base}/vp/abos`, label: 'Mitteilungen', icon: 'notifications', match: (p: string) => p.startsWith(`${base}/vp/abos`) },
-    { path: `${base}/settings`, label: 'Einstellungen', icon: 'settings', match: (p: string) => p.startsWith(`${base}/settings`) || p.startsWith(`${base}/admin`) },
-  ].filter(t => !vpOnly || t.label !== 'Kalender'), [base, vpOnly]);
+    { path: `${base}/calendar`, label: 'Kalender', icon: 'calendar', match: (p: string) => p.startsWith(`${base}/calendar`), disabled: vpOnly },
+    { path: `${base}/vp/`, label: 'Plan', icon: 'plan', match: (p: string) => p.startsWith(`${base}/vp`) && !p.startsWith(`${base}/vp/abos`), disabled: false },
+    { path: `${base}/vp/abos`, label: 'Mitteilungen', icon: 'notifications', match: (p: string) => p.startsWith(`${base}/vp/abos`), disabled: false },
+    { path: `${base}/settings`, label: 'Einstellungen', icon: 'settings', match: (p: string) => p.startsWith(`${base}/settings`) || p.startsWith(`${base}/admin`), disabled: false },
+  ], [base, vpOnly]);
 
   const clearHoldTimer = () => {
     if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
@@ -146,21 +146,25 @@ export default function BottomDock({
       onBlur={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setExpandedMenu(null); }}
     >
       {tabs.map(tab => {
-        const isActive = tab.match(location.pathname);
+        const isActive = !tab.disabled && tab.match(location.pathname);
         return (
           <button
             key={tab.path}
             type="button"
-            className={`dock-btn ${isActive ? 'on' : ''}`}
+            disabled={tab.disabled}
+            aria-disabled={tab.disabled || undefined}
+            className={`dock-btn ${isActive ? 'on' : ''}${tab.disabled ? ' is-disabled' : ''}`}
             style={{ viewTransitionName: isActive ? 'page-dock' : undefined }}
             onPointerUp={event => event.currentTarget.classList.remove('is-pressed')}
             onPointerCancel={event => event.currentTarget.classList.remove('is-pressed')}
             onPointerDown={event => {
+              if (tab.disabled) return;
               if (event.pointerType === 'touch') event.currentTarget.classList.add('is-pressed');
               if (tab.label === 'Plan' || tab.label === 'Einstellungen') startTouchHold(tab.label === 'Plan' ? 'plan' : 'settings', event);
             }}
             data-dock-trigger={tab.label === 'Plan' ? 'plan' : tab.label === 'Einstellungen' ? 'settings' : undefined}
             onPointerEnter={event => {
+              if (tab.disabled) return;
               if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current);
               hoverOpenTimer.current = null;
               if (event.pointerType !== 'mouse') return;
@@ -168,8 +172,9 @@ export default function BottomDock({
                 hoverOpenTimer.current = window.setTimeout(() => setExpandedMenu('plan'), 230);
               } else setExpandedMenu(tab.label === 'Einstellungen' ? 'settings' : null);
             }}
-            onFocus={() => setExpandedMenu(tab.label === 'Plan' ? 'plan' : tab.label === 'Einstellungen' ? 'settings' : null)}
+            onFocus={() => { if (!tab.disabled) setExpandedMenu(tab.label === 'Plan' ? 'plan' : tab.label === 'Einstellungen' ? 'settings' : null); }}
             onClick={event => {
+              if (tab.disabled) { event.preventDefault(); return; }
               if (suppressClick.current) { event.preventDefault(); return; }
               if (tab.label === 'Plan' && isActive) {
                 setExpandedMenu(current => current === 'plan' ? null : 'plan');

@@ -699,18 +699,13 @@ async function startServer() {
       return res.status(400).json({ error: 'Die gewählte Kategorie ist nicht verfügbar.' });
     }
     const isAdmin = await dbIsAdmin(currentUser);
-    const adminModeToken = adminModeTokenFromCookie(req.headers.cookie);
-    const adminModeExpiresAt = adminModeToken
-      ? verifyAdminModeToken(adminModeToken, currentUser, process.env.APP_ENCRYPTION_KEY || '')
-      : null;
-    const elevatedAdmin = isAdmin && adminModeExpiresAt !== null;
-    if (globalCategory?.locked && !elevatedAdmin) {
+    if (globalCategory?.locked && !isAdmin) {
       return res.status(403).json({ error: 'Fehler beim Speichern einer gesperrten Kategorie.' });
     }
 
     const courses = await dbGetCourses();
     if (!isPrivateType && courseId !== 'ALLGEMEIN' && (!courses.some(course => course.id === courseId)
-      || (!elevatedAdmin && !(await dbGetUser(currentUser))?.courses.includes(courseId)))) {
+      || (!isAdmin && !(await dbGetUser(currentUser))?.courses.includes(courseId)))) {
       return res.status(403).json({ error: 'Für diesen Kurs besteht keine Berechtigung.' });
     }
 

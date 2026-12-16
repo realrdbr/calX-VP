@@ -3,6 +3,7 @@ import { Vertretungsplan, type LocalDate } from './models';
 import { Parser } from './parser';
 import { parseXml } from './xml';
 import { fetch_weekly_plans, type WeeklyDayPlan } from './weekly';
+import { orderServers } from './servers';
 
 export enum Standardpfade {
   Klassen = '{schulnummer}/mobil/mobdaten/Klassen.xml',
@@ -27,6 +28,7 @@ export class VertretungsplanZugang {
   readonly port?: number;
   readonly dateipfadschema: string;
   readonly scheme: string;
+  private preferredBase: string | null = null;
 
   constructor(schulnummer: string | number, benutzername: string, passwort: string,
     options: { domain?: string; port?: number; dateipfadschema?: string; scheme?: string } = {}) {
@@ -43,22 +45,65 @@ export class VertretungsplanZugang {
     return `${this.scheme}://${this.domain}${this.port === undefined ? '' : `:${this.port}`}/`;
   }
 
-  private async request(path: string): Promise<Response> {
-    const url = new URL(path, this.socket);
+  /** Base URLs to try, with the last working server first. */
+  baseUrls(): string[] {
+    const servers = orderServers(this.preferredBase);
+    // Respect a custom domain/scheme passed through the options.
+    const custom = this.socket;
+    const defaultFirst = 'https://stundenplan24.de/';
+    return servers.includes(custom) || custom === defaultFirst ? servers : [custom, ...servers.filter(server => server !== custom)];
+  }
+
+  noteBase(base: string): void {
+    this.preferredBase = base;
+  }
+
+  private async requestOnce(base: string, path: string): Promise<Response> {
+    const url = new URL(path, base);
     const response = await fetch(url, {
       headers: { Authorization: `Basic ${Buffer.from(`${this.benutzername}:${this.passwort}`).toString('base64')}` },
       signal: AbortSignal.timeout(15_000),
     });
-    if (response.status === 401) throw new Unauthorized(`Zugangsdaten haben keinen Zugriff auf '${path}'`, response);
+    if (response.status === 401 || response.status === 403) throw new Unauthorized(`Zugangsdaten haben keinen Zugriff auf '${path}'`, response);
     if (response.status === 404) throw new ResourceNotFound(`Datei '${path}' existiert nicht`, response);
     if (!response.ok) throw new VpMobilPyError(`HTTP ${response.status} ${response.statusText}`, response);
     return response;
   }
 
+  private async request(path: string): Promise<Response> {
+    let notFound: ResourceNotFound | null = null;
+    let lastError: unknown = null;
+    for (const base of this.baseUrls()) {
+      try {
+        const response = await this.requestOnce(base, path);
+        this.preferredBase = base;
+        return response;
+      } catch (error) {
+        if (error instanceof Unauthorized) throw error;
+        if (error instanceof ResourceNotFound) notFound = error;
+        else lastError = error;
+      }
+    }
+    throw notFound ?? lastError ?? new VpMobilPyError(`Datei '${path}' konnte auf keinem Server geladen werden.`);
+  }
+
   async get(datum: LocalDate = todayLocal(), options: { datei?: string; parser?: Parser } = {}): Promise<Vertretungsplan> {
     const path = formatDate(datum, options.datei ?? this.dateipfadschema).replaceAll('{schulnummer}', String(this.schulnummer));
-    const response = await this.request(path);
-    return Vertretungsplan.from_xml(new Uint8Array(await response.arrayBuffer()), options.parser ?? new Parser());
+    let notFound: ResourceNotFound | null = null;
+    let lastError: unknown = null;
+    for (const base of this.baseUrls()) {
+      try {
+        const response = await this.requestOnce(base, path);
+        const plan = Vertretungsplan.from_xml(new Uint8Array(await response.arrayBuffer()), options.parser ?? new Parser());
+        this.preferredBase = base;
+        return plan;
+      } catch (error) {
+        if (error instanceof Unauthorized) throw error;
+        if (error instanceof ResourceNotFound) notFound = error;
+        else lastError = error;
+      }
+    }
+    throw notFound ?? lastError ?? new VpMobilPyError(`Datei '${path}' konnte auf keinem Server geladen werden.`);
   }
   async fetch(datum: LocalDate = todayLocal(), options: { datei?: string; parser?: Parser } = {}): Promise<Vertretungsplan> {
     return this.get(datum, options);

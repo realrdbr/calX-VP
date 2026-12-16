@@ -7,6 +7,7 @@ import { clearStoredSession } from '../lib/auth';
 import { exitAdminMode, fetchAdminMode } from '../lib/api';
 import BottomDock from './BottomDock';
 import DailyOverview from './DailyOverview';
+import LegalLinks from './LegalLinks';
 import { LogOut, ShieldCheck } from 'lucide-react';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -270,12 +271,10 @@ export default function AccountShell() {
   const mobilePageTitle = accountSettingsRoute
     ? 'Einstellungen'
     : location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'Admin'
-      : location.pathname.startsWith(`${vpUrl}lehrer`) ? 'Lehrkräfte'
-        : location.pathname.startsWith(`${vpUrl}raeume`) ? 'Räume'
-          : location.pathname.startsWith(`${vpUrl}abos`) ? 'Mitteilungen'
-            : location.pathname.startsWith(`${vpUrl}pin-aendern`) ? 'PIN ändern'
-              : vpRoute ? 'Klassen'
-                : 'Kalender';
+      : location.pathname.startsWith(`${vpUrl}abos`) ? 'Mitteilungen'
+        : location.pathname.startsWith(`${vpUrl}pin-aendern`) ? 'PIN ändern'
+          : vpRoute ? ''
+            : 'Kalender';
 
   return (
     <div className="app-shell" data-theme={isDark ? 'dark' : 'light'} style={{ '--accent': accentColor, '--accent-h': accentColor, '--edge': accentColor, '--cal-pink': accentColor } as CSSProperties}>
@@ -291,13 +290,17 @@ export default function AccountShell() {
           planHoverTimer.current = null;
           setPlanHoverOpen(false);
         }}>
-          {!vpOnly && (
-            <div className="nav-group">
+          <div className="nav-group">
+            {vpOnly ? (
+              <span className="nav-btn is-disabled" aria-disabled="true">
+                <CalleIcon name="calendar" />Kalender
+              </span>
+            ) : (
               <Link to={calendarUrl} className={`nav-btn ${calActive ? 'on' : ''}`}>
                 <CalleIcon name="calendar" />Kalender
               </Link>
-            </div>
-          )}
+            )}
+          </div>
           {VERTRETUNGSPLAN_ENABLED && (
             <div className="nav-group"
               onMouseEnter={() => {
@@ -357,8 +360,7 @@ export default function AccountShell() {
           </div>
           {logoutError && <p style={{color:'#9d174d',fontSize:12,margin:0}}>{logoutError}</p>}
           <div className="foot">
-            <div className="foot-row"><Link to="/info">Info</Link><Link to="/impressum">Impressum</Link></div>
-            <Link to="/datenschutz">Datenschutzerklärung</Link>
+            <LegalLinks themeMode={isDark ? 'dark' : 'light'} />
           </div>
         </div>
       </aside>
