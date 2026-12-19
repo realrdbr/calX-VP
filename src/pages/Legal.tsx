@@ -1,36 +1,122 @@
 import info from '../../public/info.json';
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { ArrowLeft, ExternalLink } from 'lucide-react';
+import CalleLogo from '../components/CalleLogo';
 import LegalLinks from '../components/LegalLinks';
 import { getApiUrl } from '../lib/api';
 
-export default function Legal({ imprint = false, infoPage = false }: { imprint?: boolean; infoPage?: boolean }) {
+interface LegalContact {
+  controller: string;
+  address: string;
+  supportMail: string;
+}
+
+const EMPTY_CONTACT: LegalContact = { controller: '', address: '', supportMail: '' };
+
+export default function Legal({ imprint = false }: { imprint?: boolean }) {
   const navigate = useNavigate();
-  const [sections, setSections] = useState<string[][]>([]);
-  const [contact, setContact] = useState({ controller: '', address: '', supportMail: '' });
+  const location = useLocation();
+  const [sections, setSections] = useState<Array<[string, string]>>([]);
+  const [contact, setContact] = useState<LegalContact>(EMPTY_CONTACT);
+  const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  useEffect(() => { fetch(`${getApiUrl()}/api/legal`).then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(data => { setSections(data.sections); setContact(data); }).catch(() => setFailed(true)); }, []);
-  return <main className="h-full overflow-y-auto max-w-3xl mx-auto p-6 space-y-6 leading-relaxed">
-    <nav className="legal-links" aria-label="Zurück">{infoPage
-      ? <button type="button" className="legal-link" onClick={() => navigate(-1)}>Zurück</button>
-      : <a className="legal-link" href="/">Zur Startseite</a>}</nav>
-    <h1 className="text-2xl font-bold">{imprint ? 'Anbieterkennzeichnung gemäß § 5 DDG' : infoPage ? 'Info' : 'Datenschutzerklärung'}</h1>
-    {imprint ? <>
-      {failed ? <p>Die Anbieterangaben konnten nicht geladen werden. Bitte lade die Seite erneut.</p> : <>
-        <section><h2 className="text-lg font-semibold">Anbieter und Kontakt</h2><p>{contact.controller}</p><p>{contact.address}</p><p>E-Mail: {contact.supportMail}</p></section>
-        <p>{info.license}</p>
-        <p>Privat betriebenes Kalender- und Vertretungsplanprojekt. Keine offizielle Verbindung mit dem Gymnasium Olbernhau.</p>
-        <p><a className="underline" href="https://github.com/realrdbr/calX-VP" rel="noopener noreferrer">Quellcode auf GitHub</a></p>
-      </>}
-    </> : infoPage ? <>
-      {info.paragraphs.map(paragraph => <p key={paragraph}>{paragraph}</p>)}
-      <p>{info.supportPrefix} {contact.supportMail || 'Kontakt derzeit nicht verfügbar'}.</p>
-      <p><a className="underline" href={info.repository} rel="noopener noreferrer">Quellcode auf GitHub</a></p>
-      <p>{info.license}</p>
-    </> : <>
-      {failed && <p>Die Datenschutzerklärung konnte nicht geladen werden. Bitte lade die Seite erneut.</p>}
-      {sections.map(([title, body]) => <section key={title}><h2 className="text-lg font-semibold mb-2">{title}</h2><p>{body}</p></section>)}
-    </>}
-    <footer className="border-t pt-5"><LegalLinks /></footer>
-  </main>;
+
+  useEffect(() => {
+    let active = true;
+    setLoaded(false);
+    setFailed(false);
+    fetch(`${getApiUrl()}/api/legal`)
+      .then(response => {
+        if (!response.ok) throw new Error();
+        return response.json();
+      })
+      .then(data => {
+        if (!active) return;
+        setSections(Array.isArray(data.sections)
+          ? data.sections.filter((section: unknown): section is [string, string] => Array.isArray(section) && section.length >= 2)
+          : []);
+        setContact({
+          controller: typeof data.controller === 'string' ? data.controller : '',
+          address: typeof data.address === 'string' ? data.address : '',
+          supportMail: typeof data.supportMail === 'string' ? data.supportMail : '',
+        });
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setFailed(true);
+        setLoaded(true);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const goBack = () => {
+    if (location.key !== 'default') navigate(-1);
+    else navigate('/login', { replace: true });
+  };
+
+  return (
+    <div className="legal-page">
+      <header className="legal-topbar">
+        <Link to="/" className="legal-logo" aria-label="calle Startseite">
+          <CalleLogo />
+        </Link>
+        <button type="button" className="legal-back" onClick={goBack}>
+          <ArrowLeft aria-hidden="true" />
+          Zurück
+        </button>
+      </header>
+      <main className="legal-shell">
+        <article className="legal-card">
+          <p className="legal-eyebrow">{imprint ? 'Rechtliches' : 'Datenschutz'}</p>
+          <h1>{imprint ? 'Impressum' : 'Datenschutzerklärung'}</h1>
+          {imprint ? (
+            failed ? (
+              <p className="legal-fallback" role="alert">Die Anbieterangaben konnten nicht geladen werden. Bitte lade die Seite erneut.</p>
+            ) : !loaded ? (
+              <p>calle lädt …</p>
+            ) : (
+              <>
+                <section>
+                  <h2>Anbieter und Kontakt</h2>
+                  <p>{contact.controller}</p>
+                  <p>{contact.address}</p>
+                  <p>E-Mail: <a href={`mailto:${contact.supportMail}`}>{contact.supportMail}</a></p>
+                </section>
+                <section>
+                  <h2>Hinweis</h2>
+                  <p>Privat betriebenes Kalender- und Vertretungsplanprojekt. Keine offizielle Verbindung mit dem Gymnasium Olbernhau.</p>
+                </section>
+                <section>
+                  <h2>Lizenz und Quellcode</h2>
+                  <p>{info.license}</p>
+                  <p>
+                    <a className="legal-external" href="https://github.com/realrdbr/calX-VP" rel="noopener noreferrer">
+                      Quellcode auf GitHub
+                      <ExternalLink aria-hidden="true" />
+                    </a>
+                  </p>
+                </section>
+              </>
+            )
+          ) : failed ? (
+            <p className="legal-fallback" role="alert">Die Datenschutzerklärung konnte nicht geladen werden. Bitte lade die Seite erneut.</p>
+          ) : !loaded ? (
+            <p>calle lädt …</p>
+          ) : (
+            sections.map(([title, body]) => (
+              <section key={title}>
+                <h2>{title}</h2>
+                <p>{body}</p>
+              </section>
+            ))
+          )}
+        </article>
+        <footer className="legal-page-footer">
+          <LegalLinks />
+        </footer>
+      </main>
+    </div>
+  );
 }

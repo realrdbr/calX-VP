@@ -112,20 +112,27 @@ test('SQLite account CRUD, Argon2id login, sessions, CSRF, subscriptions, and lo
     assert.equal(found, true);
     assert.equal(settings.calendar_notification_times.KLAUSUR, '08:30');
     assert.equal((await store.getNotificationRecipients())[0]?.user.username, 'gustav');
-    assert.equal(await store.markDeliveryOnce(user.id, 'calendar:event-1'), true);
+    const oldAppliesAt = new Date(Date.now() - 13 * 3_600_000);
+    const futureAppliesAt = new Date(Date.now() + 13 * 3_600_000);
+    assert.equal(await store.markDeliveryOnce(user.id, 'calendar:event-1', oldAppliesAt), true);
+    assert.equal(await store.markDeliveryOnce(user.id, 'calendar:future', futureAppliesAt), true);
     assert.deepEqual(
-      (await store.deliveryDeletionCandidates(new Date(Date.now() + 60_000))).map(([, eventKey]) => eventKey),
+      (await store.deliveryDeletionCandidates(new Date(Date.now() - 12 * 3_600_000 + 60_000))).map(([, eventKey]) => eventKey),
       ['calendar:event-1'],
     );
     await store.markDeliveryDeleted(user.id, 'calendar:event-1');
     assert.deepEqual(await store.deliveryDeletionCandidates(new Date(Date.now() + 60_000)), []);
+    await store.markDeliveryDeleted(user.id, 'calendar:future');
 
     for (let attempt = 0; attempt < 5; attempt += 1) await store.recordFailedLoginAttempt('gustav', '192.0.2.1');
     await assert.rejects(store.authenticate('gustav', '1234', '192.0.2.1'), IpLoginLockedError);
     await store.markDeliveryOnce(user.id, 'calendar:event-2');
     await store.setActive('gustav', false);
     assert.equal(await store.getSession(token), null);
-    assert.deepEqual(await store.deliveryDeletionCandidates(new Date(Date.now() + 60_000)), []);
+    assert.deepEqual(
+      (await store.deliveryDeletionCandidates(new Date(Date.now() + 60_000))).map(([, eventKey]) => eventKey),
+      ['calendar:event-2'],
+    );
     await store.deleteUser('gustav');
     assert.equal(await store.usernameExists('gustav'), false);
   } finally {

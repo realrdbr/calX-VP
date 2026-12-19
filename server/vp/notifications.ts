@@ -55,6 +55,30 @@ export function formatDate(date: Date): string {
   return `${String(date.getDate()).padStart(2, "0")}.${String(date.getMonth() + 1).padStart(2, "0")}.${date.getFullYear()}`;
 }
 
+export function notificationAppliesAtFromEventKey(eventKey: string): Date | null {
+  const parts = eventKey.split(":");
+  const [kind] = parts;
+  const localDateAt = (dateValue: string | undefined, time: string): Date | null => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateValue ?? "");
+    if (!match) return null;
+    const [hours, minutes] = time.split(":").map(Number);
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), hours, minutes, 0, 0);
+    return Number.isNaN(date.getTime()) ? null : date;
+  };
+  if (kind === "morning") return localDateAt(parts[1], "07:00");
+  if (kind === "publication") return localDateAt(parts[1], DEFAULT_BLOCKS[0]?.start ?? "07:45");
+  if (kind === "next") {
+    const blockNumber = Number(parts[parts.length - 1]);
+    const block = DEFAULT_BLOCKS.find(item => item.number === blockNumber);
+    return localDateAt(parts[1], block?.start ?? "07:45");
+  }
+  if (kind === "calendar") {
+    const match = /^calendar:.+:(\d{4}-\d{2}-\d{2}):\d+:\d{2}:\d{2}$/.exec(eventKey);
+    return match ? localDateAt(match[1], "00:00") : null;
+  }
+  return null;
+}
+
 function encodedHeader(value: string): string {
   if (/^[\x20-\x7e]*$/.test(value)) return value;
   return `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;

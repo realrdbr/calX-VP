@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { addDays, format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { fetchCategories, fetchEvents, getApiUrl } from '../lib/api';
+import { fetchCategories, fetchEvents, getApiUrl, invalidateCalendarEventsCache } from '../lib/api';
+import { OVERVIEW_REFRESH_EVENT } from '../lib/overviewRefresh';
 import { AppEvent, COURSES, EventCategory } from '../types';
 import FreeRoomsPicker from './FreeRoomsPicker';
 
@@ -83,6 +84,8 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
     lessons: [],
   });
   const [refreshTick, setRefreshTick] = useState(0);
+  const eventsLoadedRef = useRef(false);
+  const vpDayLoadedKeyRef = useRef<string | null>(null);
 
   const selectedKey = format(selectedDate, 'yyyy-MM-dd');
 
@@ -101,10 +104,18 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
   }, []);
 
   useEffect(() => {
+    const refreshNow = () => {
+      invalidateCalendarEventsCache();
+      setRefreshTick(tick => tick + 1);
+    };
+    window.addEventListener(OVERVIEW_REFRESH_EVENT, refreshNow);
+    return () => window.removeEventListener(OVERVIEW_REFRESH_EVENT, refreshNow);
+  }, []);
+
+  useEffect(() => {
     if (vpOnly) return;
     let active = true;
-    setEventsLoading(true);
-    setEventsError(null);
+    if (!eventsLoadedRef.current) setEventsLoading(true);
     const load = async () => {
       try {
         const [loadedEvents, loadedCategories] = await Promise.all([
@@ -114,10 +125,14 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
         if (!active) return;
         setEvents(Array.isArray(loadedEvents) ? loadedEvents : []);
         setCategories(Array.isArray(loadedCategories) ? loadedCategories : []);
+        setEventsError(null);
       } catch {
-        if (active) setEventsError('Termine sind gerade nicht verfügbar.');
+        if (active && !eventsLoadedRef.current) setEventsError('Termine sind gerade nicht verfügbar.');
       } finally {
-        if (active) setEventsLoading(false);
+        if (active) {
+          eventsLoadedRef.current = true;
+          setEventsLoading(false);
+        }
       }
     };
     void load();
@@ -126,7 +141,10 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
 
   useEffect(() => {
     let active = true;
-    setVpDay({ loading: true, error: null, unterrichtsfrei: false, planAvailable: false, lessons: [] });
+    const keyChanged = vpDayLoadedKeyRef.current !== selectedKey;
+    if (keyChanged) {
+      setVpDay({ loading: true, error: null, unterrichtsfrei: false, planAvailable: false, lessons: [] });
+    }
     const load = async () => {
       try {
         const res = await fetch(`${getApiUrl()}/api/vp-day?date=${encodeURIComponent(selectedKey)}`, {
@@ -146,6 +164,7 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
         const plan = data.plan ?? null;
         if (!plan) {
           setVpDay({ loading: false, error: null, unterrichtsfrei: false, planAvailable: false, lessons: [] });
+          vpDayLoadedKeyRef.current = selectedKey;
           return;
         }
         const lessons: VpDayLesson[] = [];
@@ -188,8 +207,9 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
           planAvailable: true,
           lessons,
         });
+        vpDayLoadedKeyRef.current = selectedKey;
       } catch {
-        if (active) {
+        if (active && (keyChanged || vpDayLoadedKeyRef.current !== selectedKey)) {
           setVpDay({
             loading: false,
             error: 'Stundenplan ist gerade nicht verfügbar.',
@@ -197,6 +217,7 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
             planAvailable: false,
             lessons: [],
           });
+          vpDayLoadedKeyRef.current = selectedKey;
         }
       }
     };

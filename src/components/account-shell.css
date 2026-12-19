@@ -199,7 +199,7 @@
 .admin-nav-open > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-nav-open > small { margin-left: auto; color: var(--cal-pink); font-size: 10px; font-variant-numeric: tabular-nums; }
 .admin-nav-open:hover > small { color: #fff; }
-.admin-nav-exit { width: 30px; flex: none; justify-content: center; padding: 0; border-radius: 50%; color: #b91c1c; }
+.admin-nav-exit { width: 30px; flex: none; justify-content: center; padding: 0; border-radius: 50%; color: var(--accent); }
 .admin-nav-exit > svg { width: 15px; height: 15px; }
 .account-sidebar-bottom { display: grid; gap: 12px; margin-top: auto; }
 .account-legal-links { display: grid; gap: 2px; padding: 12px 10px; border-top: 1px solid var(--shell-border); }
@@ -313,7 +313,7 @@
   border: 1px solid var(--shell-border);
   border-radius: 50%;
   background: var(--shell-surface);
-  color: #b91c1c;
+  color: var(--accent);
 }
 .dock-admin-exit svg { width: 12px; height: 12px; }
 @media (prefers-reduced-motion: reduce) { .dock-plan-submenu { animation: none; } }

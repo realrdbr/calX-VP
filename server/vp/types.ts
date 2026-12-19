@@ -90,7 +90,7 @@ export type NotificationRecipientStore =
   | { getNotificationRecipients(username?: string): Awaitable<NotificationRecipient[]> };
 
 export interface NotificationStoreOperations {
-  markDeliveryOnce(userId: number, eventKey: string): Awaitable<boolean>;
+  markDeliveryOnce(userId: number, eventKey: string, appliesAt?: Date): Awaitable<boolean>;
   forgetDelivery(userId: number, eventKey: string): Awaitable<void>;
   deliveryDeletionCandidates(cutoff: Date, limit?: number): Awaitable<Array<[User, string]>>;
   markDeliveryDeleted(userId: number, eventKey: string): Awaitable<void>;

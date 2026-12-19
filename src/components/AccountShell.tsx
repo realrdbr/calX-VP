@@ -8,7 +8,7 @@ import { exitAdminMode, fetchAdminMode } from '../lib/api';
 import BottomDock from './BottomDock';
 import DailyOverview from './DailyOverview';
 import LegalLinks from './LegalLinks';
-import { LogOut, ShieldCheck } from 'lucide-react';
+import { LogOut } from 'lucide-react';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -334,12 +334,12 @@ export default function AccountShell() {
             <Link to={settingsUrl} className={`nav-btn ${setActive ? 'on' : ''}`}>
               <CalleIcon name="settings" />Einstellungen
             </Link>
-            <div className={`sub-nav ${setActive || settingsHoverOpen ? 'open' : ''}`}>
+            <div className={`sub-nav ${setActive || settingsHoverOpen || (adminModeActive && isAdmin && !vpOnly) ? 'open' : ''}`}>
               <Link to={settingsUrl} className={!location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'on' : ''}>Allgemein</Link>
               {isAdmin && !vpOnly && (
                 <div className="admin-subnav-row">
-                  <Link to={`/${encodedUsername}/admin`} className={`admin-subnav-link${location.pathname.startsWith(`/${encodedUsername}/admin`) ? ' on' : ''}`}>
-                    <ShieldCheck aria-hidden="true" /><span>Admin-Menü</span>
+                  <Link to={`/${encodedUsername}/admin`} className={`admin-subnav-link${location.pathname.startsWith(`/${encodedUsername}/admin`) ? ' on' : ''}`} title="Admin-Menü">
+                    <span>Admin-Menü</span>
                     {adminModeActive && adminCountdownLabel && <small>{adminCountdownLabel}</small>}
                   </Link>
                   {adminModeActive && <button type="button" className="admin-subnav-exit" onClick={() => void leaveAdminMode()} aria-label="Admin-Modus beenden" title="Admin-Modus beenden"><LogOut aria-hidden="true" /></button>}

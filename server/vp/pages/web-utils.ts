@@ -173,6 +173,9 @@ export const COMMON_CSS = `
     --cancelled-bg: #fef2f2;
     --error-bg: #fff1f1;
     --error-text: #a40000;
+    --sss-bg: #ede9fe;
+    --sss-border: #c4b5fd;
+    --sss-text: #5b21b6;
     --good-bg: #dcfce7;
     --good-border: #86efac;
     --good-text: #166534;
@@ -203,6 +206,9 @@ html[data-theme="system"] {
         --error-text: #fecaca;
         --changed-bg: #4b1d1d;
         --changed-border: #7f1d1d;
+        --sss-bg: #2e1065;
+        --sss-border: #6d28d9;
+        --sss-text: #ddd6fe;
         --good-bg: #052e16;
         --good-border: #14532d;
         --good-text: #bbf7d0;
@@ -230,6 +236,9 @@ html[data-theme="dark"] {
     --error-text: #fecaca;
     --changed-bg: #4b1d1d;
     --changed-border: #7f1d1d;
+    --sss-bg: #2e1065;
+    --sss-border: #6d28d9;
+    --sss-text: #ddd6fe;
     --good-bg: #052e16;
     --good-border: #14532d;
     --good-text: #bbf7d0;

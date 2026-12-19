@@ -15,10 +15,11 @@
 #
 # Selbst gehostetes ntfy benötigt diesen Upstream für sofortige iOS-Pushs.
 upstream-base-url: "https://ntfy.sh"
-# Der ntfy-Manager entfernt den Verlauf rollierend nach ungefähr 23 Stunden.
-# So bleiben Benachrichtigungen kurz nachvollziehbar, alte Tage verschwinden
-# aber automatisch aus der App, ohne direkte SQLite-Manipulation bei laufendem ntfy.
-cache-duration: "23h"
+# Die App entfernt jede Benachrichtigung 12 Stunden nach ihrem Gültigkeitszeitpunkt
+# aus dem ntfy-Cache und aus den Clients. Die Cache-Dauer ist nur ein Sicherheitsnetz
+# für nicht zuordenbare Nachrichten und muss länger sein als der maximale Vorlauf
+# (30 Tage) plus 12 Stunden.
+cache-duration: "768h"
 manager-interval: "1m"
 # Nur authentifizierte Nutzer dürfen veröffentlichen/abonnieren (siehe oben,
 # effektiver Wert kommt aus NTFY_AUTH_DEFAULT_ACCESS).

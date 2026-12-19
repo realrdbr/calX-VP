@@ -1,19 +1,18 @@
 import { useState } from 'react';
-import InfoModal, { type InfoView } from './InfoModal';
+import { Link } from 'react-router-dom';
+import InfoModal from './InfoModal';
 
 export default function LegalLinks({ themeMode = 'system', className = '' }: { themeMode?: 'light' | 'dark' | 'system'; className?: string }) {
-  const [openView, setOpenView] = useState<InfoView | null>(null);
+  const [infoOpen, setInfoOpen] = useState(false);
   return <>
     <nav aria-label="Informationen und Rechtliches" className={`legal-links ${className}`}>
-      <button type="button" className="legal-link" onClick={() => setOpenView('info')}>Info</button>
-      <button type="button" className="legal-link" onClick={() => setOpenView('privacy')}>Datenschutzerklärung</button>
-      <button type="button" className="legal-link" onClick={() => setOpenView('imprint')}>Impressum</button>
+      <button type="button" className="legal-link" onClick={() => setInfoOpen(true)}>Info</button>
+      <Link className="legal-link" to="/datenschutz">Datenschutzerklärung</Link>
+      <Link className="legal-link" to="/impressum">Impressum</Link>
     </nav>
     <InfoModal
-      isOpen={openView !== null}
-      view={openView ?? 'info'}
-      onViewChange={view => setOpenView(view)}
-      onClose={() => setOpenView(null)}
+      isOpen={infoOpen}
+      onClose={() => setInfoOpen(false)}
       themeMode={themeMode}
     />
   </>;

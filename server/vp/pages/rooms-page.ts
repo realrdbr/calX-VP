@@ -6,11 +6,21 @@ import {
 import { dateIso, entriesOfWeek } from './schedule-utils.ts';
 import type { TimetablePlan, WeekPlans } from './schedule-utils.ts';
 import { roomViewSwitch } from './room-schedule-page.ts';
+import {
+  baseRoomCategory,
+  buildFreeRoomDetails,
+  parseRoomQualityList,
+  sortFreeRoomDetails,
+  type FreeRoomDetail,
+  type RoomCategory,
+} from '../roomCategories.ts';
 
-export type RoomQuality = 'good' | 'medium' | 'bad' | 'unknown';
+export type RoomQuality = RoomCategory;
+export { parseRoomQualityList };
 
 export interface RoomsPageOptions {
   freeRooms?: readonly number[] | null;
+  freeRoomDetails?: readonly FreeRoomDetail[] | null;
   errorMessage?: string | null;
   loading?: boolean;
   planVersion?: string;
@@ -61,32 +71,39 @@ export function describeRoomPlan(plan: { week_type?: string; zeitstempel?: Date 
 }
 
 export function getRoomQuality(room: number, options: Pick<RoomsPageOptions, 'goodRooms' | 'mediumRooms' | 'badRooms'> = {}): RoomQuality {
-  if (options.goodRooms?.has(room)) return 'good';
-  if (options.mediumRooms?.has(room)) return 'medium';
-  if (options.badRooms?.has(room)) return 'bad';
-  return 'unknown';
+  return baseRoomCategory(room, {
+    goodRooms: options.goodRooms ?? new Set(),
+    mediumRooms: options.mediumRooms ?? new Set(),
+    badRooms: options.badRooms ?? new Set(),
+  });
 }
 
 export function sortRoomsByQuality(
   rooms: readonly number[],
   options: Pick<RoomsPageOptions, 'goodRooms' | 'mediumRooms' | 'badRooms'> = {},
 ): number[] {
-  const order: Record<RoomQuality, number> = { good: 0, medium: 1, bad: 2, unknown: 3 };
+  const order: Record<RoomQuality, number> = { sss: 0, good: 1, medium: 2, bad: 3, unknown: 4 };
   return [...rooms].sort((a, b) => order[getRoomQuality(a, options)] - order[getRoomQuality(b, options)] || a - b);
 }
 
-export function parseRoomQualityList(value: string | undefined): ReadonlySet<number> {
-  if (value === undefined || value.trim() === '') return new Set();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch (error) {
-    throw new Error('Raumkategorien müssen als JSON-Arrays konfiguriert sein.', { cause: error });
-  }
-  if (!Array.isArray(parsed) || parsed.some(room => !Number.isSafeInteger(room) || room < 0)) {
-    throw new TypeError('Raumkategorien müssen Arrays aus nichtnegativen Ganzzahlen enthalten.');
-  }
-  return new Set(parsed as number[]);
+function validFreeRoomDetails(value: unknown): FreeRoomDetail[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item): FreeRoomDetail[] => {
+    if (!item || typeof item !== 'object') return [];
+    const record = item as Record<string, unknown>;
+    const room = Number(record.room);
+    const category = String(record.category) as RoomQuality;
+    const baseCategory = String(record.baseCategory) as RoomQuality;
+    const consecutive = Number(record.consecutive);
+    if (!Number.isFinite(room) || !['sss', 'good', 'medium', 'bad', 'unknown'].includes(category)) return [];
+    return [{
+      room,
+      category,
+      baseCategory: ['sss', 'good', 'medium', 'bad', 'unknown'].includes(baseCategory) ? baseCategory : category,
+      consecutive: Number.isFinite(consecutive) && consecutive > 0 ? consecutive : 1,
+      nextLesson: record.nextLesson === true,
+    }];
+  });
 }
 
 export function getFreeRoomsForPage<Plan extends { zeitstempel?: Date | string | null }>(
@@ -136,21 +153,47 @@ export function warmFreeRoomResultsFromCache<Plan extends { zeitstempel?: Date |
 export function renderRoomsPage(selectedDate: Date, selectedHour: number, options: RoomsPageOptions = {}): string {
   const nonce = options.nonce ?? createScriptNonce();
   const roomSwitch = roomViewSwitch(selectedDate, undefined, { free: true });
-  let roomCards = '';
-  const freeRooms = options.freeRooms == null ? options.freeRooms : sortRoomsByQuality(options.freeRooms, options);
-  if (freeRooms !== undefined && freeRooms !== null) {
-    roomCards = freeRooms.length
-      ? freeRooms.map(room => `<div class="room-card room-card--${getRoomQuality(room, options)}">${room}</div>`).join('\n')
-      : '<p class="empty">In dieser Stunde wurde kein freier Raum gefunden.</p>';
-  }
+  const roomSets = {
+    goodRooms: options.goodRooms ?? new Set<number>(),
+    mediumRooms: options.mediumRooms ?? new Set<number>(),
+    badRooms: options.badRooms ?? new Set<number>(),
+  };
+  const providedDetails = validFreeRoomDetails(options.freeRoomDetails);
+  const roomDetails = options.freeRooms == null
+    ? []
+    : providedDetails.length
+      ? sortFreeRoomDetails(providedDetails)
+      : buildFreeRoomDetails({
+        freeRoomsByHour: { [selectedHour]: [...options.freeRooms] },
+        selectedPeriod: selectedHour,
+        categories: roomSets,
+      });
+  const labelForCategory = (category: RoomQuality): string => (
+    category === 'sss' ? 'SSS'
+      : category === 'good' ? 'Gut'
+        : category === 'medium' ? 'Mittel gut'
+          : category === 'bad' ? 'Schlecht' : 'Ohne Kategorie'
+  );
+  const roomCards = roomDetails.length
+    ? roomDetails.map(detail => {
+      const room = detail.room;
+      const target = `/raeume?${new URLSearchParams({ woche: dateIso(selectedDate), raum: String(room) }).toString()}`;
+      const title = detail.nextLesson
+        ? `${labelForCategory(detail.category)} · In der Folgestunde Unterricht`
+        : `${labelForCategory(detail.category)} · Raumplan öffnen`;
+      return `<a class="room-card room-card--${detail.category}${detail.nextLesson ? ' room-card--next-lesson' : ''}" href="${escapeHtml(target)}" title="${escapeHtml(title)}">${room}${detail.nextLesson ? '<span class="room-next-marker">Folgestunde</span>' : ''}</a>`;
+    }).join('\n')
+    : options.freeRooms == null ? '' : '<p class="empty">In dieser Stunde wurde kein freier Raum gefunden.</p>';
+  const freeRoomsCount = options.freeRooms == null ? null : roomDetails.length;
   let result = '';
   if (options.errorMessage) {
     result = `<section class="message message--error"><h2>Keine Daten verfügbar</h2><p>${escapeHtml(options.errorMessage)}</p></section>`;
   } else if (options.loading) {
     result = '<section class="message"><h2>Plandaten werden aktualisiert</h2><p>Gespeicherte Daten sind noch nicht vorhanden. Die Ansicht aktualisiert sich automatisch, sobald der Plan geladen wurde.</p></section>';
-  } else if (freeRooms !== undefined && freeRooms !== null) {
-    const legend = '<div class="legend"><span><span class="legend-dot legend-dot--good"></span>Gut</span><span><span class="legend-dot legend-dot--medium"></span>Mittel gut</span><span><span class="legend-dot legend-dot--bad"></span>Schlecht</span></div>';
-    result = `<section class="result"><h2>Freie Räume in der ${selectedHour}. Stunde</h2><p class="summary">Datum: ${formatDate(selectedDate, true)} · Anzahl freier Räume: ${freeRooms.length}</p><p class="summary">${escapeHtml(options.planDescription ?? '')}</p>${legend}<div class="room-grid">${roomCards}</div></section>`;
+  } else if (freeRoomsCount !== null) {
+    const hasNextLesson = roomDetails.some(detail => detail.nextLesson);
+    const legend = `<div class="legend"><span><span class="legend-dot legend-dot--sss"></span>SSS</span><span><span class="legend-dot legend-dot--good"></span>Gut</span><span><span class="legend-dot legend-dot--medium"></span>Mittel gut</span><span><span class="legend-dot legend-dot--bad"></span>Schlecht</span><span><span class="legend-dot legend-dot--unknown"></span>Ohne Kategorie</span>${hasNextLesson ? '<span><span class="legend-next"></span>Unterricht in der Folgestunde</span>' : ''}</div>`;
+    result = `<section class="result"><h2>Freie Räume in der ${selectedHour}. Stunde</h2><p class="summary">Datum: ${formatDate(selectedDate, true)} · Anzahl freier Räume: ${freeRoomsCount}</p><p class="summary">${escapeHtml(options.planDescription ?? '')}</p>${legend}<div class="room-grid">${roomCards}</div></section>`;
   }
   const hours = Array.from({ length: 8 }, (_, index) => index + 1)
     .map(hour => `<option value="${hour}"${hour === selectedHour ? ' selected' : ''}>${hour}. Stunde</option>`).join('');
@@ -218,6 +261,24 @@ export function renderRoomsPage(selectedDate: Date, selectedHour: number, option
             border-color: var(--bad-border);
         }
 
+        .legend-dot--sss {
+            background: var(--sss-bg);
+            border-color: var(--sss-border);
+        }
+
+        .legend-dot--unknown {
+            background: var(--unknown-bg);
+            border-color: var(--unknown-border);
+        }
+
+        .legend-next {
+            width: 0;
+            height: 0;
+            border-top: 5px solid transparent;
+            border-bottom: 5px solid transparent;
+            border-left: 8px solid var(--primary);
+        }
+
         .room-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
@@ -225,18 +286,44 @@ export function renderRoomsPage(selectedDate: Date, selectedHour: number, option
         }
 
         .room-card {
+            display: block;
             padding: 14px 10px;
             text-align: center;
             border-radius: 6px;
             font-size: 1.15rem;
             font-weight: 900;
             border: 1px solid transparent;
+            text-decoration: none;
+        }
+
+        .room-card:hover {
+            filter: brightness(.97);
+        }
+
+        .room-card--sss {
+            background: var(--sss-bg);
+            border-color: var(--sss-border);
+            color: var(--sss-text);
         }
 
         .room-card--good {
             background: var(--good-bg);
             border-color: var(--good-border);
             color: var(--good-text);
+        }
+
+        .room-card--next-lesson {
+            box-shadow: inset 0 0 0 2px var(--primary);
+        }
+
+        .room-next-marker {
+            display: block;
+            margin-top: 4px;
+            font-size: .58rem;
+            font-weight: 750;
+            letter-spacing: .04em;
+            line-height: 1.15;
+            text-transform: uppercase;
         }
 
         .room-card--medium {

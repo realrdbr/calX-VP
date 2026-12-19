@@ -7,6 +7,7 @@ import { renderTeacherPage, renderTeacherWeekNavigation, renderTeacherWeekTable 
 
 export interface RoomScheduleDataSource {
   getWeekPlans(date: Date): WeekPlans | Promise<WeekPlans>;
+  getCachedWeekPlans?(date: Date): WeekPlans | Promise<WeekPlans>;
   getOfficialWeeklyPlans?(date: Date): WeekPlans | null | Promise<WeekPlans | null>;
   getSubjectCatalogPlans?(): readonly (TimetablePlan | null)[] | Promise<readonly (TimetablePlan | null)[]>;
 }
@@ -180,9 +181,19 @@ export async function loadRoomScheduleData(date: Date, source: RoomScheduleDataS
       return new Map();
     }
   };
+  const loadNextWeek = async (): Promise<WeekPlans> => {
+    if (!source.getCachedWeekPlans) return loadOptionalWeek(nextAnchor);
+    try {
+      return await source.getCachedWeekPlans(nextAnchor);
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+      missingWeekData = true;
+      return new Map();
+    }
+  };
   const [weekPlans, nextWeekPlans] = await Promise.all([
     source.getWeekPlans(date),
-    loadOptionalWeek(nextAnchor),
+    loadNextWeek(),
   ]);
   const officialWeeklyPlans: WeekPlans[] = [];
   if (source.getOfficialWeeklyPlans) {

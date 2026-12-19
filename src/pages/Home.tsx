@@ -1,11 +1,12 @@
 import { useState, FormEvent, useEffect, useRef } from 'react';
-import { useLocation, useNavigate, Link } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { checkUser, registerUser, loginUser, loginVpUser, fetchCurrentSession, fetchLoginLockSeconds } from '../lib/api';
 import { saveStoredSession } from '../lib/auth';
 import { getAccountDestination } from '../lib/accountNavigation';
 import { ArrowRight, Eye, EyeOff, User, Lock } from 'lucide-react';
 import LoginLockNotice from '../components/LoginLockNotice';
 import CalleLogo from '../components/CalleLogo';
+import LegalLinks from '../components/LegalLinks';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 
 export default function Home() {
@@ -348,9 +349,7 @@ export default function Home() {
       </main>
 
       <footer className="site-footer">
-        <Link to="/info">Info</Link>
-        <Link to="/datenschutz">Datenschutzerklärung</Link>
-        <Link to="/impressum">Impressum</Link>
+        <LegalLinks />
       </footer>
     </div>
   );

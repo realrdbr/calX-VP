@@ -1,13 +1,16 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addDays, addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Settings, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, DoorOpen, RefreshCw, Settings, X } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import FreeRoomsPicker from '../components/FreeRoomsPicker';
 import InfoModal from '../components/InfoModal';
+import LegalLinks from '../components/LegalLinks';
+import PageLegalFooter from '../components/PageLegalFooter';
 import { useAccountShell } from '../components/AccountShell';
+import { notifyOverviewRefresh } from '../lib/overviewRefresh';
 import './vp-app.css';
 
 type JsonRecord = Record<string, unknown>;
@@ -90,6 +93,25 @@ interface TeacherPayload extends JsonRecord {
   errorMessage?: string;
 }
 
+type FreeRoomCategory = 'sss' | 'good' | 'medium' | 'bad' | 'unknown';
+
+interface FreeRoomDetail {
+  room: number;
+  category: FreeRoomCategory;
+  baseCategory?: FreeRoomCategory;
+  consecutive: number;
+  nextLesson: boolean;
+}
+
+const FREE_ROOM_CATEGORIES: readonly FreeRoomCategory[] = ['sss', 'good', 'medium', 'bad', 'unknown'];
+const FREE_ROOM_CATEGORY_LABELS: Record<FreeRoomCategory, string> = {
+  sss: 'SSS',
+  good: 'Gut',
+  medium: 'Mittel gut',
+  bad: 'Schlecht',
+  unknown: 'Ohne Kategorie',
+};
+
 interface RoomsPayload extends JsonRecord {
   date: string;
   room: string | null;
@@ -101,6 +123,7 @@ interface RoomsPayload extends JsonRecord {
   subjectCatalogPlans?: VpPlan[];
   missingWeekData?: boolean;
   freeRooms?: number[] | null;
+  freeRoomDetails?: FreeRoomDetail[] | null;
   hour?: number;
   loading?: boolean;
   planVersion?: string;
@@ -169,7 +192,7 @@ async function requestJson<T = JsonRecord>(
 ): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
+    response = await fetch(path, { credentials: 'same-origin', ...init });
   } catch {
     throw new Error('Die Verbindung konnte nicht hergestellt werden. Bitte prüfe deine Internetverbindung und versuche es erneut.');
   }
@@ -190,8 +213,9 @@ async function requestJson<T = JsonRecord>(
 }
 
 const PAYLOAD_STORAGE_KEY = 'calle.vp.payloads.v1';
-const STORED_PAYLOAD_TTL_MS = 10 * 60 * 1000;
-const STORED_PAYLOAD_LIMIT = 4;
+const STORED_PAYLOAD_TTL_MS = 30 * 60 * 1000;
+const STORED_PAYLOAD_LIMIT = 32;
+const PAYLOAD_FRESH_MS = 20_000;
 
 interface StoredPayload {
   at: number;
@@ -296,7 +320,7 @@ function formatTimestamp(value?: string | null): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return format(date, 'dd.MM.yyyy HH:mm', { locale: de });
+  return format(date, 'dd.MM.yyyy, HH:mm', { locale: de });
 }
 
 function lessonSubject(item: VpPlanItem | undefined, lesson: VpLesson): string {
@@ -388,20 +412,6 @@ function vpAbWeek(date: Date): string {
   return getISOWeek(date) % 2 === 0 ? 'A-Woche' : 'B-Woche';
 }
 
-function collectPlanClasses(...sources: Array<Record<string, VpPlan | null> | readonly (VpPlan | null)[] | undefined>): string[] {
-  const names = new Set<string>();
-  for (const source of sources) {
-    const plans = Array.isArray(source) ? source : Object.values(source ?? {});
-    for (const plan of plans) {
-      for (const name of Object.keys(plan?.klassen ?? {})) {
-        const trimmed = name.trim();
-        if (trimmed) names.add(trimmed);
-      }
-    }
-  }
-  return [...names].sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
-}
-
 const EMPTY_PLACEHOLDERS = new Set(['', '-', '--', '---', '–', '—']);
 
 function collectPlanTeachers(...sources: Array<Record<string, VpPlan | null> | readonly (VpPlan | null)[] | undefined>): string[] {
@@ -439,55 +449,34 @@ function getLessonTeacher(item: VpPlanItem | undefined, lesson: VpLesson, cancel
 }
 
 function VpEntitySelect({
+  kind,
   current,
-  classes,
-  teachers,
-  rooms,
+  options,
   onSelect,
 }: {
-  current: VpEntityTarget | null;
-  classes: readonly string[];
-  teachers: readonly string[];
-  rooms: readonly string[];
-  onSelect: (target: VpEntityTarget) => void;
+  kind: VpEntityKind;
+  current: string | null;
+  options: readonly string[];
+  onSelect: (value: string) => void;
 }) {
-  const encode = (kind: VpEntityKind, value: string) => `${kind}:${value}`;
-  const ensure = (items: readonly string[], currentValue?: string) =>
-    currentValue && !items.includes(currentValue) ? [currentValue, ...items] : [...items];
-  const classList = ensure(classes, current?.kind === 'class' ? current.value : undefined);
-  const teacherList = ensure(teachers, current?.kind === 'teacher' ? current.value : undefined);
-  const roomList = ensure(rooms, current?.kind === 'room' ? current.value : undefined);
-  const selected = current ? encode(current.kind, current.value) : '';
-  const placeholder = current?.kind === 'teacher' ? 'Lehrkraft auswählen' : current?.kind === 'room' ? 'Raum auswählen' : 'Klasse auswählen';
+  const list = current && !options.includes(current) ? [current, ...options] : [...options];
+  const selected = current && list.includes(current) ? current : kind === 'class' ? '' : list[0] ?? '';
+  const groupLabel = kind === 'class' ? 'Klassen' : kind === 'teacher' ? 'Lehrkräfte' : 'Räume';
+  const optionPrefix = kind === 'class' ? 'Klasse' : kind === 'teacher' ? 'Lehrer' : 'Raum';
   return (
     <label className="vp-entity-select">
       <select
-        aria-label="Klasse, Lehrkraft oder Raum auswählen"
+        aria-label={groupLabel}
         value={selected}
         onChange={event => {
-          const raw = event.target.value;
-          const separator = raw.indexOf(':');
-          if (separator < 1) return;
-          const kind = raw.slice(0, separator) as VpEntityKind;
-          const value = raw.slice(separator + 1);
-          if (kind === current?.kind && value === current.value) return;
-          onSelect({ kind, value });
+          const value = event.target.value;
+          if (value && value !== current) onSelect(value);
         }}
       >
-        {!selected && <option value="">{placeholder}</option>}
-        {classList.length > 0 && (
-          <optgroup label="Klassen">
-            {classList.map(name => <option key={`class:${name}`} value={encode('class', name)}>Klasse {name}</option>)}
-          </optgroup>
-        )}
-        {teacherList.length > 0 && (
-          <optgroup label="Lehrkräfte">
-            {teacherList.map(name => <option key={`teacher:${name}`} value={encode('teacher', name)}>Lehrer {name}</option>)}
-          </optgroup>
-        )}
-        {roomList.length > 0 && (
-          <optgroup label="Räume">
-            {roomList.map(name => <option key={`room:${name}`} value={encode('room', name)}>Raum {name}</option>)}
+        {kind === 'class' && !current && <option value="">Klasse auswählen</option>}
+        {list.length > 0 && (
+          <optgroup label={groupLabel}>
+            {list.map(name => <option key={name} value={name}>{optionPrefix} {name}</option>)}
           </optgroup>
         )}
       </select>
@@ -634,12 +623,6 @@ function ScheduleTable({
   if (!days.length || !days.some(day => plans[day])) {
     return <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>;
   }
-  const planTimestamp = days
-    .map(day => plans[day]?.zeitstempel)
-    .filter((value): value is string => Boolean(value) && !Number.isNaN(Date.parse(value!)))
-    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-  const planstand = formatTimestamp(planTimestamp);
-
   return (
     <>
       <section
@@ -689,6 +672,12 @@ function ScheduleTable({
 
         {!showWeekOnMobile && activeMobileDay && (
           <div className="vp-mobile-day-body" key={activeMobileDay}>
+            <div className="vp-mobile-meta">
+              <strong>{dateLabel(activeMobileDay)}</strong>
+              {formatTimestamp(plans[activeMobileDay]?.zeitstempel) && (
+                <span>Planstand {formatTimestamp(plans[activeMobileDay]?.zeitstempel)}</span>
+              )}
+            </div>
             {plans[activeMobileDay]?.unterrichtsfrei && (
               <p className="vp-mobile-note">An diesem Tag ist unterrichtsfrei.</p>
             )}
@@ -811,26 +800,30 @@ function ScheduleTable({
           </colgroup>
           <thead>
             <tr>
-              <th>{blockMode ? 'Block' : 'Std.'}</th>
-              {days.map(day => (
-                <th key={day} className={day === todayKey ? 'is-today' : ''}>
-                  <span>{dateLabel(day)}</span>
-                  {plans[day]?.unterrichtsfrei && <small>Unterrichtsfrei</small>}
-                  {plans[day]?.zusatzinfo && (
-                    <details className="vp-day-info" open={openInfoKey === `day:${day}`}>
-                      <summary aria-label="Zusatzinfo" onClick={event => { event.preventDefault(); event.stopPropagation(); setOpenInfoKey(current => current === `day:${day}` ? null : `day:${day}`); }}>i</summary>
-                      <p>{plans[day]?.zusatzinfo}</p>
-                    </details>
-                  )}
-                </th>
-              ))}
+              <th>{blockMode ? 'Bl.' : 'Std.'}</th>
+              {days.map(day => {
+                const dayStamp = formatTimestamp(plans[day]?.zeitstempel);
+                return (
+                  <th key={day} className={day === todayKey ? 'is-today' : ''}>
+                    <span>{dateLabel(day)}</span>
+                    {plans[day]?.unterrichtsfrei && <small>Unterrichtsfrei</small>}
+                    {dayStamp && <small className="vp-day-stand">Planstand {dayStamp}</small>}
+                    {plans[day]?.zusatzinfo && (
+                      <details className="vp-day-info" open={openInfoKey === `day:${day}`}>
+                        <summary aria-label="Zusatzinfo" onClick={event => { event.preventDefault(); event.stopPropagation(); setOpenInfoKey(current => current === `day:${day}` ? null : `day:${day}`); }}>i</summary>
+                        <p>{plans[day]?.zusatzinfo}</p>
+                      </details>
+                    )}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
             {periods.map(period => {
               const timeRange = showTimes ? days.map(day => periodTimeRange(day, period)).find(Boolean) : null;
               return <tr key={period}>
-                <th><span className="vp-period-num">{blockMode ? (period + 1) / 2 : period}</span>{timeRange && <small className="vp-period-time">{timeRange}</small>}</th>
+                <th><span className="vp-period-num">{blockMode ? `Bl. ${(period + 1) / 2}` : period}</span>{timeRange && <small className="vp-period-time">{timeRange}</small>}</th>
                 {days.map(day => {
                   const combined = lessonsForPeriod(day, period);
                   const freeBlock = combined.every(({ lesson }) => lessonStatus(lesson) === 'Ausfall');
@@ -886,7 +879,6 @@ function ScheduleTable({
           </tbody>
         </table>
       </div>
-      {planstand && <p className="vp-planstand">Planstand {planstand}</p>}
     </>
   );
 }
@@ -945,6 +937,7 @@ export default function VpApp() {
   const [session, setSession] = useState<VpSession | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
   const [payload, setPayload] = useState<JsonRecord | null>(null);
+  const [payloadPage, setPayloadPage] = useState<string | null>(null);
   const [filterViewOverride, setFilterViewOverride] = useState<{ adminMode: boolean; filtersActive: boolean } | null>(null);
   const planAdminMode = typeof payload?.adminMode === 'boolean' ? payload.adminMode : null;
   useEffect(() => {
@@ -959,10 +952,29 @@ export default function VpApp() {
   const cacheEpoch = useRef(0);
   const activePayloadKey = useRef<string | null>(null);
   const filterMutationId = useRef(0);
+  const rememberCachedPayload = useCallback((username: string, endpoint: string, requestedKey: string, cached: JsonRecord) => {
+    const keys = new Set([requestedKey]);
+    const resolvedWeek = typeof cached.selectedDate === 'string' ? cached.selectedDate
+      : typeof cached.date === 'string' ? cached.date : null;
+    if (endpoint === 'teacher' && resolvedWeek) {
+      keys.add(`${username}|teacher|woche=${encodeURIComponent(resolvedWeek)}`);
+    }
+    const now = Date.now();
+    for (const key of keys) {
+      payloadCache.current.delete(key);
+      payloadCache.current.set(key, cached);
+      payloadFetchedAt.current.delete(key);
+      payloadFetchedAt.current.set(key, now);
+      if (endpoint !== 'subscriptions') storePayload(key, cached);
+    }
+    while (payloadCache.current.size > 40) payloadCache.current.delete(payloadCache.current.keys().next().value!);
+    while (payloadFetchedAt.current.size > 40) payloadFetchedAt.current.delete(payloadFetchedAt.current.keys().next().value!);
+  }, []);
   const [loading, setLoading] = useState(false);
   const [pageError, setPageError] = useState('');
   const showLessonTimes = vpShowTimes;
   const [reloadKey, setReloadKey] = useState(0);
+  const lastReloadKey = useRef(0);
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
     window.matchMedia('(prefers-color-scheme: dark)').matches
   );
@@ -1068,6 +1080,7 @@ export default function VpApp() {
   useEffect(() => {
     if (!sessionChecked || !session || page === 'login' || page === 'pin') {
       setPayload(null);
+      setPayloadPage(null);
       return;
     }
     const endpoint = page === 'plan' ? 'plan'
@@ -1093,18 +1106,32 @@ export default function VpApp() {
       payloadCache.current.delete(cacheKey);
       payloadCache.current.set(cacheKey, cachedPayload);
     }
-    setLoading(!cachedPayload);
-    setPayload(cachedPayload ?? null);
-    setPageError('');
     const requestUrl = `${API_PATH}/${endpoint}${query ? `?${query}` : ''}`;
+    const forceFresh = reloadKey !== lastReloadKey.current;
+    lastReloadKey.current = reloadKey;
+    const freeRoomView = page === 'rooms' && (params.has('datum') || params.get('frei') === '1');
+    const previousIsFreeRooms = payloadRef.current !== null
+      && typeof (payloadRef.current as RoomsPayload).hour === 'number';
+    const previousIsRoomSchedule = payloadRef.current !== null && !previousIsFreeRooms;
+    // Keep the current view mounted while a new week/entity loads so switching
+    // class, teacher, room or the free-room date never flashes a blank page.
+    const canKeepPreviousPayload = page === 'plan' || page === 'teacher'
+      || (page === 'rooms' && (freeRoomView ? previousIsFreeRooms : previousIsRoomSchedule));
+    const keepPreviousPayload = !cachedPayload && !forceFresh && payloadPage === page && canKeepPreviousPayload;
+    setLoading(!cachedPayload || forceFresh);
+    if (!keepPreviousPayload) {
+      setPayload(cachedPayload ?? null);
+      setPayloadPage(cachedPayload ? endpoint : null);
+    }
+    setPageError('');
     const earlyRequest = earlyPages.current.get(requestUrl);
     if (earlyRequest) earlyPages.current.delete(requestUrl);
-    const pendingRequest = prefetchingPages.current.get(cacheKey) ?? earlyRequest;
-    if (cachedPayload && Date.now() - (payloadFetchedAt.current.get(cacheKey) ?? 0) < 15_000) {
+    const pendingRequest = forceFresh ? undefined : prefetchingPages.current.get(cacheKey) ?? earlyRequest;
+    if (cachedPayload && Date.now() - (payloadFetchedAt.current.get(cacheKey) ?? 0) < PAYLOAD_FRESH_MS) {
       void pendingRequest?.catch(() => undefined);
       return () => { active = false; };
     }
-    void (pendingRequest ?? requestJson<JsonRecord>(requestUrl)).then(value => {
+    void (pendingRequest ?? requestJson<JsonRecord>(requestUrl, forceFresh ? { cache: 'no-store' } : undefined)).then(value => {
       if (!active || cacheEpoch.current !== epoch) return;
       if (params.has('fach') || params.has('fach_clear')) {
         params.delete('fach');
@@ -1121,13 +1148,9 @@ export default function VpApp() {
         navigate(`${path || APP_PATH}?${params.toString()}`, { replace: true });
         return;
       }
-      payloadCache.current.delete(cacheKey);
-      payloadCache.current.set(cacheKey, pagePayload);
-      payloadFetchedAt.current.set(cacheKey, Date.now());
-      if (endpoint !== 'subscriptions') storePayload(cacheKey, pagePayload);
-      while (payloadCache.current.size > 40) payloadCache.current.delete(payloadCache.current.keys().next().value!);
-      while (payloadFetchedAt.current.size > 40) payloadFetchedAt.current.delete(payloadFetchedAt.current.keys().next().value!);
+      rememberCachedPayload(session.user.username.toLocaleLowerCase(), endpoint, cacheKey, pagePayload);
       setPayload(pagePayload);
+      setPayloadPage(endpoint);
     }).catch(reason => {
       if (!active) return;
       const failure = reason as Partial<ApiFailure>;
@@ -1156,36 +1179,33 @@ export default function VpApp() {
       } else setPageError(reason instanceof Error ? reason.message : 'Die VP-Daten konnten nicht geladen werden.');
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [location.search, page, session, sessionChecked, navigate, setSessionFromPayload, reloadKey]);
+  }, [location.search, page, session, sessionChecked, navigate, setSessionFromPayload, rememberCachedPayload, reloadKey]);
 
   useEffect(() => {
     if (!session || page === 'login' || page === 'pin') return;
     const epoch = cacheEpoch.current;
     const timers = new Map<Element, number>();
+    const username = session.user.username.toLocaleLowerCase();
     const warmTarget = (element: Element, delay: number) => {
       const label = element.textContent?.trim().toLocaleLowerCase() ?? '';
-      const endpoint = label.includes('lehr') ? 'teacher' : label.includes('raum') ? 'rooms' : null;
+      const endpoint = label.includes('lehr') ? 'teacher'
+        : label.includes('raum') ? 'rooms'
+          : label.includes('klass') ? 'plan' : null;
       if (!endpoint || endpoint === page) return;
-        const query = endpoint === 'teacher'
-        ? `woche=${encodeURIComponent(formatWeek(defaultScheduleWeek()))}` : '';
-      const key = `${session.user.username.toLocaleLowerCase()}|${endpoint}|${query}`;
+      const query = '';
+      const key = `${username}|${endpoint}|${query}`;
       if (payloadCache.current.has(key) || prefetchingPages.current.has(key)) return;
+      const previousTimer = timers.get(element);
+      if (previousTimer !== undefined) window.clearTimeout(previousTimer);
       const timer = window.setTimeout(() => {
         timers.delete(element);
-        const request = requestJson<JsonRecord>(`${API_PATH}/${endpoint}${query ? `?${query}` : ''}`);
+        if (payloadCache.current.has(key) || prefetchingPages.current.has(key)) return;
+        const request = requestJson<JsonRecord>(`${API_PATH}/${endpoint}`);
         prefetchingPages.current.set(key, request);
         void request.then(value => {
           if (cacheEpoch.current !== epoch) return;
           const cached = endpoint === 'teacher' ? normalizeTeacherPayload(value) : value;
-          const resolvedWeek = typeof cached.selectedDate === 'string' ? cached.selectedDate
-            : typeof cached.date === 'string' ? cached.date : null;
-          const cacheKey = endpoint === 'teacher' && resolvedWeek
-            ? `${session.user.username.toLocaleLowerCase()}|teacher|woche=${encodeURIComponent(resolvedWeek)}` : key;
-          payloadCache.current.delete(cacheKey);
-          payloadCache.current.set(cacheKey, cached);
-          payloadFetchedAt.current.set(cacheKey, Date.now());
-          while (payloadCache.current.size > 40) payloadCache.current.delete(payloadCache.current.keys().next().value!);
-          while (payloadFetchedAt.current.size > 40) payloadFetchedAt.current.delete(payloadFetchedAt.current.keys().next().value!);
+          rememberCachedPayload(username, endpoint, key, cached);
         }).catch(() => undefined).finally(() => {
           prefetchingPages.current.delete(key);
         });
@@ -1193,12 +1213,12 @@ export default function VpApp() {
       timers.set(element, timer);
     };
     const findTarget = (target: EventTarget | null) => target instanceof Element
-      ? target.closest('.account-plan-subnav a, .dock-plan-submenu [data-dock-subpage]') : null;
+      ? target.closest('.sub-nav a, .account-plan-subnav a, .dock-plan-submenu [data-dock-subpage]') : null;
     const onPointerOver = (event: PointerEvent) => {
       if (event.pointerType !== 'mouse') return;
       const element = findTarget(event.target);
       if (!element || (event.relatedTarget instanceof Node && element.contains(event.relatedTarget))) return;
-      warmTarget(element, 190);
+      warmTarget(element, 60);
     };
     const onPointerOut = (event: PointerEvent) => {
       const element = findTarget(event.target);
@@ -1211,16 +1231,22 @@ export default function VpApp() {
       const element = findTarget(event.target);
       if (element) warmTarget(element, 0);
     };
+    const onPointerDown = (event: PointerEvent) => {
+      const element = findTarget(event.target);
+      if (element) warmTarget(element, 0);
+    };
     document.addEventListener('pointerover', onPointerOver);
     document.addEventListener('pointerout', onPointerOut);
     document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('pointerdown', onPointerDown);
     return () => {
       document.removeEventListener('pointerover', onPointerOver);
       document.removeEventListener('pointerout', onPointerOut);
       document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('pointerdown', onPointerDown);
       for (const timer of timers.values()) window.clearTimeout(timer);
     };
-  }, [API_PATH, page, session]);
+  }, [API_PATH, page, session, rememberCachedPayload]);
 
   useEffect(() => {
     if (!session || page === 'login' || page === 'pin' || page === 'subscriptions') return;
@@ -1229,7 +1255,7 @@ export default function VpApp() {
     const username = session.user.username.toLocaleLowerCase();
     const allTargets: Array<{ endpoint: 'plan' | 'teacher' | 'rooms'; query: string }> = [
       { endpoint: 'plan', query: '' },
-      { endpoint: 'teacher', query: `woche=${encodeURIComponent(formatWeek(defaultScheduleWeek()))}` },
+      { endpoint: 'teacher', query: '' },
       { endpoint: 'rooms', query: '' },
     ];
     const targets = allTargets.filter(target => target.endpoint !== page);
@@ -1242,15 +1268,7 @@ export default function VpApp() {
         void request.then(value => {
           if (cacheEpoch.current !== epoch) return;
           const cached = endpoint === 'teacher' ? normalizeTeacherPayload(value) : value;
-          const resolvedWeek = typeof cached.selectedDate === 'string' ? cached.selectedDate
-            : typeof cached.date === 'string' ? cached.date : null;
-          const cacheKey = endpoint === 'teacher' && resolvedWeek
-            ? `${username}|teacher|woche=${encodeURIComponent(resolvedWeek)}` : key;
-          payloadCache.current.delete(cacheKey);
-          payloadCache.current.set(cacheKey, cached);
-          payloadFetchedAt.current.set(cacheKey, Date.now());
-          while (payloadCache.current.size > 40) payloadCache.current.delete(payloadCache.current.keys().next().value!);
-          while (payloadFetchedAt.current.size > 40) payloadFetchedAt.current.delete(payloadFetchedAt.current.keys().next().value!);
+          rememberCachedPayload(username, endpoint, key, cached);
         }).catch(() => undefined).finally(() => {
           prefetchingPages.current.delete(key);
         });
@@ -1263,15 +1281,15 @@ export default function VpApp() {
     let idleId: number | null = null;
     let timeoutId: number | null = null;
     if (typeof idleWindow.requestIdleCallback === 'function') {
-      idleId = idleWindow.requestIdleCallback(warm, { timeout: 3000 });
+      idleId = idleWindow.requestIdleCallback(warm, { timeout: 400 });
     } else {
-      timeoutId = window.setTimeout(warm, 2000);
+      timeoutId = window.setTimeout(warm, 150);
     }
     return () => {
       if (idleId !== null) idleWindow.cancelIdleCallback?.(idleId);
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     };
-  }, [API_PATH, page, session]);
+  }, [API_PATH, page, session, rememberCachedPayload]);
 
   useEffect(() => {
     if (!session || page === 'login' || page === 'pin') return;
@@ -1438,6 +1456,7 @@ export default function VpApp() {
       .map(option => option.key);
     selectedKeys.forEach(key => body.append('subject_key', key));
     void postApi('plan-filters', body).then(() => {
+      notifyOverviewRefresh();
       if (activePayloadKey.current !== payloadKey) return;
       const params = new URLSearchParams(location.search);
       if (params.has('fach') || params.has('fach_clear') || params.has('show_all')) {
@@ -1480,7 +1499,7 @@ export default function VpApp() {
             <button className="auth-submit" type="submit">PIN speichern</button>
           </form>
           <button type="button" className="vp-text-button" onClick={() => void logout()}>Abmelden</button>
-          <nav className="legal-links vp-auth-links"><Link to="/datenschutz">Datenschutz</Link><Link to="/impressum">Impressum</Link></nav>
+          <LegalLinks themeMode={isDark ? 'dark' : 'light'} className="vp-auth-links" />
         </section>
       </div>
     );
@@ -1492,7 +1511,11 @@ export default function VpApp() {
       : <Navigate to={loginPageUrl} replace />;
   }
 
-  const rawPlanData = payload as PlanPayload | null;
+  // A page switch must never render the previous page's payload with the new
+  // view: the field shapes differ and would crash the render.
+  const pagePayload = payloadPage === page ? payload : null;
+  const switchingPage = payload !== null && pagePayload === null;
+  const rawPlanData = pagePayload as PlanPayload | null;
   const rawAdminMode = rawPlanData?.adminMode === true;
   const planData = rawPlanData ? {
     ...rawPlanData,
@@ -1500,14 +1523,24 @@ export default function VpApp() {
       ? filterViewOverride.filtersActive
       : rawPlanData.filtersActive,
   } : null;
-  const teacherData = payload as TeacherPayload | null;
-  const roomData = payload as RoomsPayload | null;
-  const subscriptionData = payload as SubscriptionPayload | null;
+  const teacherData = pagePayload as TeacherPayload | null;
+  const roomData = pagePayload as RoomsPayload | null;
+  const subscriptionData = pagePayload as SubscriptionPayload | null;
   const weekDate = parseWeek(
     new URLSearchParams(location.search).get('woche')
       ?? planData?.selectedDate ?? teacherData?.date ?? roomData?.date,
   );
   const roomSchedule = page === 'rooms' && !new URLSearchParams(location.search).has('frei') && !new URLSearchParams(location.search).has('datum');
+  const currentQuery = new URLSearchParams(location.search);
+  const classOverride = currentQuery.get('klasse');
+  const teacherOverride = currentQuery.get('lehrer');
+  const roomOverride = currentQuery.get('raum');
+  const openRoomPlan = (room: string, dateValue: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) return;
+    const week = formatWeek(startOfISOWeek(new Date(`${dateValue}T12:00:00`)));
+    const params = new URLSearchParams({ woche: week, raum: room });
+    navigate(`${APP_PATH}/raeume?${params.toString()}`);
+  };
   const selectEntity = (target: VpEntityTarget) => {
     const params = new URLSearchParams({ woche: formatWeek(weekDate) });
     if (target.kind === 'class') {
@@ -1524,23 +1557,24 @@ export default function VpApp() {
 
   return (
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
-      <main className="vp-main">
+      <main className="vp-main" aria-busy={loading}>
+        <div className={`vp-refresh-bar${loading && Boolean(pagePayload) ? ' is-active' : ''}`} aria-hidden="true" />
         {page === 'subscriptions' && (
           <header className="page-header vp-page-header">
             <div><h1>Mitteilungen</h1></div>
           </header>
         )}
         {pageError && <p className="vp-error" role="alert">{pageError}</p>}
-        {loading && !payload && <div className="calle-loading" role="status">calle lädt …</div>}
-        {payload && page === 'plan' && planData && (
+        {(loading || switchingPage) && !pagePayload && <div className="calle-loading" role="status">calle lädt …</div>}
+        {pagePayload && page === 'plan' && planData && (
           <PlanView
             data={planData}
+            pickerClass={classOverride}
             date={weekDate}
             blockMode={vpBlockMode}
             showLessonTimes={showLessonTimes}
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
-            onSelectTarget={selectEntity}
             onClassChange={(className) => {
               const params = new URLSearchParams(location.search);
               params.delete('fach');
@@ -1554,9 +1588,10 @@ export default function VpApp() {
             onToggleFilters={() => setFilterViewOverride({ adminMode: planData.adminMode === true, filtersActive: !planData.filtersActive })}
           />
         )}
-        {payload && page === 'teacher' && teacherData && (
+        {pagePayload && page === 'teacher' && teacherData && (
           <TeacherView
             data={teacherData}
+            pickerTeacher={teacherOverride}
             date={weekDate}
             blockMode={vpBlockMode}
             showLessonTimes={showLessonTimes}
@@ -1565,9 +1600,10 @@ export default function VpApp() {
             onSelectTarget={selectEntity}
           />
         )}
-        {payload && page === 'rooms' && roomData && (
+        {pagePayload && page === 'rooms' && roomData && (
           <RoomsView
             data={roomData}
+            pickerRoom={roomOverride}
             date={weekDate}
             blockMode={vpBlockMode}
             showLessonTimes={showLessonTimes}
@@ -1575,20 +1611,23 @@ export default function VpApp() {
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
             onSelectTarget={selectEntity}
+            onOpenRoomPlan={openRoomPlan}
+            refreshing={loading}
             onRetry={() => {
               if (activePayloadKey.current) payloadFetchedAt.current.delete(activePayloadKey.current);
               setReloadKey(value => value + 1);
             }}
           />
         )}
-        {payload && page === 'subscriptions' && subscriptionData && (
+        {pagePayload && page === 'subscriptions' && subscriptionData && (
           <SubscriptionsView
             data={subscriptionData}
             csrfToken={session.csrfToken}
-            onSave={async body => { await postApi('subscriptions', body); setPageError(''); }}
+            onSave={async body => { await postApi('subscriptions', body); setPageError(''); notifyOverviewRefresh(); }}
             onTest={async () => { await postApi('subscriptions/test', new URLSearchParams({ csrf_token: session.csrfToken })); }}
           />
         )}
+        <PageLegalFooter themeMode={isDark ? 'dark' : 'light'} className="mobile-only vp-page-footer" />
       </main>
       <InfoModal
         isOpen={infoOpen || !infoAcknowledged}
@@ -1603,24 +1642,24 @@ export default function VpApp() {
 
 function PlanView({
   data,
+  pickerClass = null,
   date,
   blockMode,
   showLessonTimes,
   onWeek,
   onQuery,
   onClassChange,
-  onSelectTarget,
   onFilter,
   onToggleFilters,
 }: {
   data: PlanPayload;
+  pickerClass?: string | null;
   date: Date;
   blockMode: boolean;
   showLessonTimes: boolean;
   onWeek: (offset: number) => void;
   onQuery: (values: Record<string, string | null>) => void;
   onClassChange: (className: string) => void;
-  onSelectTarget: (target: VpEntityTarget) => void;
   onFilter: (values: string[]) => void;
   onToggleFilters: () => void;
 }) {
@@ -1646,11 +1685,10 @@ function PlanView({
     <div className="vp-page-content">
       <section className="vp-vp-toolbar">
         <VpEntitySelect
-          current={data.selectedClass ? { kind: 'class', value: data.selectedClass } : null}
-          classes={pickerClasses}
-          teachers={collectPlanTeachers(data.weekPlans)}
-          rooms={allRooms(data.weekPlans)}
-          onSelect={onSelectTarget}
+          kind="class"
+          current={pickerClass ?? data.selectedClass}
+          options={pickerClasses}
+          onSelect={changeClass}
         />
         <div className="vp-vp-week">
           <WeekControls date={date} onChange={onWeek} />
@@ -1658,7 +1696,7 @@ function PlanView({
       </section>
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
       {!data.selectedClass ? (
-        <section className="vp-card"><h2>Klasse auswählen</h2><div className="vp-choice-grid">{data.availableClasses.map(name => <button key={name} type="button" onClick={() => changeClass(name)}>{name}</button>)}</div></section>
+        <section className="vp-card vp-class-picker"><h2>Klasse auswählen</h2><div className="vp-choice-grid vp-plan-class-grid">{data.availableClasses.map(name => <button key={name} type="button" onClick={() => changeClass(name)}>{name}</button>)}</div></section>
       ) : (
         <>
           {data.subjectOptions.length > 0 && (
@@ -1742,6 +1780,7 @@ function PlanView({
 
 function TeacherView({
   data,
+  pickerTeacher = null,
   date,
   blockMode,
   showLessonTimes,
@@ -1750,6 +1789,7 @@ function TeacherView({
   onSelectTarget,
 }: {
   data: TeacherPayload;
+  pickerTeacher?: string | null;
   date: Date;
   blockMode: boolean;
   showLessonTimes: boolean;
@@ -1765,24 +1805,26 @@ function TeacherView({
     <div className="vp-page-content">
       <section className="vp-vp-toolbar">
         <VpEntitySelect
-          current={data.teacher ? { kind: 'teacher', value: data.teacher } : null}
-          classes={collectPlanClasses(data.weekPlans, data.nextWeekPlans)}
-          teachers={pickerTeachers}
-          rooms={allRooms(data.weekPlans, data.nextWeekPlans)}
-          onSelect={onSelectTarget}
+          kind="teacher"
+          current={pickerTeacher ?? data.teacher ?? pickerTeachers[0] ?? null}
+          options={pickerTeachers}
+          onSelect={value => onSelectTarget({ kind: 'teacher', value })}
         />
         <div className="vp-vp-week">
           <WeekControls date={date} onChange={onWeek} />
         </div>
       </section>
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
-      {data.teacher && <ScheduleTable plans={data.weekPlans} selected={data.teacher} mode="teacher" blockMode={blockMode} showTimes={showLessonTimes} teacherLessons={data.teacherLessons} />}
+      {data.teacher
+        ? <ScheduleTable plans={data.weekPlans} selected={data.teacher} mode="teacher" blockMode={blockMode} showTimes={showLessonTimes} teacherLessons={data.teacherLessons} />
+        : !data.errorMessage && pickerTeachers.length === 0 && <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>}
     </div>
   );
 }
 
 function RoomsView({
   data,
+  pickerRoom = null,
   date,
   blockMode,
   showLessonTimes,
@@ -1791,8 +1833,11 @@ function RoomsView({
   onQuery,
   onRetry,
   onSelectTarget,
+  onOpenRoomPlan,
+  refreshing,
 }: {
   data: RoomsPayload;
+  pickerRoom?: string | null;
   date: Date;
   blockMode: boolean;
   showLessonTimes: boolean;
@@ -1801,20 +1846,10 @@ function RoomsView({
   onQuery: (values: Record<string, string | null>) => void;
   onRetry: () => void;
   onSelectTarget: (target: VpEntityTarget) => void;
+  onOpenRoomPlan: (room: string, dateValue: string) => void;
+  refreshing: boolean;
 }) {
   const rooms = useMemo(() => data.availableRooms ?? allRooms(
-    data.weekPlans,
-    data.nextWeekPlans,
-    ...(data.officialWeeklyPlans ?? []),
-    data.subjectCatalogPlans,
-  ), [data]);
-  const pickerClasses = useMemo(() => collectPlanClasses(
-    data.weekPlans,
-    data.nextWeekPlans,
-    ...(data.officialWeeklyPlans ?? []),
-    data.subjectCatalogPlans,
-  ), [data]);
-  const pickerTeachers = useMemo(() => collectPlanTeachers(
     data.weekPlans,
     data.nextWeekPlans,
     ...(data.officialWeeklyPlans ?? []),
@@ -1823,17 +1858,45 @@ function RoomsView({
   const [freeDate, setFreeDate] = useState(data.date);
   const [hour, setHour] = useState(data.hour ?? 1);
   useEffect(() => { setFreeDate(data.date); setHour(data.hour ?? 1); }, [data.date, data.hour]);
+  const applyFreeRoomSelection = (nextDate: string, nextHour: number) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
+    onQuery({ frei: '1', datum: nextDate, stunde: String(nextHour) });
+  };
+  const selectionMatchesData = data.date === freeDate && (data.hour ?? 1) === hour;
+  const loadingFreeRooms = Boolean(data.loading) || refreshing;
+  const showFreeRoomLoading = loadingFreeRooms || !selectionMatchesData;
+  const freeDateLabel = /^\d{4}-\d{2}-\d{2}$/.test(freeDate)
+    ? format(new Date(`${freeDate}T12:00:00`), 'EEEE, d. MMMM yyyy', { locale: de })
+    : '';
+  const freeRoomDetails = useMemo<FreeRoomDetail[]>(() => {
+    const source: FreeRoomDetail[] = Array.isArray(data.freeRoomDetails) && data.freeRoomDetails.length
+      ? data.freeRoomDetails
+      : (data.freeRooms ?? []).map(room => ({
+        room,
+        category: 'unknown' as const,
+        baseCategory: 'unknown' as const,
+        consecutive: 1,
+        nextLesson: false,
+      }));
+    return [...source].sort((a, b) => {
+      const categoryOrder = FREE_ROOM_CATEGORIES.indexOf(a.category) - FREE_ROOM_CATEGORIES.indexOf(b.category);
+      return categoryOrder || b.consecutive - a.consecutive || a.room - b.room;
+    });
+  }, [data.freeRoomDetails, data.freeRooms]);
+  const groupedFreeRooms = useMemo(() => FREE_ROOM_CATEGORIES.flatMap(category => {
+    const entries = freeRoomDetails.filter(detail => detail.category === category);
+    return entries.length ? [{ category, entries }] : [];
+  }), [freeRoomDetails]);
   return (
     <div className="vp-page-content">
       {schedule ? (
         <>
           <section className="vp-vp-toolbar">
             <VpEntitySelect
-              current={data.room ? { kind: 'room', value: data.room } : null}
-              classes={pickerClasses}
-              teachers={pickerTeachers}
-              rooms={rooms}
-              onSelect={onSelectTarget}
+              kind="room"
+              current={pickerRoom ?? data.room ?? rooms[0] ?? null}
+              options={rooms}
+              onSelect={value => onSelectTarget({ kind: 'room', value })}
             />
             <div className="vp-vp-week">
               <WeekControls date={date} onChange={onWeek}>
@@ -1842,25 +1905,125 @@ function RoomsView({
               {data.missingWeekData && <small>Nicht alle Plandaten sind verfügbar.</small>}
             </div>
           </section>
-          {data.room && data.weekPlans && <ScheduleTable plans={data.weekPlans} selected={data.room} mode="room" blockMode={blockMode} showTimes={showLessonTimes} />}
+          {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
+          {data.room
+            ? <ScheduleTable plans={data.weekPlans ?? {}} selected={data.room} mode="room" blockMode={blockMode} showTimes={showLessonTimes} />
+            : !data.errorMessage && rooms.length === 0 && <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>}
         </>
       ) : (
         <>
-          <section className="vp-card vp-free-room-form">
-            <label>Datum<input type="date" value={freeDate} onChange={event => setFreeDate(event.target.value)} /></label>
-            <label>Stunde<select value={hour} onChange={event => setHour(Number(event.target.value))}>{Array.from({ length: 8 }, (_, i) => <option value={i + 1} key={i}>{i + 1}. Stunde</option>)}</select></label>
-            <button type="button" className="secondary" onClick={() => onQuery({ frei: '1', datum: freeDate, stunde: String(hour) })}>Freie Räume anzeigen</button>
-            <button type="button" className="secondary" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Zum Raumplan</button>
+          <section className="vp-card vp-free-room-hero">
+            <div className="vp-free-room-head">
+              <div>
+                <p className="vp-eyebrow">Raumplan</p>
+                <h2>Freie Räume</h2>
+                <p className="vp-free-room-sub">Verfügbare Räume für Datum und Stunde.</p>
+              </div>
+            </div>
+            <div className="vp-free-room-form">
+              <label>
+                <span className="vp-free-room-label"><CalendarDays aria-hidden="true" />Datum</span>
+                <input type="date" value={freeDate} onChange={event => {
+                  const nextDate = event.target.value;
+                  setFreeDate(nextDate);
+                  applyFreeRoomSelection(nextDate, hour);
+                }} />
+              </label>
+              <label>
+                <span className="vp-free-room-label"><Clock aria-hidden="true" />Stunde</span>
+                <select value={hour} onChange={event => {
+                  const nextHour = Number(event.target.value);
+                  setHour(nextHour);
+                  applyFreeRoomSelection(freeDate, nextHour);
+                }}>{Array.from({ length: 8 }, (_, i) => <option value={i + 1} key={i}>{i + 1}. Stunde</option>)}</select>
+              </label>
+            </div>
+            <div className="vp-free-room-actions">
+              <button type="button" className="vp-free-room-refresh" onClick={onRetry} disabled={loadingFreeRooms}>
+                <RefreshCw aria-hidden="true" />
+                {loadingFreeRooms ? 'Lädt …' : 'Aktualisieren'}
+              </button>
+              <button type="button" className="vp-secondary-button vp-free-room-back" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>
+                <CalendarDays aria-hidden="true" />
+                Zum Raumplan
+              </button>
+            </div>
           </section>
-{data.loading ? <section className="vp-card vp-room-loading" aria-label="Freie Räume"><strong>Freie Räume · {data.hour}. Stunde</strong></section> : (
-            data.errorMessage ? (
-              <section className="vp-room-error" role="alert">
+          {showFreeRoomLoading ? (
+            <section className="vp-card vp-free-room-results is-loading" aria-label="Freie Räume" aria-busy={loadingFreeRooms}>
+              <div className="vp-free-room-results-head">
+                <div>
+                  <p className="vp-eyebrow">{freeDateLabel || 'Ergebnis'}</p>
+                  <h2>Freie Räume · {hour}. Stunde</h2>
+                </div>
+              </div>
+              <div className="vp-room-grid" aria-hidden="true">
+                {[0, 1, 2, 3, 4, 5].map(index => <span className="vp-room-card vp-room-skeleton" key={index} />)}
+              </div>
+              <span className="vp-free-room-loading-text">{loadingFreeRooms ? 'Freie Räume werden geladen …' : 'Bitte aktualisieren.'}</span>
+            </section>
+          ) : data.errorMessage ? (
+            <section className="vp-room-error vp-free-room-error" role="alert">
+              <span className="vp-free-room-error-icon" aria-hidden="true"><DoorOpen /></span>
+              <div>
+                <strong>Freie Räume konnten nicht geladen werden</strong>
                 <p>{data.errorMessage}</p>
-                <button type="button" onClick={onRetry}>Erneut versuchen</button>
-              </section>
-            ) : <section className="vp-card">
-              <strong>Freie Räume · {data.hour}. Stunde</strong>
-              {data.freeRooms?.length ? <div className="vp-room-grid">{data.freeRooms.map(room => <span className="vp-room-card" key={room}>{room}</span>)}</div> : <p className="vp-empty">In dieser Stunde wurde kein freier Raum gefunden.</p>}
+              </div>
+              <button type="button" onClick={onRetry}>Erneut versuchen</button>
+            </section>
+          ) : (
+            <section className="vp-card vp-free-room-results">
+              <div className="vp-free-room-results-head">
+                <div>
+                  <p className="vp-eyebrow">{freeDateLabel}</p>
+                  <h2>Freie Räume · {hour}. Stunde</h2>
+                </div>
+                <span className="vp-free-room-count">{freeRoomDetails.length} frei</span>
+              </div>
+              {freeRoomDetails.length ? (
+                <div className="vp-free-room-groups">
+                  {groupedFreeRooms.map(group => (
+                    <section
+                      className={`vp-free-room-group room-tone--${group.category}`}
+                      key={group.category}
+                      aria-label={`Kategorie ${FREE_ROOM_CATEGORY_LABELS[group.category]}`}
+                    >
+                      <header className="vp-free-room-group-head">
+                        <span className="vp-free-room-group-title">
+                          <i aria-hidden="true" />
+                          {FREE_ROOM_CATEGORY_LABELS[group.category]}
+                        </span>
+                        <span className="vp-free-room-group-count">{group.entries.length}</span>
+                      </header>
+                      <div className="vp-room-grid">
+                        {group.entries.map(room => (
+                          <button
+                            type="button"
+                            className={`vp-room-card room-tone--${room.category}${room.nextLesson ? ' is-next-lesson' : ''}`}
+                            key={room.room}
+                            onClick={() => onOpenRoomPlan(String(room.room), freeDate)}
+                            aria-label={`Raum ${room.room}, ${FREE_ROOM_CATEGORY_LABELS[room.category]}${room.nextLesson ? ', in der Folgestunde Unterricht' : ''}. Raumplan öffnen`}
+                            title={`Raum ${room.room} im Raumplan öffnen`}
+                          >
+                            <span className="vp-room-card-top">
+                              <small>{FREE_ROOM_CATEGORY_LABELS[room.category]}</small>
+                              {room.nextLesson && <span className="vp-room-next-badge">Folgestunde</span>}
+                            </span>
+                            <strong>{room.room}</strong>
+                            <small className="vp-room-card-free">{room.consecutive === 1 ? '1 Stunde frei' : `${room.consecutive} Stunden frei`}</small>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              ) : (
+                <div className="vp-free-room-empty">
+                  <span className="vp-free-room-empty-icon" aria-hidden="true"><DoorOpen /></span>
+                  <strong>Keine freien Räume</strong>
+                  <p>In dieser Stunde wurde kein freier Raum gefunden.</p>
+                </div>
+              )}
             </section>
           )}
         </>
@@ -1948,63 +2111,28 @@ function SubscriptionsView({
       {data.error && <p className="vp-error" role="alert">{data.error}</p>}
       <form className="vp-settings-form" onSubmit={event => void submit(event)}>
         <input type="hidden" name="csrf_token" value={csrfToken} />
-        <section className={`vp-card vp-settings-card ${openSections.stunden ? 'is-open' : ''}`}>
-          <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('stunden')} aria-expanded={openSections.stunden}>
-            <div><p className="vp-eyebrow">Stunden</p><strong>Benachrichtigungen</strong></div>
-            <svg className="vp-collapse-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
-          </button>
-          <div className="vp-collapse-body">
-          <label className="vp-checkbox-row"><input type="checkbox" name="lesson_notifications_enabled" defaultChecked={data.settings.lesson_notifications_enabled} /><span>Stundenbenachrichtigungen aktiv</span></label>
-          <div className="vp-time-grid">
-            {data.settings.lesson_notification_times.map((time, index) => (
-              <label className="vp-time-entry" key={`${index}-${time}`}><span>{index === 0 ? 'Tagesübersicht' : `Nächste Stunde ${index}`}</span>
-                <input type="time" name="lesson_notification_time" defaultValue={time} required step="60" />
-                {index === 0
-                  ? <span className="vp-checkbox-row vp-highlight-row vp-day-before"><input type="checkbox" name="daily_summary_day_before" defaultChecked={data.settings.daily_summary_day_before} /><span>Am Vortag erinnern</span></span>
-                  : <span className="vp-time-note-spacer" aria-hidden="true" />}
-              </label>
-            ))}
-          </div>
-          </div>
-        </section>
-        <section className="vp-settings-grid">
-          <article className={`vp-card vp-settings-card ${openSections.faecher ? 'is-open' : ''}`}>
-            <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('faecher')} aria-expanded={openSections.faecher}>
-              <div><p className="vp-eyebrow">Fächer</p><strong>Je Klasse</strong></div>
+        <div className="vp-settings-top">
+          <section className={`vp-card vp-settings-card ${openSections.stunden ? 'is-open' : ''}`}>
+            <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('stunden')} aria-expanded={openSections.stunden}>
+              <div><p className="vp-eyebrow">Stunden</p><strong>Benachrichtigungen</strong></div>
               <svg className="vp-collapse-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
             </button>
             <div className="vp-collapse-body">
-            <p className="vp-muted">Wähle die Klassen und Fächer aus, für die du Mitteilungen erhalten möchtest.</p>
-            <div className="vp-class-picker-head"><strong>Klassen auswählen</strong><span>{selectedClassesForPanel.length ? `${selectedClassesForPanel.length} ausgewählt` : 'Noch keine Klasse ausgewählt'}</span></div>
-            <div className="vp-choice-grid vp-class-choice-grid">
-              {data.classOptions.map(name => <label className={`vp-choice vp-class-choice${selectedClassesForPanel.includes(name) ? ' is-selected' : ''}`} key={name}><input type="checkbox" name="class_name" value={name} checked={selectedClassesForPanel.includes(name)} onChange={event => toggleNotifyClass(name, event.target.checked)} /><span>{name}</span><small>{selectedClassesForPanel.includes(name) ? 'Ausgewählt' : 'Für Mitteilungen auswählen'}</small><i aria-hidden="true">{selectedClassesForPanel.includes(name) ? '✓' : '+'}</i></label>)}
+            <label className="vp-checkbox-row"><input type="checkbox" name="lesson_notifications_enabled" defaultChecked={data.settings.lesson_notifications_enabled} /><span>Stundenbenachrichtigungen aktiv</span></label>
+            <div className="vp-time-grid">
+              {data.settings.lesson_notification_times.map((time, index) => (
+                <label className="vp-time-entry" key={`${index}-${time}`}><span>{index === 0 ? 'Tagesübersicht' : `Nächste Stunde ${index}`}</span>
+                  <input type="time" name="lesson_notification_time" defaultValue={time} required step="60" />
+                  {index === 0
+                    ? <span className="vp-checkbox-row vp-highlight-row vp-day-before"><input type="checkbox" name="daily_summary_day_before" defaultChecked={data.settings.daily_summary_day_before} /><span>Am Vortag erinnern</span></span>
+                    : null}
+                </label>
+              ))}
             </div>
-            <div className="vp-subject-picker">
-              <div className="vp-subject-picker-heading"><div><strong>Benachrichtigungen anpassen</strong><span>Wähle eine Klasse und markiere die gewünschten Fächer.</span></div></div>
-              <div className="vp-subject-targets" role="group" aria-label="Fächer-Einstellungen auswählen">
-                {selectedClassesForPanel.map(name => <button key={name} type="button" className={`vp-subject-target${activeNotifyTarget === name ? ' is-active' : ''}`} aria-pressed={activeNotifyTarget === name} onClick={() => setActiveNotifyTarget(name)}>{name}<span>{activeNotifyTarget === name ? 'Aktiv' : 'Fächer'}</span></button>)}
-                <button type="button" className={`vp-subject-target vp-teacher-target${activeNotifyTarget === '__teachers__' ? ' is-active' : ''}`} aria-pressed={activeNotifyTarget === '__teachers__'} onClick={() => setActiveNotifyTarget('__teachers__')}>Lehrer<span>Stundenplan</span></button>
-              </div>
             </div>
-            {data.classOptions.map(name => (
-              <fieldset className="vp-option-group vp-notification-options" key={name} hidden={!selectedClassesForPanel.includes(name) || activeNotifyTarget !== name}>
-                <legend>{name} · Fächer</legend>
-                {data.subjectOptionsByClass[name]?.length ? data.subjectOptionsByClass[name].map(option => (
-                  <label className="vp-checkbox-row" key={option.key}>
-                    <input type="checkbox" name={`subject__${encodeURIComponent(name)}`} value={option.key} defaultChecked={data.selectedSubjectsByClass[name]?.includes(option.key)} />
-                    <span>{option.label}</span>
-                  </label>
-                )) : <p className="vp-muted">Für diese Klasse sind keine Fächer verfügbar.</p>}
-              </fieldset>
-            ))}
-            <fieldset className="vp-option-group vp-notification-options" hidden={activeNotifyTarget !== '__teachers__'}>
-              <legend>Lehrer · Stundenplan</legend>
-              {data.teacherOptions.map(name => <label className="vp-checkbox-row" key={name}><input type="checkbox" name="teacher_name" value={name} defaultChecked={data.selectedTeachers.includes(name)} /><span>{name}</span></label>)}
-            </fieldset>
-            </div>
-          </article>
+          </section>
           {!data.user?.vpOnly && (
-            <article className={`vp-card vp-settings-card ${openSections.kalender ? 'is-open' : ''}`}>
+            <section className={`vp-card vp-settings-card ${openSections.kalender ? 'is-open' : ''}`}>
               <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('kalender')} aria-expanded={openSections.kalender}>
                 <div><p className="vp-eyebrow">Kalender</p><strong>Erinnerungen</strong></div>
                 <svg className="vp-collapse-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
@@ -2019,8 +2147,58 @@ function SubscriptionsView({
                 </div>
               ))}
               </div>
-            </article>
+            </section>
           )}
+        </div>
+        <section className={`vp-card vp-settings-card vp-notify-card ${openSections.faecher ? 'is-open' : ''}`}>
+          <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('faecher')} aria-expanded={openSections.faecher}>
+            <div><p className="vp-eyebrow">Fächer</p><strong>Je Klasse</strong></div>
+            <svg className="vp-collapse-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div className="vp-collapse-body vp-notify-body">
+            <p className="vp-muted">Wähle die Klassen und Fächer aus, für die du Mitteilungen erhalten möchtest.</p>
+            <div className="vp-notify-layout">
+              <div className="vp-notify-classes">
+                <div className="vp-class-picker-head"><strong>Klassen auswählen</strong><span>{selectedClassesForPanel.length ? `${selectedClassesForPanel.length} ausgewählt` : 'Noch keine Klasse ausgewählt'}</span></div>
+                <div className="vp-choice-grid vp-class-choice-grid">
+                  {data.classOptions.map(name => {
+                    const selectedClass = selectedClassesForPanel.includes(name);
+                    return (
+                      <label className={`vp-choice vp-class-choice${selectedClass ? ' is-selected' : ''}`} key={name} title={selectedClass ? `${name} ausgewählt` : `${name} für Mitteilungen auswählen`}>
+                        <input type="checkbox" name="class_name" value={name} checked={selectedClass} onChange={event => toggleNotifyClass(name, event.target.checked)} />
+                        <span>{name}</span>
+                        <i aria-hidden="true">{selectedClass ? '✓' : '+'}</i>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="vp-notify-subjects">
+                <div className="vp-subject-picker">
+                  <div className="vp-subject-picker-heading"><div><strong>Benachrichtigungen anpassen</strong><span>Wähle eine Klasse und markiere die gewünschten Fächer.</span></div></div>
+                  <div className="vp-subject-targets" role="group" aria-label="Fächer-Einstellungen auswählen">
+                    {selectedClassesForPanel.map(name => <button key={name} type="button" className={`vp-subject-target${activeNotifyTarget === name ? ' is-active' : ''}`} aria-pressed={activeNotifyTarget === name} onClick={() => setActiveNotifyTarget(name)}>{name}<span>{activeNotifyTarget === name ? 'Aktiv' : 'Fächer'}</span></button>)}
+                    <button type="button" className={`vp-subject-target vp-teacher-target${activeNotifyTarget === '__teachers__' ? ' is-active' : ''}`} aria-pressed={activeNotifyTarget === '__teachers__'} onClick={() => setActiveNotifyTarget('__teachers__')}>Lehrer<span>Stundenplan</span></button>
+                  </div>
+                </div>
+                {data.classOptions.map(name => (
+                  <fieldset className="vp-option-group vp-notification-options" key={name} hidden={!selectedClassesForPanel.includes(name) || activeNotifyTarget !== name}>
+                    <legend>{name} · Fächer</legend>
+                    {data.subjectOptionsByClass[name]?.length ? data.subjectOptionsByClass[name].map(option => (
+                      <label className="vp-checkbox-row" key={option.key}>
+                        <input type="checkbox" name={`subject__${encodeURIComponent(name)}`} value={option.key} defaultChecked={data.selectedSubjectsByClass[name]?.includes(option.key)} />
+                        <span>{option.label}</span>
+                      </label>
+                    )) : <p className="vp-muted">Für diese Klasse sind keine Fächer verfügbar.</p>}
+                  </fieldset>
+                ))}
+                <fieldset className="vp-option-group vp-notification-options" hidden={activeNotifyTarget !== '__teachers__'}>
+                  <legend>Lehrer · Stundenplan</legend>
+                  {data.teacherOptions.map(name => <label className="vp-checkbox-row" key={name}><input type="checkbox" name="teacher_name" value={name} defaultChecked={data.selectedTeachers.includes(name)} /><span>{name}</span></label>)}
+                </fieldset>
+              </div>
+            </div>
+          </div>
         </section>
         <section className={`vp-card vp-settings-card ${openSections.ntfy ? 'is-open' : ''}`}>
           <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('ntfy')} aria-expanded={openSections.ntfy}>

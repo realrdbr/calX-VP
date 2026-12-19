@@ -1,7 +1,43 @@
-import React, { useState, useEffect, FormEvent } from 'react';
-import { adminElevate, adminFetchUsers, adminUpdateUserStatus, adminResetUserPin, adminSetUserPin, adminAddUser, adminDeleteUser, fetchCategories, saveCategory, deleteCategory, reorderCategories, fetchCourses, saveCourse, deleteCourse, reorderCourses } from '../lib/api';
-import { User, EventCategory, UserPreferences, Course } from '../types';
-import { X, ShieldCheck, Search, ShieldAlert, KeyRound, Check, Trash2, Plus, GripVertical, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Layers, Lock, Unlock } from 'lucide-react';
+import React, { useState, useEffect, useRef, type FormEvent } from 'react';
+import {
+  adminElevate,
+  adminFetchUsers,
+  adminUpdateUserStatus,
+  adminResetUserPin,
+  adminSetUserPin,
+  adminAddUser,
+  adminDeleteUser,
+  fetchCategories,
+  saveCategory,
+  deleteCategory,
+  reorderCourses,
+  fetchCourses,
+  saveCourse,
+  deleteCourse,
+} from '../lib/api';
+import type { EventCategory, UserPreferences, Course } from '../types';
+import {
+  X,
+  ShieldCheck,
+  Search,
+  KeyRound,
+  Check,
+  Trash2,
+  Plus,
+  GripVertical,
+  ArrowLeft,
+  ArrowRight,
+  Layers,
+  Lock,
+  Unlock,
+  User,
+  Palette,
+  Eye,
+  EyeOff,
+  LogOut,
+  ShieldAlert,
+} from 'lucide-react';
+import PageLegalFooter from './PageLegalFooter';
 
 interface Props {
   isOpen: boolean;
@@ -14,32 +50,93 @@ interface Props {
   onAdminModeExit?: () => void | Promise<void>;
 }
 
-export default function AdminModal({ isOpen, onClose, display = 'modal', isAdminMode = false, username, preferences, onAdminModeEnabled, onAdminModeExit }: Props) {
-  const [activeTab, setActiveTab] = useState<'users' | 'categories' | 'courses'>('users');
-  const [users, setUsers] = useState<{ username: string; status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'ADMIN' | 'VP_ONLY', isAdmin?: boolean, vpOnly?: boolean }[]>([]);
+type AdminUser = {
+  username: string;
+  status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'ADMIN' | 'VP_ONLY';
+  isAdmin?: boolean;
+  vpOnly?: boolean;
+};
+
+type UserStatus = 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY';
+type UserStatusFilter = 'all' | UserStatus;
+type AdminTab = 'users' | 'categories' | 'courses';
+type Toast = { kind: 'success' | 'error'; message: string };
+
+export default function AdminModal({
+  isOpen,
+  onClose,
+  display = 'modal',
+  isAdminMode = false,
+  username,
+  preferences,
+  onAdminModeEnabled,
+  onAdminModeExit,
+}: Props) {
+  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [users, setUsers] = useState<AdminUser[]>([]);
   const [categories, setCategories] = useState<EventCategory[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
-  
+
   const [adminPassword, setAdminPassword] = useState('');
   const [adminToken, setAdminToken] = useState('');
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const toastTimer = useRef<number | null>(null);
 
   const isDark = preferences.darkMode;
   const isPage = display === 'page';
-  const theme = {
-    bgModal: isDark ? 'bg-[#1d1d22]' : 'bg-white',
-    bgSidebar: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
-    bgHover: isDark ? 'hover:bg-[#2c2c35]' : 'hover:bg-[#f0f0f3]',
-    bgInput: isDark ? 'bg-[#131317]' : 'bg-white',
-    border: isDark ? 'border-[#2c2c35]' : 'border-[#dcdce3]',
-    borderInput: isDark ? 'border-[#4c4c5c]' : 'border-[#dcdce3]',
-    textMain: isDark ? 'text-[#fff]' : 'text-[#18181b]',
-    textMuted: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
-    textFaint: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
-    overlay: isDark ? 'bg-black/70' : 'bg-black/50',
-    accent: preferences.accentColor
+  const accent = preferences.accentColor;
+
+  // User management
+  const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserPin, setNewUserPin] = useState('');
+  const [newUserClass, setNewUserClass] = useState('11');
+  const [newUserStatus, setNewUserStatus] = useState<UserStatus>('ACTIVE');
+  const [pinEdits, setPinEdits] = useState<Record<string, string>>({});
+  const [userQuery, setUserQuery] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<UserStatusFilter>('all');
+
+  // Category management
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatColor, setNewCatColor] = useState('#0f766e');
+  const [deletedCategoryIds, setDeletedCategoryIds] = useState<string[]>([]);
+  const [newCategoryIds, setNewCategoryIds] = useState<string[]>([]);
+  const [categoryDirty, setCategoryDirty] = useState(false);
+  const [categorySaving, setCategorySaving] = useState(false);
+
+  // Course management
+  const [newCourseName, setNewCourseName] = useState('');
+  const [newCourseTeacher, setNewCourseTeacher] = useState('');
+  const [newCourseType, setNewCourseType] = useState<'LK' | 'GK' | 'AG'>('GK');
+
+  // Drag and Drop state
+  const [draggedCourseId, setDraggedCourseId] = useState<string | null>(null);
+  const [dragOverCourseId, setDragOverCourseId] = useState<string | null>(null);
+  const [dragOverSection, setDragOverSection] = useState<'LK' | 'GK' | 'AG' | null>(null);
+
+  const knownTeacherAbbreviations = new Set(courses.map(course => course.teacher.trim().toLocaleLowerCase('de')).filter(Boolean));
+  const isNewUserTeacher = knownTeacherAbbreviations.has(newUserName.trim().toLocaleLowerCase('de'));
+
+  const lks = courses.filter(c => c.type === 'LK');
+  const gks = courses.filter(c => c.type === 'GK');
+  const ags = courses.filter(c => c.type === 'AG');
+
+  const showToast = (kind: Toast['kind'], message: string) => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    setToast({ kind, message });
+    toastTimer.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimer.current = null;
+    }, 4800);
   };
+
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+  }, []);
 
   useEffect(() => {
     if (isOpen && isAuthenticated) {
@@ -57,7 +154,13 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       setAdminToken('');
       setIsAuthenticated(false);
       setAuthError('');
+      setAuthBusy(false);
+      setShowPassword(false);
+      setToast(null);
       setActiveTab('users');
+      setSelectedUsers([]);
+      setUserQuery('');
+      setUserStatusFilter('all');
     }
   }, [isOpen]);
 
@@ -66,7 +169,13 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
     setAdminToken('');
     setIsAuthenticated(false);
     setAuthError('');
+    setAuthBusy(false);
+    setShowPassword(false);
+    setToast(null);
     setActiveTab('users');
+    setSelectedUsers([]);
+    setUserQuery('');
+    setUserStatusFilter('all');
     onClose();
   };
 
@@ -80,6 +189,7 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
     setAdminPassword('');
     setAdminToken('');
     setIsAuthenticated(false);
+    setShowPassword(false);
     setAuthError('Adminbereich abgelaufen. Bitte erneut verifizieren.');
     return true;
   };
@@ -93,18 +203,20 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       setDeletedCategoryIds([]);
       setNewCategoryIds([]);
       setCategoryDirty(false);
-      setCategorySaveMessage('');
       const fetchedCourses = await fetchCourses();
       setCourses(fetchedCourses);
     } catch (err) {
       if (!handleAdminRequestError(err)) {
-        setAuthError(err instanceof Error ? err.message : 'Admin-Daten konnten nicht geladen werden.');
+        showToast('error', err instanceof Error ? err.message : 'Admin-Daten konnten nicht geladen werden.');
       }
     }
   };
 
-  const handleAuth = async (e: React.FormEvent) => {
+  const handleAuth = async (e: FormEvent) => {
     e.preventDefault();
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError('');
     try {
       const elevated = await adminElevate(adminPassword);
       const token = elevated.adminToken;
@@ -116,19 +228,11 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       await loadData(token);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Fehler bei der Admin-Anmeldung.');
+    } finally {
+      setAuthBusy(false);
     }
   };
 
-  // User management
-  const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
-  const [newUserName, setNewUserName] = useState('');
-  const [newUserPin, setNewUserPin] = useState('');
-  const [newUserClass, setNewUserClass] = useState('11');
-  const [newUserVpOnly, setNewUserVpOnly] = useState(false);
-  const knownTeacherAbbreviations = new Set(courses.map(course => course.teacher.trim().toLocaleLowerCase('de')).filter(Boolean));
-  const isNewUserTeacher = knownTeacherAbbreviations.has(newUserName.trim().toLocaleLowerCase('de'));
-  const [pinEdits, setPinEdits] = useState<Record<string, string>>({});
-  
   const handleAddUser = async () => {
     if (!newUserName.trim()) return;
     if (!adminToken) {
@@ -137,15 +241,17 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       return;
     }
     try {
-      await adminAddUser(newUserName.trim(), newUserPin.trim() || undefined, adminToken, newUserVpOnly, newUserClass.trim() || '11');
+      const trimmed = newUserName.trim();
+      await adminAddUser(trimmed, newUserPin.trim() || undefined, adminToken, newUserStatus, newUserClass.trim() || '11');
       const fetchedUsers = await adminFetchUsers(adminToken);
       setUsers(fetchedUsers);
       setNewUserName('');
       setNewUserPin('');
       setNewUserClass('11');
-      setNewUserVpOnly(false);
+      setNewUserStatus('ACTIVE');
+      showToast('success', `Benutzer ${trimmed} wurde angelegt.`);
     } catch (e: any) {
-      if (!handleAdminRequestError(e)) alert(e.message || 'Fehler beim Erstellen');
+      if (!handleAdminRequestError(e)) showToast('error', e?.message || 'Fehler beim Erstellen');
     }
   };
 
@@ -154,27 +260,20 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
     try {
       await adminDeleteUser(uname, adminToken);
       setUsers(prev => prev.filter(u => u.username !== uname));
+      setSelectedUsers(prev => prev.filter(name => name !== uname));
+      showToast('success', `Benutzer ${uname} wurde gelöscht.`);
     } catch (e: any) {
-      if (!handleAdminRequestError(e)) alert(e.message || 'Fehler beim Löschen');
+      if (!handleAdminRequestError(e)) showToast('error', e?.message || 'Fehler beim Löschen');
     }
   };
 
   const handleSelectUser = (uname: string) => {
-    setSelectedUsers(prev => 
+    setSelectedUsers(prev =>
       prev.includes(uname) ? prev.filter(u => u !== uname) : [...prev, uname]
     );
   };
-  
-  const handleSelectAllUsers = () => {
-    const mutableUsers = users.filter(u => !u.isAdmin && u.status !== 'ADMIN' && !u.vpOnly).map(u => u.username);
-    if (selectedUsers.length === mutableUsers.length) {
-      setSelectedUsers([]);
-    } else {
-      setSelectedUsers(mutableUsers);
-    }
-  };
 
-  const handleBulkUpdateStatus = async (status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED') => {
+  const handleBulkUpdateStatus = async (status: UserStatus) => {
     if (!selectedUsers.length) return;
     try {
       for (const uname of selectedUsers) {
@@ -182,15 +281,16 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       }
       setUsers(prev => prev.map(u => selectedUsers.includes(u.username) ? { ...u, status } : u));
       setSelectedUsers([]);
+      showToast('success', `${selectedUsers.length} Benutzer aktualisiert.`);
     } catch (err) {
-      if (!handleAdminRequestError(err)) alert('Fehler beim Speichern');
+      if (!handleAdminRequestError(err)) showToast('error', err instanceof Error ? err.message : 'Fehler beim Speichern');
     }
   };
 
-  const handleUpdateStatus = async (uname: string, status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY') => {
+  const handleUpdateStatus = async (uname: string, status: UserStatus) => {
     const pin = pinEdits[uname] || '';
     if (pin && !/^\d{4}$/.test(pin)) {
-      alert('Wenn du eine Start-PIN vorgibst, muss sie aus genau vier Ziffern bestehen. Lass das Feld leer, damit der Benutzer selbst eine PIN festlegt.');
+      showToast('error', 'Wenn du eine Start-PIN vorgibst, muss sie aus genau vier Ziffern bestehen. Lass das Feld leer, damit der Benutzer selbst eine PIN festlegt.');
       return;
     }
     try {
@@ -199,7 +299,7 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       setUsers(fetchedUsers);
       if (pin) setPinEdits(prev => ({ ...prev, [uname]: '' }));
     } catch (err) {
-      if (!handleAdminRequestError(err)) alert('Fehler beim Speichern');
+      if (!handleAdminRequestError(err)) showToast('error', err instanceof Error ? err.message : 'Fehler beim Speichern');
     }
   };
 
@@ -207,54 +307,44 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
     if (!confirm(`PIN von ${uname} wirklich zurücksetzen?\n\nDas wird nicht empfohlen. Die bisherige PIN wird gelöscht und bestehende Sitzungen werden beendet. Bei der nächsten Anmeldung muss die Person direkt eine neue PIN festlegen.\n\nPrüfe vorher die Identität der Person.\n\nPIN trotzdem zurücksetzen?`)) return;
     try {
       await adminResetUserPin(uname, adminToken);
-      alert(`Die PIN für ${uname} wurde zurückgesetzt. Bestehende Sitzungen wurden beendet. Bei der nächsten Anmeldung muss eine neue PIN festgelegt werden.`);
+      showToast('success', `Die PIN für ${uname} wurde zurückgesetzt. Bestehende Sitzungen wurden beendet.`);
     } catch (err) {
-      if (!handleAdminRequestError(err)) alert('Fehler beim Zurücksetzen.');
+      if (!handleAdminRequestError(err)) showToast('error', err instanceof Error ? err.message : 'Fehler beim Zurücksetzen.');
     }
   };
 
   const handleSetUserPin = async (uname: string) => {
     const pin = pinEdits[uname] || '';
     if (!/^\d{4}$/.test(pin)) {
-      alert('Die neue PIN muss exakt vier Ziffern enthalten.');
+      showToast('error', 'Die neue PIN muss exakt vier Ziffern enthalten.');
       return;
     }
     try {
       await adminSetUserPin(uname, pin, adminToken);
       setPinEdits(prev => ({ ...prev, [uname]: '' }));
-      alert(`Neue Start-PIN für ${uname} wurde gesetzt. Der Benutzer muss sie beim nächsten Login ändern.`);
+      showToast('success', `Neue Start-PIN für ${uname} wurde gesetzt. Der Benutzer muss sie beim nächsten Login ändern.`);
     } catch (err: any) {
-      if (!handleAdminRequestError(err)) alert(err.message || 'Fehler beim Setzen der PIN.');
+      if (!handleAdminRequestError(err)) showToast('error', err?.message || 'Fehler beim Setzen der PIN.');
     }
   };
 
   // Category management
-  const [newCatName, setNewCatName] = useState('');
-  const [newCatColor, setNewCatColor] = useState('#0f766e');
-  const [deletedCategoryIds, setDeletedCategoryIds] = useState<string[]>([]);
-  const [newCategoryIds, setNewCategoryIds] = useState<string[]>([]);
-  const [categoryDirty, setCategoryDirty] = useState(false);
-  const [categorySaving, setCategorySaving] = useState(false);
-  const [categorySaveMessage, setCategorySaveMessage] = useState('');
-
   const handleAddCategory = () => {
     if (!newCatName.trim()) return;
     const id = newCatName.trim().toUpperCase().replace(/\s+/g, '_');
     if (categories.some(category => category.id === id)) {
-      alert('Eine Kategorie mit diesem Namen existiert bereits.');
+      showToast('error', 'Eine Kategorie mit diesem Namen existiert bereits.');
       return;
     }
     setCategories(prev => [...prev, { id, name: newCatName.trim(), color: newCatColor, sort_order: prev.length, locked: false }]);
     setNewCategoryIds(prev => [...prev, id]);
     setNewCatName('');
     setCategoryDirty(true);
-    setCategorySaveMessage('');
   };
 
   const handleUpdateCategory = (id: string, name: string, color: string, locked = false) => {
     setCategories(prev => prev.map(category => category.id === id ? { ...category, name, color, locked } : category));
     setCategoryDirty(true);
-    setCategorySaveMessage('');
   };
 
   const handleDeleteCategory = (id: string) => {
@@ -266,13 +356,11 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       setDeletedCategoryIds(prev => prev.includes(id) ? prev : [...prev, id]);
     }
     setCategoryDirty(true);
-    setCategorySaveMessage('');
   };
 
   const handleSaveCategories = async () => {
     if (!categoryDirty || categorySaving) return;
     setCategorySaving(true);
-    setCategorySaveMessage('');
     try {
       const saved = await Promise.all(categories.map(category => saveCategory(category, adminToken)));
       await Promise.all(deletedCategoryIds.map(id => deleteCategory(id, adminToken)));
@@ -280,29 +368,15 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       setDeletedCategoryIds([]);
       setNewCategoryIds([]);
       setCategoryDirty(false);
-      setCategorySaveMessage('Änderungen gespeichert.');
+      showToast('success', 'Kategorien wurden gespeichert.');
     } catch (error) {
       if (!handleAdminRequestError(error)) {
-        setCategorySaveMessage(error instanceof Error ? error.message : 'Änderungen konnten nicht gespeichert werden.');
+        showToast('error', error instanceof Error ? error.message : 'Änderungen konnten nicht gespeichert werden.');
       }
     } finally {
       setCategorySaving(false);
     }
   };
-
-  // Course management
-  const [newCourseName, setNewCourseName] = useState('');
-  const [newCourseTeacher, setNewCourseTeacher] = useState('');
-  const [newCourseType, setNewCourseType] = useState<'LK' | 'GK' | 'AG'>('GK');
-
-  // Drag and Drop state
-  const [draggedCourseId, setDraggedCourseId] = useState<string | null>(null);
-  const [dragOverCourseId, setDragOverCourseId] = useState<string | null>(null);
-  const [dragOverSection, setDragOverSection] = useState<'LK' | 'GK' | 'AG' | null>(null);
-
-  const lks = courses.filter(c => c.type === 'LK');
-  const gks = courses.filter(c => c.type === 'GK');
-  const ags = courses.filter(c => c.type === 'AG');
 
   const handleAddCourse = async () => {
     if (!newCourseName.trim() || !newCourseTeacher.trim()) return;
@@ -315,8 +389,9 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       setCourses(fetchedCourses);
       setNewCourseName('');
       setNewCourseTeacher('');
-    } catch (e) {
-      if (!handleAdminRequestError(e)) alert('Fehler beim Speichern');
+      showToast('success', `Kurs ${cleanName} wurde angelegt.`);
+    } catch (e: any) {
+      if (!handleAdminRequestError(e)) showToast('error', e?.message || 'Fehler beim Speichern');
     }
   };
 
@@ -325,8 +400,8 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       const updated: Course = { id, name, teacher, type };
       setCourses(prev => prev.map(c => c.id === id ? updated : c));
       await saveCourse(updated, adminToken);
-    } catch (e) {
-      if (!handleAdminRequestError(e)) alert('Fehler beim Speichern');
+    } catch (e: any) {
+      if (!handleAdminRequestError(e)) showToast('error', e?.message || 'Fehler beim Speichern');
     }
   };
 
@@ -335,8 +410,9 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
     try {
       await deleteCourse(id, adminToken);
       setCourses(prev => prev.filter(c => c.id !== id));
-    } catch (e) {
-      if (!handleAdminRequestError(e)) alert('Fehler beim Löschen');
+      showToast('success', 'Kurs wurde gelöscht.');
+    } catch (e: any) {
+      if (!handleAdminRequestError(e)) showToast('error', e?.message || 'Fehler beim Löschen');
     }
   };
 
@@ -407,7 +483,10 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       }
       await reorderCourses(newCourses.map(c => c.id), adminToken);
     } catch (err) {
-      if (!handleAdminRequestError(err)) console.error('Failed to save reordered courses', err);
+      if (!handleAdminRequestError(err)) {
+        console.error('Failed to save reordered courses', err);
+        showToast('error', 'Reihenfolge konnte nicht gespeichert werden.');
+      }
     }
   };
 
@@ -432,7 +511,7 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
 
     const updatedSource = { ...sourceCourse, type: targetSection };
     const otherCourses = courses.filter(c => c.id !== sourceId);
-    
+
     // Find last index of targetSection in otherCourses
     let lastSectionIdx = -1;
     for (let i = otherCourses.length - 1; i >= 0; i--) {
@@ -456,7 +535,10 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       await saveCourse(updatedSource, adminToken);
       await reorderCourses(newCourses.map(c => c.id), adminToken);
     } catch (err) {
-      if (!handleAdminRequestError(err)) console.error('Failed to save reordered courses', err);
+      if (!handleAdminRequestError(err)) {
+        console.error('Failed to save reordered courses', err);
+        showToast('error', 'Reihenfolge konnte nicht gespeichert werden.');
+      }
     }
   };
 
@@ -484,7 +566,10 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
     try {
       await reorderCourses(newCourses.map(c => c.id), adminToken);
     } catch (err) {
-      if (!handleAdminRequestError(err)) console.error('Failed to save order', err);
+      if (!handleAdminRequestError(err)) {
+        console.error('Failed to save order', err);
+        showToast('error', 'Reihenfolge konnte nicht gespeichert werden.');
+      }
     }
   };
 
@@ -494,7 +579,7 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
 
     const updated = { ...course, type: newType };
     const otherCourses = courses.filter(c => c.id !== courseId);
-    
+
     let insertIdx = otherCourses.length;
     for (let i = otherCourses.length - 1; i >= 0; i--) {
       if (otherCourses[i].type === newType) {
@@ -510,245 +595,407 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
       await saveCourse(updated, adminToken);
       await reorderCourses(newCourses.map(c => c.id), adminToken);
     } catch (err) {
-      if (!handleAdminRequestError(err)) console.error('Failed to save course', err);
+      if (!handleAdminRequestError(err)) {
+        console.error('Failed to save course', err);
+        showToast('error', 'Kurs konnte nicht verschoben werden.');
+      }
     }
   };
 
   if (!isOpen) return null;
 
+  const rootStyle = {
+    '--cal-pink': accent,
+    '--cal-edge': accent,
+  } as React.CSSProperties;
+
   if (!isAuthenticated) {
     return (
-      <div className={isPage ? `admin-page ${theme.bgModal}` : `cal-modal fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-4`}>
-        <div className={`cal-modal-panel ${isPage ? 'admin-page-auth' : 'w-full max-w-sm'} ${theme.bgModal} rounded-lg ${isPage ? '' : 'shadow-lg border'} ${theme.border} overflow-hidden p-5`}>
-          <div className="flex justify-between items-center mb-6">
-            <h2 className={`text-xl font-bold ${theme.textMain}`}>
-              Admin-Bereich
-            </h2>
-            <button type="button" onClick={handleClose} className={`${theme.textMuted} ${theme.bgHover} p-1 rounded-lg`}>
-              {isPage ? <span className="settings-back-label">Zurück</span> : <X className="w-5 h-5" />}
-            </button>
-          </div>
-          <form onSubmit={handleAuth} className="space-y-4">
-            <div>
-              <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Admin-Passwort eingeben</label>
+      <div
+        className={`calle-admin-page is-auth${isPage ? ' is-page' : ' is-modal'}`}
+        data-theme={isDark ? 'dark' : 'light'}
+        style={rootStyle}
+      >
+        <div className="calle-admin-auth-glow" aria-hidden="true" />
+        <section className="calle-admin-auth-card" aria-labelledby="calle-admin-auth-title">
+          <button type="button" className="calle-admin-auth-back" onClick={handleClose}>
+            <ArrowLeft aria-hidden="true" />
+            {isPage ? 'Zurück' : 'Schließen'}
+          </button>
+          <h1 id="calle-admin-auth-title">Admin-Menü</h1>
+          <form className="calle-admin-auth-form" onSubmit={handleAuth}>
+            <div className="calle-admin-password">
+              <Lock aria-hidden="true" />
               <input
-                type="password"
+                id="calle-admin-password"
+                type={showPassword ? 'text' : 'password'}
                 value={adminPassword}
                 onChange={e => setAdminPassword(e.target.value)}
                 autoComplete="current-password"
-                className={`w-full px-4 py-2.5 ${theme.bgInput} border ${theme.borderInput} ${theme.textMain} rounded-xl text-center font-mono text-xl tracking-widest focus:outline-none`}
+                placeholder="Admin-Passwort"
+                aria-label="Admin-Passwort"
+                autoFocus
               />
+              <button
+                type="button"
+                className="calle-admin-password-toggle"
+                onClick={() => setShowPassword(value => !value)}
+                aria-label={showPassword ? 'Passwort ausblenden' : 'Passwort anzeigen'}
+                title={showPassword ? 'Passwort ausblenden' : 'Passwort anzeigen'}
+              >
+                {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+              </button>
             </div>
-            {authError && <p className="text-sm text-rose-500 font-medium">{authError}</p>}
-            <button type="submit" className="w-full py-2.5 rounded-xl font-bold text-white shadow-xs" style={{ backgroundColor: theme.accent }}>
-              Verifizieren
+            {authError && (
+              <p className="calle-admin-auth-error" role="alert">
+                <ShieldAlert aria-hidden="true" />
+                <span>{authError}</span>
+              </p>
+            )}
+            <button
+              type="submit"
+              className="calle-admin-primary calle-admin-auth-submit"
+              disabled={authBusy || !adminPassword}
+            >
+              {authBusy ? 'Wird geprüft …' : 'Anmelden'}
+              {!authBusy && <ArrowRight aria-hidden="true" />}
             </button>
           </form>
-        </div>
+          <PageLegalFooter themeMode={isDark ? 'dark' : 'light'} className="mobile-only calle-admin-auth-footer" />
+        </section>
       </div>
     );
   }
 
+  const statusOf = (user: AdminUser): 'ADMIN' | UserStatus => {
+    if (user.isAdmin || user.status === 'ADMIN') return 'ADMIN';
+    if (user.vpOnly || user.status === 'VP_ONLY') return 'VP_ONLY';
+    if (user.status === 'BLOCKED') return 'BLOCKED';
+    if (user.status === 'READ_ONLY') return 'READ_ONLY';
+    return 'ACTIVE';
+  };
+  const statusLabel = (status: 'ADMIN' | UserStatus) => (
+    status === 'ADMIN' ? 'Admin'
+      : status === 'VP_ONLY' ? 'VP-only'
+        : status === 'BLOCKED' ? 'Gesperrt'
+          : status === 'READ_ONLY' ? 'Nur Lesen'
+            : 'Aktiv'
+  );
+  const statusCounts = users.reduce<Record<string, number>>((acc, user) => {
+    const key = statusOf(user);
+    acc[key] = (acc[key] || 0) + 1;
+    return acc;
+  }, {});
+  const normalizedQuery = userQuery.trim().toLocaleLowerCase('de');
+  const filteredUsers = users.filter(user => {
+    if (userStatusFilter !== 'all' && statusOf(user) !== userStatusFilter) return false;
+    if (normalizedQuery && !user.username.toLocaleLowerCase('de').includes(normalizedQuery)) return false;
+    return true;
+  });
+  const filteredMutableUsers = filteredUsers.filter(user => {
+    const status = statusOf(user);
+    return status !== 'ADMIN' && status !== 'VP_ONLY';
+  });
+  const allFilteredSelected = filteredMutableUsers.length > 0
+    && filteredMutableUsers.every(user => selectedUsers.includes(user.username));
+
+  const handleSelectAllUsers = () => {
+    if (allFilteredSelected) {
+      setSelectedUsers(prev => prev.filter(name => !filteredMutableUsers.some(user => user.username === name)));
+    } else {
+      setSelectedUsers(prev => [...new Set([...prev, ...filteredMutableUsers.map(user => user.username)])]);
+    }
+  };
+
+  const tabs: Array<{ id: AdminTab; label: string; count: number; icon: React.ReactNode }> = [
+    { id: 'users', label: 'Benutzer', count: users.length, icon: <User /> },
+    { id: 'categories', label: 'Kategorien', count: categories.length, icon: <Palette /> },
+    { id: 'courses', label: 'Kurse', count: courses.length, icon: <Layers /> },
+  ];
+  const statusFilters: Array<{ id: UserStatusFilter; label: string; count: number }> = [
+    { id: 'all', label: 'Alle', count: users.length },
+    { id: 'ACTIVE', label: 'Aktiv', count: statusCounts.ACTIVE || 0 },
+    { id: 'READ_ONLY', label: 'Nur Lesen', count: statusCounts.READ_ONLY || 0 },
+    { id: 'VP_ONLY', label: 'VP-only', count: statusCounts.VP_ONLY || 0 },
+    { id: 'BLOCKED', label: 'Gesperrt', count: statusCounts.BLOCKED || 0 },
+  ];
+
   return (
-    <div className={isPage ? `admin-page ${theme.bgModal}` : `cal-modal fixed inset-0 z-[100] flex items-center justify-center ${theme.overlay} p-2 sm:p-6`}>
-      <div className={`cal-modal-panel ${isPage ? 'admin-page-panel' : 'w-full max-w-4xl max-h-[calc(100dvh-16px)] sm:max-h-[90vh]'} ${theme.bgModal} rounded-lg ${isPage ? '' : 'shadow-lg border'} ${theme.border} flex flex-col overflow-hidden`}>
-        
-        <div className={`flex items-center justify-between px-6 py-4 border-b ${theme.border} ${theme.bgSidebar}`}>
-          <h2 className={`text-xl font-bold ${theme.textMain} flex items-center gap-2`}>
-            Admin-Einstellungen
-          </h2>
-          <button type="button" onClick={handleClose} className={`p-2 rounded-xl ${theme.bgHover} ${theme.textMuted} transition-colors`}>
-            {isPage ? <span className="settings-back-label">Zurück zu den Einstellungen</span> : <X className="w-5 h-5" />}
-          </button>
-        </div>
-
-        <div className="flex flex-1 min-h-0 flex-col sm:flex-row overflow-hidden">
-          {/* Sidebar */}
-          <div className={`w-full sm:w-56 shrink-0 border-b sm:border-b-0 sm:border-r ${theme.border} ${theme.bgSidebar} p-2 sm:p-4 grid grid-cols-3 sm:flex sm:flex-col gap-2 overflow-hidden`}>
-            {[
-              { id: 'users', label: 'Benutzer' },
-              { id: 'categories', label: 'Kategorien' },
-              { id: 'courses', label: 'Kurse' }
-            ].map(tab => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
-                className={`w-full min-w-0 text-center sm:text-left px-1.5 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm leading-tight font-semibold rounded-xl transition-all ${
-                  activeTab === tab.id 
-                    ? `text-white shadow-xs` 
-                    : `${theme.textMuted} ${theme.bgHover}`
-                }`}
-                style={{ backgroundColor: activeTab === tab.id ? theme.accent : undefined }}
-              >
-                {tab.label}
-              </button>
-            ))}
+    <div
+      className={`calle-admin-page${isPage ? ' is-page' : ' is-modal'}`}
+      data-theme={isDark ? 'dark' : 'light'}
+      style={rootStyle}
+    >
+      <div className={`calle-admin-wrap${isPage ? '' : ' is-modal-panel'}`}>
+        <header className="calle-admin-topbar">
+          <div className="calle-admin-brand">
+            <span className="calle-admin-brand-icon" aria-hidden="true"><ShieldCheck /></span>
+            <h1>Admin-Menü</h1>
           </div>
+          <div className="calle-admin-topbar-actions">
+            {isAdminMode && (
+              <span className="calle-admin-mode-pill"><i aria-hidden="true" />Admin-Modus</span>
+            )}
+            {isAdminMode && onAdminModeExit && (
+              <button type="button" className="calle-admin-btn is-danger-soft" onClick={() => void onAdminModeExit()} title="Admin-Modus beenden" aria-label="Admin-Modus beenden">
+                <LogOut aria-hidden="true" />
+                Beenden
+              </button>
+            )}
+            <button type="button" className="calle-admin-btn" onClick={handleClose} aria-label={isPage ? 'Zurück' : 'Schließen'} title={isPage ? 'Zurück' : 'Schließen'}>
+              {isPage ? (
+                <>
+                  <ArrowLeft aria-hidden="true" />
+                  Zurück
+                </>
+              ) : <X aria-hidden="true" />}
+            </button>
+          </div>
+        </header>
 
-          {/* Content */}
-          <div className={`flex-1 min-h-0 min-w-0 p-3 sm:p-5 overflow-y-auto overscroll-contain ${theme.bgModal}`}>
-            <div className="w-full min-w-0">
-            {isAdminMode && onAdminModeExit && <button type="button" className="calle-soft-btn mb-4" onClick={() => void onAdminModeExit()}>Admin-Modus jetzt beenden</button>}
+        <div className="calle-admin-layout">
+          <aside className="calle-admin-nav" aria-label="Admin-Bereiche">
+            <div className="calle-admin-nav-card">
+              {tabs.map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`calle-admin-tab${activeTab === tab.id ? ' is-active' : ''}`}
+                  aria-current={activeTab === tab.id ? 'page' : undefined}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  <span className="calle-admin-tab-icon" aria-hidden="true">{tab.icon}</span>
+                  <span className="calle-admin-tab-text">
+                    <strong>{tab.label}</strong>
+                  </span>
+                  <span className="calle-admin-tab-count">{tab.count}</span>
+                </button>
+              ))}
+            </div>
+          </aside>
+
+          <section className="calle-admin-content">
+            {toast && (
+              <div className={`calle-admin-toast is-${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'}>
+                {toast.kind === 'error' ? <ShieldAlert aria-hidden="true" /> : <Check aria-hidden="true" />}
+                <span>{toast.message}</span>
+                <button type="button" onClick={() => setToast(null)} aria-label="Hinweis schließen">
+                  <X aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             {activeTab === 'users' && (
-              <div className="space-y-6">
-                <div>
-                  <h3 className={`font-bold text-xl ${theme.textMain} mb-1`}>Benutzerverwaltung</h3>
-                  <p className={`text-sm ${theme.textFaint}`}>Setze PINs zurück oder sperre Benutzer (Lesezugriff oder komplett blockiert).</p>
-                </div>
-                
-                <div className={`grid grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)] items-center gap-2 sm:gap-3 p-3 sm:p-4 border ${theme.border} rounded-xl ${theme.bgInput}`}>
-                  <div className="col-span-2 min-w-0 sm:col-span-1">
-                  <input
-                    type="text"
-                    value={newUserName}
-                    onChange={e => setNewUserName(e.target.value.slice(0, 64))}
-                    placeholder="Benutzername"
-                    className={`w-full min-w-0 px-3 py-2 border ${theme.borderInput} ${theme.bgModal} rounded-lg text-sm ${theme.textMain} focus:outline-none`}
-                  />
-                  {isNewUserTeacher && <p className="mt-1 rounded-md border border-teal-300 bg-teal-50 px-2 py-1 text-xs font-semibold text-teal-800 dark:border-teal-800 dark:bg-teal-950 dark:text-teal-200" role="status">Sie erstellen einen Lehreraccount</p>}
+              <div className="calle-admin-panel" role="tabpanel" aria-label="Benutzer">
+                <div className="calle-admin-card">
+                  <div className="calle-admin-stats" role="group" aria-label="Benutzer nach Status filtern">
+                    {statusFilters.map(item => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`calle-admin-stat is-${item.id.toLowerCase()}${userStatusFilter === item.id ? ' is-selected' : ''}`}
+                        aria-pressed={userStatusFilter === item.id}
+                        onClick={() => setUserStatusFilter(item.id)}
+                      >
+                        <strong>{item.count}</strong>
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
                   </div>
-                  <input
-                    type="text"
-                    value={newUserClass}
-                    onChange={e => setNewUserClass(e.target.value.slice(0, 64))}
-                    placeholder="Klasse"
-                    className={`min-w-0 px-3 py-2 border ${theme.borderInput} ${theme.bgModal} rounded-lg text-sm ${theme.textMain} focus:outline-none`}
-                  />
-                  <input
-                    type="password"
-                    value={newUserPin}
-                    onChange={e => setNewUserPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                    placeholder="PIN optional"
-                    inputMode="numeric"
-                    pattern="[0-9]{4}"
-                    maxLength={4}
-                    className={`min-w-0 px-3 py-2 border ${theme.borderInput} ${theme.bgModal} rounded-lg text-sm ${theme.textMain} focus:outline-none`}
-                  />
-                  <label className={`flex items-center justify-center gap-2 px-3 py-2 border ${theme.borderInput} ${theme.bgModal} rounded-lg text-xs font-bold ${theme.textMain}`}>
-                    <input
-                      type="checkbox"
-                      checked={newUserVpOnly}
-                      onChange={e => setNewUserVpOnly(e.target.checked)}
-                      className="h-4 w-4"
-                    />
-                    VP-only
-                  </label>
-                  <button
-                    onClick={handleAddUser}
-                    disabled={!newUserName.trim() || ((newUserVpOnly || isNewUserTeacher) && newUserPin.length !== 4)}
-                    className="w-full col-span-2 min-w-0 whitespace-nowrap px-2 sm:px-4 py-2.5 text-xs sm:text-sm font-bold rounded-lg disabled:opacity-50 shadow-xs"
-                    style={{ backgroundColor: theme.accent }}
-                  >
-                    Benutzer hinzufügen
-                  </button>
                 </div>
 
-                <div className={`border ${theme.border} rounded-xl overflow-hidden flex flex-col`}>
-                  <div className={`p-3 sm:p-4 border-b ${theme.border} ${theme.bgSidebar} flex flex-wrap items-center justify-between gap-3`}>
-                    <div className="flex items-center gap-3">
+                <form
+                  className="calle-admin-card calle-admin-add"
+                  onSubmit={event => { event.preventDefault(); void handleAddUser(); }}
+                >
+                  <div className="calle-admin-add-head">
+                    <span className="calle-admin-add-icon" aria-hidden="true"><User /></span>
+                    <h3>Neuer Benutzer</h3>
+                  </div>
+                  <div className="calle-admin-form-grid">
+                    <label className="calle-admin-field">
+                      <span>Benutzername</span>
+                      <input
+                        className="calle-admin-input"
+                        type="text"
+                        value={newUserName}
+                        onChange={e => setNewUserName(e.target.value.slice(0, 64))}
+                        placeholder="z. B. max.mustermann"
+                        autoComplete="off"
+                      />
+                      {isNewUserTeacher && (
+                        <em className="calle-admin-hint is-info" role="status">Lehreraccount</em>
+                      )}
+                    </label>
+                    <label className="calle-admin-field">
+                      <span>Klasse</span>
+                      <input
+                        className="calle-admin-input"
+                        type="text"
+                        value={newUserClass}
+                        onChange={e => setNewUserClass(e.target.value.slice(0, 64))}
+                        placeholder="z. B. 11"
+                      />
+                    </label>
+                    <label className="calle-admin-field">
+                      <span>Start-PIN</span>
+                      <input
+                        className="calle-admin-input"
+                        type="password"
+                        value={newUserPin}
+                        onChange={e => setNewUserPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                        placeholder="4 Ziffern"
+                        inputMode="numeric"
+                        pattern="[0-9]{4}"
+                        maxLength={4}
+                        autoComplete="new-password"
+                      />
+                    </label>
+                    <label className="calle-admin-field">
+                      <span>Status</span>
+                      <select
+                        className="calle-admin-select"
+                        value={newUserStatus}
+                        onChange={e => setNewUserStatus(e.target.value as UserStatus)}
+                      >
+                        <option value="ACTIVE">Kalender + VP</option>
+                        <option value="READ_ONLY">Nur Lesen</option>
+                        <option value="VP_ONLY">VP-only</option>
+                        <option value="BLOCKED">Gesperrt</option>
+                      </select>
+                    </label>
+                    <button
+                      type="submit"
+                      className="calle-admin-primary calle-admin-add-submit"
+                      disabled={!newUserName.trim() || ((newUserStatus === 'VP_ONLY' || isNewUserTeacher) && newUserPin.length !== 4)}
+                    >
+                      <Plus aria-hidden="true" />
+                      Hinzufügen
+                    </button>
+                  </div>
+                </form>
+
+                <div className="calle-admin-list-card">
+                  <div className="calle-admin-list-toolbar">
+                    <label className="calle-admin-search">
+                      <Search aria-hidden="true" />
+                      <input
+                        type="search"
+                        value={userQuery}
+                        onChange={e => setUserQuery(e.target.value)}
+                        placeholder="Benutzer suchen …"
+                        aria-label="Benutzer suchen"
+                      />
+                    </label>
+                    <label className="calle-admin-select-all">
                       <input
                         type="checkbox"
-                        checked={users.filter(u => !u.isAdmin && u.status !== 'ADMIN' && !u.vpOnly).length > 0 && selectedUsers.length === users.filter(u => !u.isAdmin && u.status !== 'ADMIN' && !u.vpOnly).length}
+                        checked={allFilteredSelected}
                         onChange={handleSelectAllUsers}
-                        className="w-4 h-4 rounded border-gray-300 focus:ring-[var(--cal-pink)]"
-                        style={{ accentColor: theme.accent }}
+                        disabled={!filteredMutableUsers.length}
                       />
-                      <span className={`text-sm font-bold ${theme.textMain}`}>Alle Benutzer auswählen</span>
-                    </div>
-                    {selectedUsers.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`text-xs ${theme.textMuted} mr-2`}>{selectedUsers.length} ausgewählt:</span>
-                        <button onClick={() => handleBulkUpdateStatus('ACTIVE')} className="px-2 py-1 text-xs font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 rounded cursor-pointer">Aktiv</button>
-                        <button onClick={() => handleBulkUpdateStatus('READ_ONLY')} className="px-2 py-1 text-xs font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 rounded cursor-pointer">Nur Lesen</button>
-                        <button onClick={() => handleBulkUpdateStatus('BLOCKED')} className="px-2 py-1 text-xs font-bold bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400 rounded cursor-pointer">Sperren</button>
-                      </div>
-                    )}
+                      <span>Alle sichtbaren auswählen</span>
+                    </label>
                   </div>
-                  
-                  <div className={`divide-y ${theme.border}`}>
-                    {users.map(u => {
-                      const isUserAdmin = u.isAdmin || u.status === 'ADMIN';
-                      const isVpOnly = !!u.vpOnly || u.status === 'VP_ONLY';
+                  {selectedUsers.length > 0 && (
+                    <div className="calle-admin-bulk">
+                      <strong>{selectedUsers.length} ausgewählt</strong>
+                      <button type="button" className="calle-admin-mini-btn is-active" onClick={() => void handleBulkUpdateStatus('ACTIVE')}>Aktiv</button>
+                      <button type="button" className="calle-admin-mini-btn is-readonly" onClick={() => void handleBulkUpdateStatus('READ_ONLY')}>Nur Lesen</button>
+                      <button type="button" className="calle-admin-mini-btn is-blocked" onClick={() => void handleBulkUpdateStatus('BLOCKED')}>Sperren</button>
+                      <button type="button" className="calle-admin-mini-btn" onClick={() => setSelectedUsers([])}>Auswahl aufheben</button>
+                    </div>
+                  )}
+                  <div className="calle-admin-user-list">
+                    {filteredUsers.length === 0 ? (
+                      <div className="calle-admin-empty">
+                        <User aria-hidden="true" />
+                        <span>{users.length === 0 ? 'Noch keine Benutzer.' : 'Keine Treffer.'}</span>
+                      </div>
+                    ) : filteredUsers.map(u => {
+                      const statusKey = statusOf(u);
+                      const isUserAdmin = statusKey === 'ADMIN';
+                      const isVpOnly = statusKey === 'VP_ONLY';
                       return (
-                        <div key={u.username} className={`p-3 sm:p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between ${theme.bgInput} hover:bg-black/5 dark:hover:bg-white/5`}>
-                          <div className="flex min-w-0 items-center gap-3">
+                        <div className="calle-admin-user" key={u.username}>
+                          <div className="calle-admin-user-main">
                             <input
                               type="checkbox"
+                              className="calle-admin-checkbox"
                               checked={selectedUsers.includes(u.username)}
                               onChange={() => handleSelectUser(u.username)}
                               disabled={isUserAdmin || isVpOnly}
-                              className="w-4 h-4 rounded border-gray-300 focus:ring-[var(--cal-pink)] disabled:opacity-30"
-                              style={{ accentColor: theme.accent }}
+                              aria-label={`${u.username} auswählen`}
                             />
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className={`break-all font-bold text-base ${theme.textMain}`}>{u.username}</span>
-                              </div>
-                              <div className={`text-xs font-semibold mt-1 ${isUserAdmin ? 'text-purple-500' : u.status === 'BLOCKED' ? 'text-rose-500' : isVpOnly ? 'text-sky-600 dark:text-sky-400' : u.status === 'ACTIVE' ? 'text-emerald-500' : 'text-amber-500'}`}>
-                                {isUserAdmin ? 'Admin' : u.status === 'BLOCKED' ? 'Gesperrt' : isVpOnly ? 'VP-only' : u.status === 'ACTIVE' ? 'Aktiv' : u.status === 'READ_ONLY' ? 'Nur Lesezugriff' : 'Gesperrt'}
-                              </div>
+                            <span className="calle-admin-avatar" aria-hidden="true">{u.username.slice(0, 1)}</span>
+                            <div className="calle-admin-user-info">
+                              <span className="calle-admin-user-name">{u.username}</span>
+                              <span className={`calle-admin-badge is-${statusKey.toLowerCase()}`}>{statusLabel(statusKey)}</span>
                             </div>
                           </div>
-                          
-                          <div className="grid w-full shrink-0 grid-cols-2 items-center gap-2 lg:w-[292px]">
-                            {!isUserAdmin ? (
-                              <>
-                                <select
-                                  value={u.status || 'ACTIVE'}
-                                  onChange={(e) => handleUpdateStatus(u.username, e.target.value as any)}
-                                  className={`col-span-2 w-full min-w-0 text-xs px-2 py-1.5 rounded-lg border ${theme.border} ${theme.bgModal} ${theme.textMain} focus:outline-none`}
-                                >
-                                  <option value="ACTIVE">Kalender + VP</option>
-                                  <option value="READ_ONLY">Nur Lesen</option>
-                                  <option value="VP_ONLY">VP-only</option>
-                                  <option value="BLOCKED">Gesperrt</option>
-                                </select>
-                                <div className="col-span-2 flex w-full items-center gap-1">
-                                  <input
-                                    type="password"
-                                    value={pinEdits[u.username] || ''}
-                                    onChange={(e) => setPinEdits(prev => ({ ...prev, [u.username]: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
-                                    placeholder="PIN optional"
-                                    title="Optional: PIN vorgeben. Leer lassen, damit der Benutzer beim nächsten Login selbst eine PIN festlegt."
-                                    inputMode="numeric"
-                                    pattern="[0-9]{4}"
-                                    maxLength={4}
-                                    className={`w-16 shrink-0 text-xs px-2 py-1.5 rounded-lg border ${theme.border} ${theme.bgModal} ${theme.textMain} focus:outline-none text-center tracking-widest`}
-                                    aria-label={`Neue PIN für ${u.username}`}
-                                  />
-                                  <button
-                                    onClick={() => handleSetUserPin(u.username)}
-                                    disabled={(pinEdits[u.username] || '').length !== 4}
-                                    title="Neue Start-PIN setzen"
-                                    className="min-w-0 flex-1 justify-center px-2 py-1.5 text-xs font-semibold text-amber-700 bg-amber-50 dark:bg-amber-950/30 dark:text-amber-300 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                  >
-                                    <KeyRound className="w-3.5 h-3.5" />
-                                    PIN ändern
-                                  </button>
-                                </div>
+                          {isUserAdmin ? (
+                            <span className="calle-admin-muted-note">Nicht änderbar</span>
+                          ) : (
+                            <div className="calle-admin-user-controls">
+                              <select
+                                className="calle-admin-select"
+                                value={statusKey}
+                                onChange={e => void handleUpdateStatus(u.username, e.target.value as UserStatus)}
+                                aria-label={`Status von ${u.username}`}
+                              >
+                                <option value="ACTIVE">Kalender + VP</option>
+                                <option value="READ_ONLY">Nur Lesen</option>
+                                <option value="VP_ONLY">VP-only</option>
+                                <option value="BLOCKED">Gesperrt</option>
+                              </select>
+                              <div className="calle-admin-pin-box">
+                                <input
+                                  type="password"
+                                  value={pinEdits[u.username] || ''}
+                                  onChange={e => setPinEdits(prev => ({ ...prev, [u.username]: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
+                                  placeholder="PIN"
+                                  title="Optional: Neue Start-PIN (4 Ziffern). Leer lassen, damit der Benutzer selbst eine PIN festlegt."
+                                  inputMode="numeric"
+                                  pattern="[0-9]{4}"
+                                  maxLength={4}
+                                  aria-label={`Neue PIN für ${u.username}`}
+                                  onKeyDown={event => {
+                                    if (event.key === 'Enter') {
+                                      event.preventDefault();
+                                      void handleSetUserPin(u.username);
+                                    }
+                                  }}
+                                />
                                 <button
-                                  onClick={() => handleResetPin(u.username)}
-                                  title="PIN zurücksetzen"
-                                  className="w-full min-w-0 justify-center px-1.5 py-1.5 text-[11px] sm:text-xs font-semibold text-rose-500 bg-rose-50 dark:bg-rose-950/30 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors flex items-center gap-1 cursor-pointer"
+                                  type="button"
+                                  onClick={() => void handleSetUserPin(u.username)}
+                                  disabled={(pinEdits[u.username] || '').length !== 4}
+                                  title="Neue Start-PIN setzen"
                                 >
-                                  <KeyRound className="w-3.5 h-3.5" />
-                                  PIN zurücksetzen
+                                  <KeyRound aria-hidden="true" />
+                                  PIN setzen
                                 </button>
-                                <button
-                                  onClick={() => handleDeleteUser(u.username)}
-                                  title="Benutzer löschen"
-                                  className="w-full min-w-0 justify-center p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-[11px] sm:text-xs font-semibold"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                  Benutzer löschen
-                                </button>
-                              </>
-                            ) : (
-                              <span className={`text-xs font-medium ${theme.textFaint} italic px-2`}>
-                                Nur in der DB veränderbar
-                              </span>
-                            )}
-                          </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="calle-admin-icon-btn"
+                                onClick={() => void handleResetPin(u.username)}
+                                title="PIN zurücksetzen"
+                              >
+                                <KeyRound aria-hidden="true" />
+                                PIN zurücksetzen
+                              </button>
+                              <button
+                                type="button"
+                                className="calle-admin-icon-btn is-danger"
+                                onClick={() => void handleDeleteUser(u.username)}
+                                title="Benutzer löschen"
+                              >
+                                <Trash2 aria-hidden="true" />
+                                Löschen
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -758,289 +1005,271 @@ export default function AdminModal({ isOpen, onClose, display = 'modal', isAdmin
             )}
 
             {activeTab === 'categories' && (
-              <div className="space-y-6">
-                <div className="flex flex-wrap items-end justify-between gap-3">
-                  <div>
-                    <h3 className={`font-bold text-xl ${theme.textMain} mb-1`}>Globale Kategorien</h3>
-                    <p className={`text-sm ${theme.textFaint}`}>Änderungen werden erst nach dem Speichern veröffentlicht.</p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {categorySaveMessage && <span className={`text-sm font-medium ${categorySaveMessage === 'Änderungen gespeichert.' ? 'text-emerald-600' : 'text-rose-600'}`}>{categorySaveMessage}</span>}
+              <div className="calle-admin-panel" role="tabpanel" aria-label="Kategorien">
+                <div className="calle-admin-card">
+                  <div className="calle-admin-section-head">
+                    <h2>Kategorien</h2>
                     <button
                       type="button"
-                      onClick={handleSaveCategories}
+                      className="calle-admin-primary"
+                      onClick={() => void handleSaveCategories()}
                       disabled={!categoryDirty || categorySaving}
-                      className="px-4 py-2 text-sm font-bold text-white rounded-lg disabled:cursor-not-allowed disabled:opacity-45 shrink-0"
-                      style={{ backgroundColor: theme.accent }}
                     >
-                      {categorySaving ? 'Speichert…' : 'Speichern'}
+                      {categorySaving ? 'Speichert …' : 'Speichern'}
                     </button>
                   </div>
-                </div>
-
-                <div className={`grid grid-cols-[40px_minmax(0,1fr)] gap-2 sm:flex sm:items-center sm:gap-3 p-3 sm:p-4 border ${theme.border} rounded-xl ${theme.bgInput}`}>
-                  <input
-                    type="text"
-                    value={newCatName}
-                    onChange={e => setNewCatName(e.target.value)}
-                    placeholder="Neue Kategorie..."
-                    className={`col-span-2 min-w-0 sm:flex-1 px-3 py-2 border ${theme.borderInput} ${theme.bgModal} rounded-lg text-sm ${theme.textMain} focus:outline-none`}
-                  />
-                  <input
-                    type="color"
-                    value={newCatColor}
-                    onChange={e => setNewCatColor(e.target.value)}
-                    className="w-10 h-10 p-0 border-0 rounded cursor-pointer shrink-0"
-                  />
-                  <button
-                    onClick={handleAddCategory}
-                    disabled={!newCatName.trim()}
-                    className="w-full sm:w-auto px-2 sm:px-4 py-2 text-white text-xs sm:text-sm font-bold rounded-lg disabled:opacity-50 shrink-0 shadow-xs"
-                    style={{ backgroundColor: theme.accent }}
+                  <form
+                    className="calle-admin-cat-add"
+                    onSubmit={event => { event.preventDefault(); handleAddCategory(); }}
                   >
-                    Hinzufügen
-                  </button>
+                    <input
+                      type="color"
+                      className="calle-admin-color"
+                      value={newCatColor}
+                      onChange={e => setNewCatColor(e.target.value)}
+                      aria-label="Farbe der neuen Kategorie"
+                      title="Farbe wählen"
+                    />
+                    <input
+                      className="calle-admin-input"
+                      type="text"
+                      value={newCatName}
+                      onChange={e => setNewCatName(e.target.value)}
+                      placeholder="Neue Kategorie"
+                      aria-label="Name der neuen Kategorie"
+                    />
+                    <button type="submit" className="calle-admin-primary" disabled={!newCatName.trim()}>
+                      <Plus aria-hidden="true" />
+                      Hinzufügen
+                    </button>
+                  </form>
                 </div>
-
-                <div className="space-y-2">
-                  {categories.map(c => (
-                    <div key={c.id} className={`flex items-center justify-between p-3 border ${theme.border} rounded-xl ${theme.bgModal}`}>
-                      <div className="flex flex-1 items-center gap-3 mr-4">
+                <div className="calle-admin-card">
+                  <div className="calle-admin-cat-grid">
+                    {categories.length === 0 ? (
+                      <div className="calle-admin-empty">
+                        <Palette aria-hidden="true" />
+                        <span>Noch keine Kategorien.</span>
+                      </div>
+                    ) : categories.map(c => (
+                      <div className="calle-admin-cat-row" key={c.id}>
                         <input
                           type="color"
                           value={c.color}
-                          onChange={(e) => handleUpdateCategory(c.id, c.name, e.target.value, !!c.locked)}
-                          className="w-6 h-6 p-0 border-0 rounded cursor-pointer shrink-0 bg-transparent"
+                          onChange={e => handleUpdateCategory(c.id, c.name, e.target.value, !!c.locked)}
+                          className="calle-admin-cat-color"
+                          aria-label={`Farbe von ${c.name}`}
+                          title="Farbe ändern"
                         />
-                        <input 
-                          type="text" 
+                        <input
+                          type="text"
+                          className="calle-admin-input"
                           value={c.name}
-                          onChange={(e) => handleUpdateCategory(c.id, e.target.value, c.color, !!c.locked)}
-                          className={`font-semibold text-sm ${theme.textMain} bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-teal-700 rounded px-1 w-full max-w-[200px]`}
+                          onChange={e => handleUpdateCategory(c.id, e.target.value, c.color, !!c.locked)}
+                          aria-label={`Name von ${c.name}`}
                         />
+                        <button
+                          type="button"
+                          className={`calle-admin-lock-btn${c.locked ? ' is-locked' : ''}`}
+                          onClick={() => handleUpdateCategory(c.id, c.name, c.color, !c.locked)}
+                          title={c.locked ? 'Kategorie entsperren' : 'Kategorie sperren'}
+                          aria-label={c.locked ? `Kategorie ${c.name} entsperren` : `Kategorie ${c.name} sperren`}
+                          aria-pressed={!!c.locked}
+                        >
+                          {c.locked ? <Lock aria-hidden="true" /> : <Unlock aria-hidden="true" />}
+                        </button>
+                        <button
+                          type="button"
+                          className="calle-admin-icon-btn is-danger"
+                          onClick={() => handleDeleteCategory(c.id)}
+                          title="Kategorie löschen"
+                          aria-label={`Kategorie ${c.name} löschen`}
+                        >
+                          <Trash2 aria-hidden="true" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateCategory(c.id, c.name, c.color, !c.locked)}
-                        className={`p-1.5 rounded-lg transition-colors shrink-0 ${c.locked ? 'text-amber-600 bg-amber-500/10 hover:bg-amber-500/20' : `${theme.textMuted} hover:bg-black/5 dark:hover:bg-white/5`}`}
-                        title={c.locked ? 'Kategorie entsperren' : 'Kategorie sperren'}
-                        aria-label={c.locked ? `Kategorie ${c.name} entsperren` : `Kategorie ${c.name} sperren`}
-                      >
-                        {c.locked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-                      </button>
-                      <button
-                        onClick={() => handleDeleteCategory(c.id)}
-                        className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg transition-colors shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
-            {activeTab === 'courses' && (
-              <div className="space-y-6">
-                <div>
-                  <h3 className={`font-bold text-xl ${theme.textMain} mb-1 flex items-center gap-2`}>
-                    <Layers className="w-5 h-5 text-teal-700" />
-                    Kurse & Fächer verwalten
-                  </h3>
-                  <p className={`text-sm ${theme.textFaint}`}>
-                    Verschiebe Kurse per Drag & Drop innerhalb oder zwischen den Bereichen (LK, GK, AG).
-                  </p>
-                </div>
 
-                {/* Add new course toolbar */}
-                <div className={`p-4 border ${theme.border} rounded-md ${theme.bgInput} space-y-3`}>
-                  <h4 className={`text-xs font-bold ${theme.textMuted} uppercase tracking-wider`}>Neuen Kurs anlegen</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      value={newCourseName}
-                      onChange={e => setNewCourseName(e.target.value)}
-                      placeholder="Kursname (z.B. MA1, de1, Chor)"
-                      className={`px-3 py-2 border ${theme.borderInput} ${theme.bgModal} rounded-md text-sm ${theme.textMain} focus:outline-none focus:ring-1 focus:ring-teal-700`}
-                    />
-                    <input
-                      type="text"
-                      value={newCourseTeacher}
-                      onChange={e => setNewCourseTeacher(e.target.value)}
-                      placeholder="Lehrer (z.B. Kön, Hof1)"
-                      className={`px-3 py-2 border ${theme.borderInput} ${theme.bgModal} rounded-md text-sm ${theme.textMain} focus:outline-none focus:ring-1 focus:ring-teal-700`}
-                    />
-                    <select
-                      value={newCourseType}
-                      onChange={e => setNewCourseType(e.target.value as any)}
-                      className={`px-3 py-2 border ${theme.borderInput} ${theme.bgModal} rounded-md text-sm font-semibold ${theme.textMain} focus:outline-none focus:ring-1 focus:ring-teal-700 cursor-pointer`}
-                    >
-                      <option value="LK">Leistungskurs (LK)</option>
-                      <option value="GK">Grundkurs (GK)</option>
-                      <option value="AG">Arbeitsgemeinschaft (AG)</option>
-                    </select>
+            {activeTab === 'courses' && (
+              <div className="calle-admin-panel" role="tabpanel" aria-label="Kurse">
+                <form
+                  className="calle-admin-card calle-admin-add"
+                  onSubmit={event => { event.preventDefault(); void handleAddCourse(); }}
+                >
+                  <div className="calle-admin-add-head">
+                    <span className="calle-admin-add-icon" aria-hidden="true"><Layers /></span>
+                    <h3>Neuer Kurs</h3>
+                  </div>
+                  <div className="calle-admin-form-grid is-course">
+                    <label className="calle-admin-field">
+                      <span>Kursname</span>
+                      <input
+                        className="calle-admin-input"
+                        type="text"
+                        value={newCourseName}
+                        onChange={e => setNewCourseName(e.target.value)}
+                        placeholder="z. B. MA1, de1, Chor"
+                      />
+                    </label>
+                    <label className="calle-admin-field">
+                      <span>Lehrkraft</span>
+                      <input
+                        className="calle-admin-input"
+                        type="text"
+                        value={newCourseTeacher}
+                        onChange={e => setNewCourseTeacher(e.target.value)}
+                        placeholder="z. B. Kön, Hof1"
+                      />
+                    </label>
+                    <label className="calle-admin-field">
+                      <span>Bereich</span>
+                      <select
+                        className="calle-admin-select"
+                        value={newCourseType}
+                        onChange={e => setNewCourseType(e.target.value as 'LK' | 'GK' | 'AG')}
+                      >
+                        <option value="LK">Leistungskurs (LK)</option>
+                        <option value="GK">Grundkurs (GK)</option>
+                        <option value="AG">Arbeitsgemeinschaft (AG)</option>
+                      </select>
+                    </label>
                     <button
-                      type="button"
-                      onClick={handleAddCourse}
+                      type="submit"
+                      className="calle-admin-primary calle-admin-add-submit"
                       disabled={!newCourseName.trim() || !newCourseTeacher.trim()}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-white text-sm font-bold rounded-xl disabled:opacity-50 shadow-xs cursor-pointer transition-all active:scale-95"
-                      style={{ backgroundColor: theme.accent }}
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus aria-hidden="true" />
                       Hinzufügen
                     </button>
                   </div>
+                </form>
+
+                <div className="calle-admin-course-sections">
+                  {([
+                    { type: 'LK' as const, title: 'Leistungskurse', short: 'LK', list: lks, color: '#0f766e' },
+                    { type: 'GK' as const, title: 'Grundkurse', short: 'GK', list: gks, color: '#3b82f6' },
+                    { type: 'AG' as const, title: 'Arbeitsgemeinschaften', short: 'AG', list: ags, color: '#10b981' },
+                  ]).map(({ type, title, short, list, color }) => {
+                    const isTargetSection = dragOverSection === type;
+                    return (
+                      <section
+                        key={type}
+                        className={`calle-admin-course-section${isTargetSection ? ' is-drop-target' : ''}`}
+                        onDragOver={e => handleDragOverSection(e, type)}
+                        onDrop={e => handleDropOnSection(e, type)}
+                        aria-label={title}
+                      >
+                        <div className="calle-admin-course-section-head">
+                          <div className="calle-admin-course-section-title">
+                            <span className="calle-admin-course-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+                            <h3>{title} <em>{short}</em></h3>
+                            <span className="calle-admin-count-pill">{list.length} {list.length === 1 ? 'Kurs' : 'Kurse'}</span>
+                          </div>
+                        </div>
+
+                        {list.length === 0 ? (
+                          <div className="calle-admin-course-empty">
+                            Keine Kurse
+                          </div>
+                        ) : (
+                          <div className="calle-admin-course-grid">
+                            {list.map((c, index) => {
+                              const isBeingDragged = draggedCourseId === c.id;
+                              const isDragOver = dragOverCourseId === c.id;
+                              return (
+                                <article
+                                  key={c.id}
+                                  draggable
+                                  onDragStart={e => handleDragStart(e, c.id)}
+                                  onDragEnd={handleDragEnd}
+                                  onDragOver={e => handleDragOverCard(e, c.id, type)}
+                                  onDrop={e => handleDropOnCard(e, c)}
+                                  className={`calle-admin-course-card${isBeingDragged ? ' is-dragging' : ''}${isDragOver ? ' is-drag-over' : ''}`}
+                                >
+                                  <div className="calle-admin-course-top">
+                                    <span className="calle-admin-drag-handle" title="Verschieben" aria-hidden="true">
+                                      <GripVertical />
+                                    </span>
+                                    <div className="calle-admin-course-inputs">
+                                      <input
+                                        className="is-name"
+                                        type="text"
+                                        value={c.name}
+                                        onChange={e => void handleUpdateCourse(c.id, e.target.value, c.teacher, c.type)}
+                                        placeholder="Name"
+                                        title="Kursname bearbeiten"
+                                        aria-label={`Kursname von ${c.name}`}
+                                      />
+                                      <input
+                                        className="is-teacher"
+                                        type="text"
+                                        value={c.teacher}
+                                        onChange={e => void handleUpdateCourse(c.id, c.name, e.target.value, c.type)}
+                                        placeholder="Lehrkraft"
+                                        title="Lehrkraft bearbeiten"
+                                        aria-label={`Lehrkraft von ${c.name}`}
+                                      />
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className="calle-admin-course-delete"
+                                      onClick={() => void handleDeleteCourse(c.id)}
+                                      title="Kurs löschen"
+                                      aria-label={`Kurs ${c.name} löschen`}
+                                    >
+                                      <Trash2 aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                  <div className="calle-admin-course-footer">
+                                    <select
+                                      value={c.type}
+                                      onChange={e => void handleChangeCourseType(c.id, e.target.value as 'LK' | 'GK' | 'AG')}
+                                      title="Bereich wechseln (LK / GK / AG)"
+                                      aria-label={`Bereich von ${c.name}`}
+                                    >
+                                      <option value="LK">LK</option>
+                                      <option value="GK">GK</option>
+                                      <option value="AG">AG</option>
+                                    </select>
+                                    <div className="calle-admin-move">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleMoveWithinSection(c.id, 'left')}
+                                        disabled={index === 0}
+                                        title="Nach links verschieben"
+                                        aria-label={`${c.name} nach links verschieben`}
+                                      >
+                                        <ArrowLeft aria-hidden="true" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleMoveWithinSection(c.id, 'right')}
+                                        disabled={index === list.length - 1}
+                                        title="Nach rechts verschieben"
+                                        aria-label={`${c.name} nach rechts verschieben`}
+                                      >
+                                        <ArrowRight aria-hidden="true" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })}
                 </div>
-
-                {/* Course Sections: LK, GK, AG */}
-                {(
-                  [
-                    { type: 'LK' as const, title: 'Leistungskurse (LK)', list: lks, color: '#0f766e' },
-                    { type: 'GK' as const, title: 'Grundkurse (GK)', list: gks, color: '#3b82f6' },
-                    { type: 'AG' as const, title: 'Arbeitsgemeinschaften (AG)', list: ags, color: '#10b981' }
-                  ]
-                ).map(({ type, title, list, color }) => {
-                  const isTargetSection = dragOverSection === type;
-                  return (
-                    <div
-                      key={type}
-                      onDragOver={(e) => handleDragOverSection(e, type)}
-                      onDrop={(e) => handleDropOnSection(e, type)}
-                      className={`p-4 rounded-md border transition-colors ${
-                        isTargetSection ? 'border-teal-700 bg-teal-500/5 ring-1 ring-teal-700' : `${theme.border} ${theme.bgSidebar}`
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: color }} />
-                          <h4 className={`text-xs font-bold ${theme.textMain} uppercase tracking-wider`}>{title}</h4>
-                          <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${isDark ? 'bg-[#282828] text-neutral-300' : 'bg-neutral-200/70 text-neutral-700'}`}>
-                            {list.length} {list.length === 1 ? 'Kurs' : 'Kurse'}
-                          </span>
-                        </div>
-                        <span className={`text-[11px] ${theme.textFaint}`}>
-                          Karten greifen & verschieben
-                        </span>
-                      </div>
-
-                      {list.length === 0 ? (
-                        <div
-                          className={`flex items-center justify-center p-6 border-2 border-dashed rounded-xl ${
-                            isDark ? 'border-neutral-700 text-neutral-500' : 'border-neutral-300 text-neutral-400'
-                          } text-xs font-medium text-center`}
-                        >
-                          Kurse hierher ziehen, um sie als {type} festzulegen
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
-                          {list.map((c) => {
-                            const isBeingDragged = draggedCourseId === c.id;
-                            const isDragOver = dragOverCourseId === c.id;
-                            return (
-                              <div
-                                key={c.id}
-                                draggable={true}
-                                onDragStart={(e) => handleDragStart(e, c.id)}
-                                onDragEnd={handleDragEnd}
-                                onDragOver={(e) => handleDragOverCard(e, c.id, type)}
-                                onDrop={(e) => handleDropOnCard(e, c)}
-                                className={`group relative p-2.5 rounded-xl border transition-all flex flex-col justify-between select-none ${
-                                  isBeingDragged
-                                    ? 'opacity-30 border-dashed border-teal-700'
-                                    : isDragOver
-                                    ? 'ring-1 ring-teal-700 bg-teal-500/10 border-transparent'
-                                    : `${isDark ? 'bg-[#222] border-[#383838] hover:border-[#555]' : 'bg-white border-[#e5e7eb] hover:border-[#cbd5e1]'} shadow-2xs`
-                                }`}
-                              >
-                                {/* Top Row: Drag Handle + Inline Name & Teacher + Delete */}
-                                <div className="flex items-start justify-between gap-1 mb-2">
-                                  <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                                    <div
-                                      className="cursor-grab active:cursor-grabbing p-0.5 text-neutral-400 hover:text-neutral-200 shrink-0"
-                                      title="Verschieben"
-                                    >
-                                      <GripVertical className="w-3.5 h-3.5" />
-                                    </div>
-                                    <div className="flex flex-col flex-1 min-w-0">
-                                      <div className="flex items-center gap-1">
-                                        <input
-                                          type="text"
-                                          value={c.name}
-                                          onChange={(e) => handleUpdateCourse(c.id, e.target.value, c.teacher, c.type)}
-                                          className={`font-bold text-sm ${theme.textMain} bg-transparent border-none p-0 focus:outline-none focus:ring-1 focus:ring-teal-700 rounded w-full`}
-                                          placeholder="Name"
-                                          title="Kursname bearbeiten"
-                                        />
-                                      </div>
-                                      <div className="flex items-center gap-0.5 text-xs text-neutral-400">
-                                        <span>(</span>
-                                        <input
-                                          type="text"
-                                          value={c.teacher}
-                                          onChange={(e) => handleUpdateCourse(c.id, c.name, e.target.value, c.type)}
-                                          className={`text-xs ${theme.textMuted} bg-transparent border-none p-0 focus:outline-none focus:ring-1 focus:ring-teal-700 rounded w-full`}
-                                          placeholder="Lehrer"
-                                          title="Lehrer bearbeiten"
-                                        />
-                                        <span>)</span>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteCourse(c.id)}
-                                    className="opacity-0 group-hover:opacity-100 p-1 text-rose-400 hover:text-rose-600 hover:bg-rose-500/10 rounded-md transition-all shrink-0 cursor-pointer"
-                                    title="Kurs löschen"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-
-                                {/* Bottom Controls: Type Selector & Nudge Left/Right */}
-                                <div className="flex items-center justify-between pt-2 border-t border-neutral-200/40 dark:border-neutral-800/80 gap-1 text-[11px]">
-                                  <select
-                                    value={c.type}
-                                    onChange={(e) => handleChangeCourseType(c.id, e.target.value as any)}
-                                    className={`text-[10px] font-bold uppercase rounded px-1 py-0.5 bg-black/5 dark:bg-white/5 border border-neutral-300/40 dark:border-neutral-700/50 ${theme.textMain} focus:outline-none cursor-pointer`}
-                                    title="Bereich wechseln (LK / GK / AG)"
-                                  >
-                                    <option value="LK">LK</option>
-                                    <option value="GK">GK</option>
-                                    <option value="AG">AG</option>
-                                  </select>
-
-                                  <div className="flex items-center gap-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleMoveWithinSection(c.id, 'left')}
-                                      className={`p-1 rounded transition-colors ${theme.bgHover} ${theme.textMuted} cursor-pointer`}
-                                      title="Nach links verschieben"
-                                    >
-                                      <ArrowLeft className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleMoveWithinSection(c.id, 'right')}
-                                      className={`p-1 rounded transition-colors ${theme.bgHover} ${theme.textMuted} cursor-pointer`}
-                                      title="Nach rechts verschieben"
-                                    >
-                                      <ArrowRight className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
               </div>
             )}
-            </div>
-          </div>
+          </section>
         </div>
+        <PageLegalFooter themeMode={isDark ? 'dark' : 'light'} className="mobile-only calle-admin-page-footer" />
       </div>
     </div>
   );

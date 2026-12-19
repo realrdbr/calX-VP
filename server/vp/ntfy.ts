@@ -2,6 +2,7 @@ export * from "./admin";
 export * from "./cliRuntime";
 export * from "./diagnostics";
 export * from "./notifications";
+export * from "./ntfyCache";
 export * from "./ntfyMain";
 export * from "./provisioner";
 export * from "./service";

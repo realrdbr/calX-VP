@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { X } from 'lucide-react';
+import { Clock, Palette, X } from 'lucide-react';
 import RequiredPin from '../components/RequiredPin';
 import CalendarView from '../components/CalendarView';
 import LegalLinks from '../components/LegalLinks';
+import PageLegalFooter from '../components/PageLegalFooter';
 import SettingsProfileCard from '../components/SettingsProfileCard';
 import { useAccountShell } from '../components/AccountShell';
 import { checkUser, fetchCurrentSession, hasActiveSession, loginUser, saveUserSettings } from '../lib/api';
+import { notifyOverviewRefresh } from '../lib/overviewRefresh';
 import { clearStoredSession, saveStoredSession } from '../lib/auth';
 import { User, UserPreferences } from '../types';
 
@@ -194,6 +196,7 @@ export default function AccountPage() {
     if (result.user) setUser(result.user);
     setVPDisplayPreferences(preferences.vpBlockMode ?? true, preferences.vpShowTimes ?? false);
     setThemeMode(preferences.themeMode || 'system');
+    notifyOverviewRefresh();
   };
 
   const logout = async () => {
@@ -230,6 +233,7 @@ export default function AccountPage() {
         if (!response.ok) throw new Error(result.error || 'VP-Einstellungen konnten nicht gespeichert werden.');
         setVPDisplayPreferences(vpBlockSetting, vpTimesSetting);
         setVpSettingsMessage('Einstellungen gespeichert.');
+        notifyOverviewRefresh();
       } catch (reason) {
         setVpSettingsMessage(reason instanceof Error ? reason.message : 'VP-Einstellungen konnten nicht gespeichert werden.');
       } finally { setVpSettingsSaving(false); }
@@ -284,7 +288,7 @@ export default function AccountPage() {
     return (
       <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor, '--cal-edge': accentColor } as CSSProperties}>
         <div className="calle-settings-wrap">
-          <header className="calle-set-head"><div><h2>Einstellungen</h2></div></header>
+          <header className="calle-set-head"><div><h2>Einstellungen</h2><p className="calle-set-subtitle">Einstellungen für den Vertretungsplan.</p></div></header>
           <SettingsProfileCard
             username={username}
             className={accountClassName}
@@ -293,51 +297,63 @@ export default function AccountPage() {
             notice={vpProfileNotice}
           />
           <div className="calle-set-scroll">
-            <section className="calle-set-card calle-set-section">
-              <header className="calle-set-section-head">
-                <small>Unterricht</small>
-                <h3>Stundenplan</h3>
-              </header>
-              <div className="calle-set-section-body">
-                <button type="button" className={`calle-settings-switch-row${vpBlockSetting ? ' is-on' : ''}`} aria-pressed={vpBlockSetting} onClick={() => setVpBlockSetting(value => !value)}>
-                  <span><strong>Blöcke zusammenfassen</strong></span><i aria-hidden="true"><b /></i>
-                </button>
-                <button type="button" className={`calle-settings-switch-row${vpTimesSetting ? ' is-on' : ''}`} aria-pressed={vpTimesSetting} onClick={() => setVpTimesSetting(value => !value)}>
-                  <span><strong>Uhrzeiten anzeigen</strong></span><i aria-hidden="true"><b /></i>
-                </button>
-                <button type="button" className="calle-primary-pill vp-only-save" onClick={() => void saveVpSettings()} disabled={vpSettingsSaving}>{vpSettingsSaving ? 'Speichert …' : 'Änderungen speichern'}</button>
-                {vpSettingsMessage && <p className="vp-settings-feedback" role="status">{vpSettingsMessage}</p>}
-              </div>
-            </section>
-            <section className="calle-set-card calle-set-section">
-              <header className="calle-set-section-head">
-                <small>Darstellung</small>
-                <h3>Aussehen</h3>
-              </header>
-              <div className="calle-set-section-body">
-                <div className="calle-set-row">
-                  <strong>Design</strong>
-                  <div className="calle-seg">
-                    {(['light', 'dark'] as const).map(mode => (
-                      <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>
-                        {mode === 'light' ? 'Hell' : 'Dunkel'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <label className="calle-field">
-                  <span>Akzentfarbe</span>
-                  <div className="vp-only-accent-control">
-                    <div className="calle-swatches">
-                      {['#f42b6a', '#3b82f6', '#10b981', '#8b5cf6'].map(color => (
-                        <button key={color} type="button" className={`calle-swatch${accentColor.toLowerCase() === color ? ' is-on' : ''}`} style={{ backgroundColor: color }} onClick={() => saveAccent(color)} aria-label={`Akzentfarbe ${color}`} />
-                      ))}
+            <div className="calle-set-layout is-simple">
+              <div className="calle-set-side">
+                <section className="calle-set-card calle-set-section">
+                  <header className="calle-set-section-head">
+                    <span className="calle-set-section-icon" aria-hidden="true"><Clock /></span>
+                    <div className="calle-set-heading">
+                      <small>Unterricht</small>
+                      <h3>Stundenplan</h3>
                     </div>
-                    <input type="color" className="calle-color-input" value={accentColor} onChange={event => saveAccent(event.target.value)} title="Eigene Farbe" />
+                  </header>
+                  <div className="calle-set-section-body">
+                    <div className="calle-switch-list">
+                      <button type="button" className={`calle-settings-switch-row${vpBlockSetting ? ' is-on' : ''}`} aria-pressed={vpBlockSetting} onClick={() => setVpBlockSetting(value => !value)}>
+                        <span><strong>Blöcke zusammenfassen</strong><small>Fasst aufeinanderfolgende Stunden kompakt zusammen.</small></span><i aria-hidden="true"><b /></i>
+                      </button>
+                      <button type="button" className={`calle-settings-switch-row${vpTimesSetting ? ' is-on' : ''}`} aria-pressed={vpTimesSetting} onClick={() => setVpTimesSetting(value => !value)}>
+                        <span><strong>Uhrzeiten anzeigen</strong><small>Zeigt Beginn und Ende jeder Stunde an.</small></span><i aria-hidden="true"><b /></i>
+                      </button>
+                    </div>
+                    <button type="button" className="calle-primary-pill vp-only-save" onClick={() => void saveVpSettings()} disabled={vpSettingsSaving}>{vpSettingsSaving ? 'Speichert …' : 'Änderungen speichern'}</button>
+                    {vpSettingsMessage && <p className="vp-settings-feedback" role="status">{vpSettingsMessage}</p>}
                   </div>
-                </label>
+                </section>
+                <section className="calle-set-card calle-set-section calle-set-appearance-card">
+                  <header className="calle-set-section-head">
+                    <span className="calle-set-section-icon" aria-hidden="true"><Palette /></span>
+                    <div className="calle-set-heading">
+                      <small>Darstellung</small>
+                      <h3>Aussehen</h3>
+                    </div>
+                  </header>
+                  <div className="calle-set-section-body">
+                    <div className="calle-set-row">
+                      <strong>Design</strong>
+                      <div className="calle-seg">
+                        {(['light', 'dark'] as const).map(mode => (
+                          <button key={mode} type="button" className={themeMode === mode ? 'is-on' : ''} onClick={() => setThemeMode(mode)}>
+                            {mode === 'light' ? 'Hell' : 'Dunkel'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <label className="calle-field">
+                      <span>Akzentfarbe</span>
+                      <div className="vp-only-accent-control">
+                        <div className="calle-swatches">
+                          {['#f42b6a', '#3b82f6', '#10b981', '#8b5cf6'].map(color => (
+                            <button key={color} type="button" className={`calle-swatch${accentColor.toLowerCase() === color ? ' is-on' : ''}`} style={{ backgroundColor: color }} onClick={() => saveAccent(color)} aria-label={`Akzentfarbe ${color}`} />
+                          ))}
+                        </div>
+                        <input type="color" className="calle-color-input" value={accentColor} onChange={event => saveAccent(event.target.value)} title="Eigene Farbe" aria-label="Eigene Akzentfarbe" />
+                      </div>
+                    </label>
+                  </div>
+                </section>
               </div>
-            </section>
+            </div>
             <footer className="calle-set-foot">
               <LegalLinks themeMode={themeMode === 'dark' ? 'dark' : 'light'} />
             </footer>
@@ -400,16 +416,24 @@ export default function AccountPage() {
 
   if (isBlocked) {
     return (
-      <section className="account-page-status account-blocked" role="alert">
-        <h1>Konto gesperrt</h1>
-        <p>Dein Account <strong>{username}</strong> wurde gesperrt. Du hast keinen Zugriff mehr auf den Kalender.</p>
-        <button type="button" onClick={() => navigate('/login', { replace: true })}>Zur Anmeldung</button>
-      </section>
+      <>
+        <section className="account-page-status account-blocked" role="alert">
+          <h1>Konto gesperrt</h1>
+          <p>Dein Account <strong>{username}</strong> wurde gesperrt. Du hast keinen Zugriff mehr auf den Kalender.</p>
+          <button type="button" onClick={() => navigate('/login', { replace: true })}>Zur Anmeldung</button>
+        </section>
+        <PageLegalFooter themeMode={themeMode === 'dark' ? 'dark' : 'light'} className="mobile-only" />
+      </>
     );
   }
 
   if (pageError) {
-    return <div className="account-page-status" role="alert">{pageError}</div>;
+    return (
+      <>
+        <div className="account-page-status" role="alert">{pageError}</div>
+        <PageLegalFooter themeMode={themeMode === 'dark' ? 'dark' : 'light'} className="mobile-only" />
+      </>
+    );
   }
   if (!user) return null;
   if (!user.hasPin || user.preferences.forcePinChange) return <RequiredPin preferences={user.preferences} />;

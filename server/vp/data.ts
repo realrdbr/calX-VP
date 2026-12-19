@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { addDays, monday, todayLocal, weekday, weekDates } from './date';
 import { Vertretungsplan, Stunde, Kurs, Aufsicht, Klausur, Klasse, Lehrer, Raum, type LocalDate } from './models';
 import { is_cancelled } from './lessonStatus';
@@ -237,6 +238,22 @@ export function find_free_rooms_in_plan(plan: Parameters<typeof find_occupied_ro
   return normalize_room_list(allRooms).filter(room => !occupied.has(room));
 }
 
+export interface FreeRoomCacheEntry {
+  version: string;
+  hours: Record<string, number[]>;
+}
+
+const FREE_ROOM_CACHE_VERSION = 1;
+
+function free_room_version(plan: unknown, hours: Record<string, number[]>): string {
+  const hash = createHash('sha1');
+  hash.update(timestamp(plan) ?? '');
+  for (const hour of Object.keys(hours).map(Number).sort((a, b) => a - b)) {
+    hash.update(`|${hour}:${(hours[String(hour)] ?? []).join(',')}`);
+  }
+  return `${FREE_ROOM_CACHE_VERSION}:${hash.digest('hex')}`;
+}
+
 function naturalSort(a: string, b: string): number {
   const left = a.match(/\d+|\D+/g) ?? [], right = b.match(/\d+|\D+/g) ?? [];
   for (let i = 0; i < Math.min(left.length, right.length); i++) {
@@ -275,6 +292,10 @@ export class PlanDataService {
   private roomRefreshing = new Set<LocalDate>();
   private roomPlanLoads = new Map<LocalDate, Promise<PageCompatiblePlan>>();
   private roomPlanFailures = new Map<LocalDate, number>();
+  private freeRoomCache = new Map<LocalDate, FreeRoomCacheEntry>();
+  private freeRoomComputeCache = new WeakMap<object, FreeRoomCacheEntry>();
+  private freeRoomWarming: Promise<number> | null = null;
+  private subjectCatalogDiskChecked = false;
 
   constructor(options: PlanDataOptions = {}) {
     this.cacheDir = options.cacheDir ?? CACHE_DIR;
@@ -292,15 +313,29 @@ export class PlanDataService {
 
   get_cache_path(day: LocalDate): string { return path.join(this.cacheDir, `${day}.json`); }
   get_weekly_cache_path(day: LocalDate): string { return path.join(this.cacheDir, 'weekly', `${monday(day)}.json`); }
+  get_free_room_cache_path(day: LocalDate): string { return path.join(this.cacheDir, 'free-rooms', `${day}.json`); }
+  private get_subject_catalog_cache_path(): string { return path.join(this.cacheDir, 'subject-catalog.json'); }
 
   cleanup_cache(today = todayLocal()): void {
     if (!fs.existsSync(this.cacheDir)) return;
     const earliest = addDays(today, -(CACHE_DAYS - 1));
-    for (const file of fs.readdirSync(this.cacheDir).filter(name => name.endsWith('.json'))) {
+    for (const file of fs.readdirSync(this.cacheDir).filter(name => /^\d{4}-\d{2}-\d{2}\.json$/.test(name))) {
       const day = file.slice(0, -5);
       if (!parseIsoDate(day) || day < earliest) {
         this.logger(`Alte oder ungültige Cache-Datei entfernt: ${file}`);
         try { fs.unlinkSync(path.join(this.cacheDir, file)); } catch {}
+        if (parseIsoDate(day)) this.freeRoomCache.delete(day);
+        try { fs.unlinkSync(this.get_free_room_cache_path(day)); } catch {}
+      }
+    }
+    const freeRoomDir = path.join(this.cacheDir, 'free-rooms');
+    if (!fs.existsSync(freeRoomDir)) return;
+    for (const file of fs.readdirSync(freeRoomDir).filter(name => name.endsWith('.json'))) {
+      const day = file.slice(0, -5);
+      if (!parseIsoDate(day) || day < earliest) {
+        this.logger(`Alte oder ungültige Cache-Datei für freie Räume entfernt: ${file}`);
+        try { fs.unlinkSync(path.join(freeRoomDir, file)); } catch {}
+        if (parseIsoDate(day)) this.freeRoomCache.delete(day);
       }
     }
   }
@@ -316,7 +351,171 @@ export class PlanDataService {
   }
   save_plan_to_cache(day: LocalDate, plan: unknown): void {
     fs.mkdirSync(this.cacheDir, { recursive: true });
-    fs.writeFileSync(this.get_cache_path(day), JSON.stringify(encode(plan)));
+    const file = this.get_cache_path(day);
+    const temporary = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(encode(plan)));
+    fs.renameSync(temporary, file);
+    if (plan && typeof plan === 'object') {
+      const view = this.pageView(plan);
+      const computed = this.compute_free_rooms_for_plan(view);
+      if (computed) {
+        this.freeRoomCache.set(day, computed);
+        this.save_free_rooms_to_cache(day, computed);
+      } else {
+        this.invalidate_free_rooms_cache(day);
+      }
+    } else {
+      this.invalidate_free_rooms_cache(day);
+    }
+  }
+
+  load_free_rooms_from_cache(day: LocalDate): FreeRoomCacheEntry | null {
+    const file = this.get_free_room_cache_path(day);
+    if (!fs.existsSync(file)) return null;
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: unknown; hours?: unknown };
+      if (typeof raw.version !== 'string' || !raw.hours || typeof raw.hours !== 'object' || Array.isArray(raw.hours)) {
+        throw new TypeError('Invalid free-room cache');
+      }
+      const hours: Record<string, number[]> = {};
+      for (const [hour, rooms] of Object.entries(raw.hours as Record<string, unknown>)) {
+        if (!Array.isArray(rooms) || rooms.some(room => typeof room !== 'number' || !Number.isFinite(room))) {
+          throw new TypeError('Invalid free-room cache');
+        }
+        hours[hour] = rooms as number[];
+      }
+      const entry: FreeRoomCacheEntry = { version: raw.version, hours };
+      this.freeRoomCache.set(day, entry);
+      return entry;
+    } catch {
+      try { fs.unlinkSync(file); } catch {}
+      return null;
+    }
+  }
+
+  private save_free_rooms_to_cache(day: LocalDate, entry: FreeRoomCacheEntry): void {
+    try {
+      const file = this.get_free_room_cache_path(day);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const temporary = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temporary, JSON.stringify(entry));
+      fs.renameSync(temporary, file);
+    } catch (error) {
+      this.logger(`Cache für freie Räume ${day} konnte nicht gespeichert werden: ${error}`);
+    }
+  }
+
+  invalidate_free_rooms_cache(day: LocalDate): void {
+    this.freeRoomCache.delete(day);
+    try { fs.unlinkSync(this.get_free_room_cache_path(day)); } catch {}
+  }
+
+  private compute_free_rooms_for_plan(plan: unknown): FreeRoomCacheEntry | null {
+    if (!plan || typeof plan !== 'object') return null;
+    const record = plan as { klassen?: unknown; stunden?: unknown };
+    if (!record.klassen && !record.stunden) return null;
+    const cached = this.freeRoomComputeCache.get(plan);
+    if (cached) return cached;
+    try {
+      const roomPlan = plan as Parameters<typeof find_occupied_rooms_in_plan>[0];
+      const allRooms = normalize_room_list(this.rooms);
+      const hours: Record<string, number[]> = {};
+      for (let hour = 1; hour <= 12; hour += 1) {
+        const occupied = find_occupied_rooms_in_plan(roomPlan, hour, this.rooms);
+        hours[String(hour)] = allRooms.filter(room => !occupied.has(room));
+      }
+      const entry = { version: free_room_version(plan, hours), hours };
+      this.freeRoomComputeCache.set(plan, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  warm_free_room_cache_for_plan(day: LocalDate, plan: unknown): void {
+    if (!plan || typeof plan !== 'object') return;
+    const view = this.pageView(plan);
+    const computed = this.compute_free_rooms_for_plan(view);
+    if (!computed) return;
+    const current = this.freeRoomCache.get(day) ?? this.load_free_rooms_from_cache(day);
+    if (current && current.version === computed.version) return;
+    this.freeRoomCache.set(day, computed);
+    this.save_free_rooms_to_cache(day, computed);
+  }
+
+  get_free_rooms_cached(day: LocalDate, hour: number, plan?: unknown): number[] {
+    const currentPlan = plan ?? this.get_cached_room_plan_for_page(day);
+    if (!currentPlan) return [];
+    const computed = this.compute_free_rooms_for_plan(currentPlan);
+    if (!computed) return find_free_rooms_in_plan(currentPlan as Parameters<typeof find_occupied_rooms_in_plan>[0], hour, this.rooms);
+    let entry = this.freeRoomCache.get(day);
+    if (!entry || entry.version !== computed.version) {
+      const stored = this.load_free_rooms_from_cache(day);
+      if (stored && stored.version === computed.version) {
+        entry = stored;
+      } else {
+        entry = computed;
+        this.freeRoomCache.set(day, entry);
+        this.save_free_rooms_to_cache(day, entry);
+      }
+    }
+    const storedHour = entry.hours[String(hour)];
+    if (storedHour) return [...storedHour];
+    const occupied = find_occupied_rooms_in_plan(currentPlan as Parameters<typeof find_occupied_rooms_in_plan>[0], hour, this.rooms);
+    return normalize_room_list(this.rooms).filter(room => !occupied.has(room));
+  }
+
+  get_free_rooms_from_cache(day: LocalDate, hour: number): number[] | null {
+    const cached = this.freeRoomCache.get(day) ?? this.load_free_rooms_from_cache(day);
+    const rooms = cached?.hours[String(hour)];
+    return rooms ? [...rooms] : null;
+  }
+
+  async get_free_rooms_for_date(day: LocalDate, hour: number): Promise<number[] | null> {
+    const cached = this.get_free_rooms_from_cache(day, hour);
+    if (cached) return cached;
+    const plan = await this.get_room_plan_for_page(day);
+    if (!plan) return null;
+    return this.get_free_rooms_cached(day, hour, plan);
+  }
+
+  warm_free_room_caches_from_disk(anchor = todayLocal()): number {
+    if ([0, 6].includes(weekday(anchor))) anchor = addDays(anchor, 7 - ((weekday(anchor) + 6) % 7));
+    let warmed = 0;
+    for (const weekAnchor of [anchor, addDays(anchor, 7)]) {
+      for (const day of weekDates(weekAnchor)) {
+        const plan = this.get_cached_room_plan_for_page(day);
+        if (!plan) continue;
+        this.warm_free_room_cache_for_plan(day, plan);
+        if (this.freeRoomCache.has(day)) warmed++;
+      }
+    }
+    return warmed;
+  }
+
+  async warm_free_room_caches_in_background(anchor = todayLocal()): Promise<number> {
+    if (this.freeRoomWarming) return this.freeRoomWarming;
+    if ([0, 6].includes(weekday(anchor))) anchor = addDays(anchor, 7 - ((weekday(anchor) + 6) % 7));
+    const weekAnchors = [anchor, addDays(anchor, 7)];
+    const task = (async () => {
+      this.warm_free_room_caches_from_disk(anchor);
+      for (const weekAnchor of weekAnchors) {
+        try {
+          await this.get_week_plans_for_page(weekAnchor);
+        } catch (error) {
+          this.logger(`Freie-Räume-Cache für Woche ${weekAnchor} konnte nicht vorbereitet werden: ${error}`);
+        }
+      }
+      let warmed = 0;
+      for (const weekAnchor of weekAnchors) {
+        for (const day of weekDates(weekAnchor)) {
+          if (this.freeRoomCache.has(day)) warmed++;
+        }
+      }
+      return warmed;
+    })().finally(() => { this.freeRoomWarming = null; });
+    this.freeRoomWarming = task;
+    return task;
   }
   get_plan_timestamp(plan: unknown): string | null { return timestamp(plan); }
 
@@ -412,6 +611,9 @@ export class PlanDataService {
       this.weeklyLastRefresh.set(key, Date.now());
       this.weeklyRetryAfter.delete(key);
       this.save_weekly_cache(key, plans);
+      for (const [day, plan] of plans) {
+        if (plan && typeof plan === 'object') this.warm_free_room_cache_for_plan(day, plan);
+      }
       return plans;
     }).finally(() => {
       if (this.weeklyLoads.get(key) === load) this.weeklyLoads.delete(key);
@@ -455,7 +657,31 @@ export class PlanDataService {
     return this.weekView(plans);
   }
 
+  private load_subject_catalog_from_disk(): void {
+    if (this.subjectCatalog || this.subjectCatalogDiskChecked) return;
+    this.subjectCatalogDiskChecked = true;
+    const file = this.get_subject_catalog_cache_path();
+    if (!fs.existsSync(file)) return;
+    try {
+      const value = decode(JSON.parse(fs.readFileSync(file, 'utf8')));
+      if (!Array.isArray(value)) throw new TypeError('Invalid subject catalog cache');
+      this.subjectCatalog = value;
+      try { this.subjectLastRefresh = fs.statSync(file).mtimeMs; } catch { this.subjectLastRefresh = 0; }
+    } catch {
+      try { fs.unlinkSync(file); } catch {}
+    }
+  }
+  private save_subject_catalog_to_disk(plans: unknown[]): void {
+    try {
+      fs.mkdirSync(this.cacheDir, { recursive: true });
+      const file = this.get_subject_catalog_cache_path();
+      const temporary = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(temporary, JSON.stringify(encode(plans)));
+      fs.renameSync(temporary, file);
+    } catch {}
+  }
   async get_subject_catalog_plans(): Promise<Array<PageCompatiblePlan | null>> {
+    this.load_subject_catalog_from_disk();
     if (this.subjectCatalog) {
       if (Date.now() - this.subjectLastRefresh >= WEEKLY_REFRESH_INTERVAL_SECONDS * 1000 && !this.subjectRefreshing) this.start_subject_refresh();
       return this.catalogView(this.subjectCatalog);
@@ -463,13 +689,17 @@ export class PlanDataService {
     return this.catalogView(await this.refresh_subject_catalog());
   }
   get_subject_catalog_plans_for_page(): Array<PageCompatiblePlan | null> {
+    this.load_subject_catalog_from_disk();
     const cached = [...(this.subjectCatalog ?? [])];
     if ((!cached.length || Date.now() - this.subjectLastRefresh >= WEEKLY_REFRESH_INTERVAL_SECONDS * 1000) && !this.subjectRefreshing) this.start_subject_refresh();
     return this.catalogView(this.subjectCatalog ?? cached);
   }
   private start_subject_refresh(): void {
+    if (this.subjectRefreshing) return;
     this.subjectRefreshing = true;
-    void this.refresh_subject_catalog().finally(() => { this.subjectRefreshing = false; });
+    setImmediate(() => {
+      void this.refresh_subject_catalog().catch(error => this.logger(`Hintergrund-Refresh des Kurskatalogs fehlgeschlagen: ${error}`)).finally(() => { this.subjectRefreshing = false; });
+    });
   }
   private async refresh_subject_catalog(): Promise<unknown[]> {
     const plans: unknown[] = [];
@@ -486,6 +716,7 @@ export class PlanDataService {
     this.subjectCatalog = plans;
     this.subjectLastRefresh = Date.now();
     this.subjectRefreshing = false;
+    this.save_subject_catalog_to_disk(plans);
     return plans;
   }
 
@@ -508,7 +739,10 @@ export class PlanDataService {
   refresh_plan_in_background(day: LocalDate): void {
     if (this.pageRefreshing.has(day) || Date.now() - (this.pageLastRefresh.get(day) ?? 0) < PAGE_REFRESH_INTERVAL_SECONDS * 1000) return;
     this.pageRefreshing.add(day);
-    void this.fetch_plan(day).then(plan => this.pagePlanCache.set(day, plan))
+    void this.fetch_plan(day).then(plan => {
+      this.pagePlanCache.set(day, plan);
+      this.warm_free_room_cache_for_plan(day, plan);
+    })
       .catch(error => this.logger(`Hintergrund-Refresh für ${day} fehlgeschlagen: ${error}`))
       .finally(() => { this.pageRefreshing.delete(day); this.pageLastRefresh.set(day, Date.now()); });
   }
@@ -557,9 +791,12 @@ export class PlanDataService {
     let official = await this.get_cached_official_weekly_plans_for_page(day);
     if (!official) {
       const key = monday(day);
+      const hasAnyPlan = [...plans.values()].some(plan => plan != null);
       const hasMissingPlan = [...plans.values()].some(plan => plan == null);
       const canRetryNow = Date.now() >= (this.weeklyRetryAfter.get(key) ?? 0);
-      if (hasMissingPlan && canRetryNow) {
+      // Only wait for the remote weekly plan when no day plan is cached yet.
+      // Otherwise return cached days immediately and fill the gaps in the background.
+      if (!hasAnyPlan && hasMissingPlan && canRetryNow) {
         try { official = await this.get_official_weekly_plans_for_page(day); }
         catch (error) {
           this.logger(`Wochenplan für ${day} konnte nicht geladen werden: ${error}`);
@@ -569,11 +806,36 @@ export class PlanDataService {
         this.refresh_official_weekly_plans_in_background(key);
       }
     }
+    return this.finishWeekPlans(day, plans, official);
+  }
+  async get_week_plans_cached_for_page(day: LocalDate): Promise<Map<LocalDate, PageCompatiblePlan | null>> {
+    this.get_subject_catalog_plans_for_page();
+    const plans = new Map<LocalDate, unknown | null>();
+    for (const planDate of weekDates(day)) {
+      let plan = this.pagePlanCache.get(planDate);
+      if (plan == null) {
+        plan = this.load_plan_from_cache(planDate);
+        if (plan !== null) this.pagePlanCache.set(planDate, plan);
+      }
+      plans.set(planDate, plan);
+    }
+    const official = await this.get_cached_official_weekly_plans_for_page(day);
+    if (!official) this.refresh_official_weekly_plans_in_background(monday(day));
+    return this.finishWeekPlans(day, plans, official);
+  }
+  private finishWeekPlans(
+    day: LocalDate,
+    plans: Map<LocalDate, unknown | null>,
+    official: Map<LocalDate, PageCompatiblePlan> | null,
+  ): Map<LocalDate, PageCompatiblePlan | null> {
     if (official) for (const [planDate, plan] of official) if (plans.get(planDate) == null) plans.set(planDate, plan);
     const freeDays = this.get_known_free_school_dates() ?? new Set();
     for (const [planDate, plan] of plans) {
       const ownFreeDays = (plan as { freieTage?: LocalDate[] } | null)?.freieTage ?? [];
       if (freeDays.has(planDate) || ownFreeDays.includes(planDate)) plans.set(planDate, this.free_day_plan(planDate, plan));
+    }
+    for (const [planDate, plan] of plans) {
+      if (plan != null && typeof plan === 'object') this.warm_free_room_cache_for_plan(planDate, plan);
     }
     for (const planDate of plans.keys()) this.refresh_plan_in_background(planDate);
     return new Map([...plans].map(([planDate, plan]) => [planDate, plan == null ? null : this.pageView(plan)]));
@@ -587,6 +849,7 @@ export class PlanDataService {
   }
 
   warm_page_caches_from_disk(anchor = todayLocal()): number {
+    this.load_subject_catalog_from_disk();
     if ([0, 6].includes(weekday(anchor))) anchor = addDays(anchor, 7 - ((weekday(anchor) + 6) % 7));
     let warmed = 0;
     for (const weekAnchor of [anchor, addDays(anchor, 7)]) {
@@ -596,7 +859,11 @@ export class PlanDataService {
       for (const day of weekDates(weekAnchor)) {
         if (this.pagePlanCache.has(day)) continue;
         const cached = this.load_plan_from_cache(day);
-        if (cached !== null) { this.pagePlanCache.set(day, cached); warmed++; }
+        if (cached !== null) {
+          this.pagePlanCache.set(day, cached);
+          this.warm_free_room_cache_for_plan(day, cached);
+          warmed++;
+        }
       }
     }
     return warmed;
@@ -631,6 +898,7 @@ export class PlanDataService {
   async get_room_plan_for_page(day: LocalDate, refresh = true): Promise<PageCompatiblePlan | null> {
     const plan = this.get_cached_room_plan_for_page(day);
     if (plan !== null) {
+      this.warm_free_room_cache_for_plan(day, plan);
       if (refresh) this.refresh_room_plan_in_background(day);
       return plan;
     }
@@ -649,6 +917,7 @@ export class PlanDataService {
     const load = this.fetch_room_plan(day).then(plan => {
       if (this.roomPlanCache.size > 30) this.roomPlanCache.clear();
       this.roomPlanCache.set(day, { at: Date.now(), plan });
+      this.warm_free_room_cache_for_plan(day, plan);
       this.roomPlanFailures.delete(day);
       return plan;
     }).catch(error => {
@@ -682,7 +951,8 @@ export class PlanDataService {
   reset_memory_caches(): void {
     this.pagePlanCache.clear(); this.pageRefreshing.clear(); this.pageLastRefresh.clear(); this.planLoads.clear(); this.weeklyPlanCache.clear();
     this.weeklyRefreshing.clear(); this.weeklyLastRefresh.clear(); this.weeklyLoads.clear(); this.weeklyRetryAfter.clear(); this.subjectCatalog = null; this.subjectLastRefresh = 0;
-    this.subjectRefreshing = false; this.roomPlanCache.clear(); this.roomRefreshing.clear(); this.roomPlanLoads.clear(); this.roomPlanFailures.clear();
+    this.subjectRefreshing = false; this.subjectCatalogDiskChecked = false; this.roomPlanCache.clear(); this.roomRefreshing.clear(); this.roomPlanLoads.clear(); this.roomPlanFailures.clear();
+    this.freeRoomCache.clear(); this.freeRoomWarming = null;
   }
 }
 
@@ -709,6 +979,7 @@ export const get_cached_plan_for_worker = (day: LocalDate) => defaultService.get
 export const get_plan_for_page = (day: LocalDate) => defaultService.get_plan_for_page(day);
 export const warm_page_caches_from_disk = (day?: LocalDate) => defaultService.warm_page_caches_from_disk(day);
 export const get_week_plans_for_page = (day: LocalDate) => defaultService.get_week_plans_for_page(day);
+export const get_week_plans_cached_for_page = (day: LocalDate) => defaultService.get_week_plans_cached_for_page(day);
 export const get_known_free_school_dates = () => defaultService.get_known_free_school_dates();
 export const find_free_rooms = (day: LocalDate, hour: number) => defaultService.find_free_rooms(day, hour);
 export const find_free_rooms_in_plan_default = (plan: Parameters<typeof find_occupied_rooms_in_plan>[0], hour: number) => defaultService.find_free_rooms_in_plan(plan, hour);
@@ -717,4 +988,9 @@ export const refresh_plan_in_background = (day: LocalDate) => defaultService.ref
 export const refresh_official_weekly_plans_in_background = (day: LocalDate) => defaultService.refresh_official_weekly_plans_in_background(day);
 export const refresh_room_plan_in_background = (day: LocalDate) => defaultService.refresh_room_plan_in_background(day);
 export const get_room_plan_for_page = (day: LocalDate, refresh?: boolean) => defaultService.get_room_plan_for_page(day, refresh);
+export const get_free_rooms_for_date = (day: LocalDate, hour: number) => defaultService.get_free_rooms_for_date(day, hour);
+export const get_free_rooms_from_cache = (day: LocalDate, hour: number) => defaultService.get_free_rooms_from_cache(day, hour);
+export const get_free_rooms_cached = (day: LocalDate, hour: number, plan?: unknown) => defaultService.get_free_rooms_cached(day, hour, plan);
+export const warm_free_room_caches_from_disk = (day?: LocalDate) => defaultService.warm_free_room_caches_from_disk(day);
+export const warm_free_room_caches_in_background = (day?: LocalDate) => defaultService.warm_free_room_caches_in_background(day);
 export const get_default_service = () => defaultService;

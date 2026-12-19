@@ -24,10 +24,16 @@ export function selectHttpEncoding(header: string | readonly string[] | undefine
     if (accepted.has('*')) return accepted.get('*')!;
     return 0;
   };
+  let best: HttpEncoding | null = null;
+  let bestQuality = 0;
   for (const encoding of ['br', 'gzip', 'deflate'] as const) {
-    if (qualityOf(encoding) > 0) return encoding;
+    const quality = qualityOf(encoding);
+    if (quality > bestQuality) {
+      best = encoding;
+      bestQuality = quality;
+    }
   }
-  return null;
+  return best;
 }
 
 export function compressHttpBody(body: Buffer, encoding: HttpEncoding): Promise<Buffer> {
@@ -37,11 +43,16 @@ export function compressHttpBody(body: Buffer, encoding: HttpEncoding): Promise<
       else resolve(result);
     };
     if (encoding === 'br') {
-      brotliCompress(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } }, done);
+      brotliCompress(body, {
+        params: {
+          [zlibConstants.BROTLI_PARAM_QUALITY]: 5,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: body.length,
+        },
+      }, done);
     } else if (encoding === 'gzip') {
-      gzip(body, { level: 5 }, done);
+      gzip(body, { level: 6 }, done);
     } else {
-      deflate(body, { level: 5 }, done);
+      deflate(body, { level: 6 }, done);
     }
   });
 }

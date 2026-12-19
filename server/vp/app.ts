@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express, {
@@ -13,7 +13,7 @@ import express, {
 import { collectTeacherLessons, getAvailableTeachers } from './pages/teacher-page.ts';
 import { availableRooms } from './pages/room-schedule-page.ts';
 import type { TimetablePlan, WeekPlans } from './pages/schedule-utils.ts';
-import { appendVary, compressHttpBody, selectHttpEncoding } from './httpCompression.ts';
+import { appendVary, compressHttpBody, selectHttpEncoding, type HttpEncoding } from './httpCompression.ts';
 import { normalizeUsernameRoute } from '../usernameRoute.ts';
 import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from '../sessionCookies.ts';
 import {
@@ -26,6 +26,13 @@ import {
   verifyAdminModeToken,
 } from '../adminMode.ts';
 import type { SavedPlanFilter } from './types.ts';
+import {
+  buildFreeRoomDetails,
+  findClassLessonRoomsInPlan,
+  roomCategorySetsFromEnv,
+  type FreeRoomDetail,
+  type LessonRoomFilter,
+} from './roomCategories.ts';
 
 export const SESSION_COOKIE = VP_SESSION_COOKIE;
 export const SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
@@ -329,6 +336,7 @@ export interface VPPageRenderers {
       admin_mode?: boolean;
       admin_mode_expires_at?: number | null;
       error_message?: string;
+      free_room_details?: readonly FreeRoomDetail[] | null;
     },
   ): RenderedHtml;
   renderRoomSchedulePage(
@@ -796,7 +804,7 @@ async function htmlResponse(
 function sendCompressedBody(response: Response, body: string | Buffer): void {
   const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
   response.setHeader('Vary', appendVary(response.getHeader('Vary'), 'Accept-Encoding'));
-  const encoding = buffer.length >= 1024 ? selectHttpEncoding(response.req.headers['accept-encoding']) : null;
+  const encoding = buffer.length >= 512 ? selectHttpEncoding(response.req.headers['accept-encoding']) : null;
   if (!encoding) {
     response.send(buffer);
     return;
@@ -834,19 +842,90 @@ function redirectToSharedLogin(response: Response, username?: string, cookies: r
   response.end();
 }
 
+const PRIVATE_PAYLOAD_CACHE_CONTROL = 'private, max-age=15, stale-while-revalidate=45';
+const COMPRESSED_BODY_CACHE_LIMIT = 256;
+const compressedBodyCache = new Map<string, Map<HttpEncoding, Buffer>>();
+
+interface JsonResponseOptions {
+  cacheControl?: string;
+  etag?: boolean;
+}
+
+function cachedCompressedBody(
+  key: string,
+  encoding: HttpEncoding,
+  create: () => Promise<Buffer>,
+): Promise<Buffer> {
+  let entry = compressedBodyCache.get(key);
+  if (entry?.has(encoding)) {
+    const cached = entry.get(encoding)!;
+    compressedBodyCache.delete(key);
+    compressedBodyCache.set(key, entry);
+    return Promise.resolve(cached);
+  }
+  return create().then(compressed => {
+    if (!entry) {
+      entry = new Map();
+      compressedBodyCache.set(key, entry);
+      if (compressedBodyCache.size > COMPRESSED_BODY_CACHE_LIMIT) {
+        const oldest = compressedBodyCache.keys().next().value;
+        if (oldest !== undefined) compressedBodyCache.delete(oldest);
+      }
+    }
+    entry.set(encoding, compressed);
+    return compressed;
+  });
+}
+
 function jsonResponse(
   response: Response,
   payload: unknown,
   status = 200,
   cookies: readonly string[] = [],
+  options: JsonResponseOptions = {},
 ): void {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8');
+  const hash = options.etag ? createHash('sha1').update(body).digest('base64url') : null;
+  const etag = hash ? `W/"${hash}"` : null;
   response.status(status).set({
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
+    'Cache-Control': options.cacheControl ?? 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...(etag ? { ETag: etag } : {}),
   });
+  response.setHeader('Vary', appendVary(response.getHeader('Vary'), 'Accept-Encoding'));
+  if (options.cacheControl) response.setHeader('Vary', appendVary(response.getHeader('Vary'), 'Cookie'));
+  if (status === 200 && etag) {
+    const header = response.req.headers['if-none-match'];
+    const matches = typeof header === 'string' && header.split(',').some(tag => tag.trim() === etag);
+    if (matches) {
+      response.status(304).end();
+      return;
+    }
+  }
   for (const cookie of cookies) response.append('Set-Cookie', cookie);
-  sendCompressedBody(response, JSON.stringify(payload));
+  if (status !== 200 || body.length < 512) {
+    response.send(body);
+    return;
+  }
+  const encoding = selectHttpEncoding(response.req.headers['accept-encoding']);
+  if (!encoding) {
+    response.send(body);
+    return;
+  }
+  response.setHeader('Content-Encoding', encoding);
+  response.removeHeader('Content-Length');
+  const compressed = hash
+    ? cachedCompressedBody(hash, encoding, () => compressHttpBody(body, encoding))
+    : compressHttpBody(body, encoding);
+  void compressed.then(result => {
+    if (!response.headersSent && !response.destroyed) response.send(result);
+  }).catch(() => {
+    if (!response.headersSent && !response.destroyed) {
+      response.removeHeader('Content-Encoding');
+      response.send(body);
+    }
+  });
 }
 
 const jsonSafeCache = new WeakMap<object, unknown>();
@@ -1023,10 +1102,27 @@ function sensitivePath(pathname: string): boolean {
     || pathname.startsWith('/admin/');
 }
 
+function numberList(value: unknown): number[] | null {
+  if (!Array.isArray(value)) return null;
+  return [...new Set(value.map(Number).filter(room => Number.isFinite(room)))];
+}
+
+function hasEntries(value: unknown): boolean {
+  if (value instanceof Map) return value.size > 0;
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0);
+}
+
+function planHasScheduleData(plan: unknown): boolean {
+  if (!plan || typeof plan !== 'object') return false;
+  const record = plan as { klassen?: unknown; stunden?: unknown };
+  return hasEntries(record.klassen) || hasEntries(record.stunden);
+}
+
 export function createVpApp(dependencies: VPDependencies): Express {
   const { store, pages, data, notifier } = dependencies;
   const env = dependencies.env ?? process.env;
   const freeRoomHourEnds = parseFreeRoomHourEnds(env.FREE_ROOM_HOUR_ENDS);
+  const roomCategories = roomCategorySetsFromEnv(env);
   const rootDir = dependencies.rootDir ?? process.cwd();
   const basePath = dependencies.basePath?.replace(/\/+$/, '') ?? '';
   const app = express();
@@ -1257,7 +1353,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         } : null,
         csrfToken: session?.csrf_token ?? null,
         infoAcknowledged,
-      }, 200, headers);
+      }, 200, headers, { cacheControl: PRIVATE_PAYLOAD_CACHE_CONTROL, etag: true });
       return;
     }
     try {
@@ -1637,7 +1733,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const week = parseWeek(first(query, 'woche') || undefined);
       const cookies = parseCookies(request.headers.cookie);
       const requestedRoom = first(query, 'raum') || cookies.selected_room || null;
-      const room = adminFlags.admin_mode ? null : requestedRoom;
+      const room = requestedRoom;
       const blockMode = session.user.vp_block_mode ?? true;
       const headers = room ? [makeCookie('selected_room', room)] : [];
       const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, ...userNavFlags(session), ...adminFlags };
@@ -1683,16 +1779,17 @@ export function createVpApp(dependencies: VPDependencies): Express {
           ...(pageData.officialWeeklyPlans ?? []).map(requireWeekPlans),
           catalogPlans,
         );
+        const effectiveRoom = room ?? availableRoomList[0] ?? null;
         jsonResponse(response, {
           date: formatWeek(week),
-          room,
+          room: effectiveRoom,
           blockMode,
           availableRooms: availableRoomList,
-          weekPlans: jsonSafe(shapeRoomWeekPlans(pageData.weekPlans, room)),
+          weekPlans: jsonSafe(shapeRoomWeekPlans(pageData.weekPlans, effectiveRoom)),
           missingWeekData: pageData.missingWeekData ?? false,
           planVersion: data.getWeekVersion(pageData.weekPlans),
           csrfToken: session.csrf_token,
-        }, 200, headers);
+        }, 200, headers, { cacheControl: PRIVATE_PAYLOAD_CACHE_CONTROL, etag: true });
         return;
       }
       let html: string;
@@ -1721,25 +1818,61 @@ export function createVpApp(dependencies: VPDependencies): Express {
     if (!requestedDate && first(query, 'frei') !== '1' && first(query, 'woche')) date = parseWeek(first(query, 'woche'));
     try {
       const plan = await data.getRoomPlanForPage(date);
-      const freeRooms = plan == null ? null : await data.getFreeRooms(plan, date, hour);
+      const rawFreeRooms = plan == null ? null : await data.getFreeRooms(plan, date, hour);
+      const freeRooms = numberList(rawFreeRooms);
+      let freeRoomDetails: FreeRoomDetail[] | null = null;
+      if (plan != null && freeRooms !== null) {
+        const roomsByHour: Record<number, number[]> = { [hour]: freeRooms };
+        if (planHasScheduleData(plan)) {
+          for (let period = hour + 1; period <= 8; period += 1) {
+            const rooms = numberList(await data.getFreeRooms(plan, date, period));
+            if (rooms !== null) roomsByHour[period] = rooms;
+          }
+        }
+        let nextLessonClass = session.user.class_name;
+        let nextLessonFilter: LessonRoomFilter = {};
+        try {
+          if (session.user.vp_only) {
+            const cookies = parseCookies(request.headers.cookie);
+            nextLessonClass = cookies[selectedClassCookieName(session.user.username)]
+              || cookies.selected_class
+              || session.user.class_name;
+            const [subjectSelections] = await store.getSubjectSelections(session.user.id, session.user.class_name);
+            nextLessonFilter = { subjectKeys: subjectKeysForClass(subjectSelections, nextLessonClass) };
+          } else {
+            nextLessonFilter = { courseIds: await store.getCalendarCourseIds(session.user.username) };
+          }
+        } catch (cause) {
+          dependencies.logError?.(cause);
+        }
+        freeRoomDetails = buildFreeRoomDetails({
+          freeRoomsByHour: roomsByHour,
+          selectedPeriod: hour,
+          categories: roomCategories,
+          nextLessonRooms: findClassLessonRoomsInPlan(plan, nextLessonClass, hour + 1, nextLessonFilter),
+        });
+      }
+      const orderedFreeRooms = freeRoomDetails ? freeRoomDetails.map(detail => detail.room) : freeRooms;
       const roomPlanError = plan == null ? data.getRoomPlanError?.(date) ?? null : null;
       if (asJson) {
         jsonResponse(response, {
           date: formatLocalDate(date),
           hour,
-          freeRooms: jsonSafe(freeRooms),
+          freeRooms: jsonSafe(orderedFreeRooms),
+          freeRoomDetails: jsonSafe(freeRoomDetails),
           loading: plan == null && roomPlanError === null,
           planVersion: data.getRoomPlanVersion(plan, date),
           planDescription: plan == null ? null : data.describeRoomPlan?.(plan) ?? null,
           errorMessage: roomPlanError,
           csrfToken: session.csrf_token,
-        });
+        }, 200, [], plan != null ? { cacheControl: PRIVATE_PAYLOAD_CACHE_CONTROL, etag: true } : undefined);
         return;
       }
-      const html = await pages.renderRoomsPage(date, hour, freeRooms, {
+      const html = await pages.renderRoomsPage(date, hour, orderedFreeRooms, {
         loading: plan == null,
         plan_version: data.getRoomPlanVersion(plan, date),
         plan_description: plan == null ? undefined : data.describeRoomPlan?.(plan),
+        free_room_details: freeRoomDetails,
         logout_csrf_token: session.csrf_token,
         ...userNavFlags(session),
         ...adminFlags,
@@ -1751,6 +1884,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           date: formatLocalDate(date),
           hour,
           freeRooms: null,
+          freeRoomDetails: null,
           loading: false,
           planVersion: data.getRoomPlanVersion(null, date),
           errorMessage: `Beim Laden der Daten ist ein Fehler aufgetreten: ${exceptionText(cause)}`,
@@ -1780,7 +1914,6 @@ export function createVpApp(dependencies: VPDependencies): Express {
     const week = parseWeek(first(query, 'woche') || undefined);
     const cookies = parseCookies(request.headers.cookie);
     let teacher = first(query, 'lehrer') || cookies.selected_teacher || null;
-    if (adminFlags.admin_mode) teacher = null;
     const blockMode = session.user.vp_block_mode ?? true;
     const headers: string[] = [];
     if (first(query, 'lehrer_clear') === '1') {
@@ -1841,24 +1974,25 @@ export function createVpApp(dependencies: VPDependencies): Express {
         [...plansInWeek(pageData.nextWeekPlans), ...catalog],
         normalWeekFor,
       );
+      const effectiveTeacher = teacher ?? availableTeachers[0] ?? null;
       jsonResponse(response, {
         date: formatWeek(week),
-        teacher,
+        teacher: effectiveTeacher,
         blockMode,
         weekPlans: jsonSafe(shapeTeacherWeekPlans(pageData.weekPlans)),
         nextWeekPlans: jsonSafe(shapeTeacherWeekPlans(pageData.nextWeekPlans)),
         availableTeachers,
-        teacherLessons: teacher
+        teacherLessons: effectiveTeacher
           ? jsonSafe(collectTeacherLessons(
             requireWeekPlans(pageData.weekPlans),
-            teacher,
+            effectiveTeacher,
             normalWeekFor,
           ))
           : {},
         version: data.getWeekVersion(pageData.weekPlans),
         csrfToken: session.csrf_token,
         ...adminFlags,
-      }, 200, headers);
+      }, 200, headers, { cacheControl: PRIVATE_PAYLOAD_CACHE_CONTROL, etag: true });
       return;
     }
     const options = { block_mode: blockMode, logout_csrf_token: session.csrf_token, data: pageData, ...userNavFlags(session), ...adminFlags };
@@ -2528,6 +2662,18 @@ export function createVpApp(dependencies: VPDependencies): Express {
     errorResponse(response, 500, 'Internal Server Error');
   });
   return app;
+}
+
+function selectedClassCookieName(username: string): string {
+  return `selected_class_${username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user'}`;
+}
+
+function subjectKeysForClass(selections: Record<string, Set<string>>, className: string): Set<string> {
+  const normalized = className.trim().toLocaleLowerCase('de');
+  for (const [name, keys] of Object.entries(selections)) {
+    if (name.trim().toLocaleLowerCase('de') === normalized) return keys;
+  }
+  return new Set();
 }
 
 function resolveInitialClass(userClass: string, available: readonly string[]): string | null {

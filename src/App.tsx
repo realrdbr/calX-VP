@@ -33,8 +33,9 @@ class VpRenderBoundary extends React.Component<{ children: React.ReactNode }, { 
 
 function VpRoute() {
   const location = useLocation();
+  const username = location.pathname.split('/')[1]?.toLocaleLowerCase() ?? '';
   return (
-    <VpRenderBoundary key={`${location.pathname}${location.search}`}>
+    <VpRenderBoundary key={username}>
       <VpApp />
     </VpRenderBoundary>
   );
@@ -47,7 +48,6 @@ export default function App() {
         <Routes>
           <Route path="/datenschutz" element={<Legal />} />
           <Route path="/impressum" element={<Legal imprint />} />
-          <Route path="/info" element={<Legal infoPage />} />
           <Route path="/login" element={<Home />} />
           <Route path="/" element={<Navigate to="/login" replace />} />
           <Route path="/:username" element={<AccountShell />}>

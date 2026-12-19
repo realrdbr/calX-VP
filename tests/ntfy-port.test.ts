@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { request } from "../server/vp/diagnostics";
-import { ScheduleNotifier, NotificationState } from "../server/vp/notifications";
+import { ScheduleNotifier, NotificationState, notificationAppliesAtFromEventKey } from "../server/vp/notifications";
 import { lookForUpdate, type VpDataAdapter } from "../server/vp/ntfyMain";
 import { runAdmin, type AdminDependencies } from "../server/vp/admin";
 import { createProvisionerServer, ensurePublisher, ensureReader } from "../server/vp/provisioner";
@@ -230,11 +234,13 @@ test("subscription polling schedules one morning and next-block message per pers
     return new Response("", { status: 200 });
   };
   const eventKeys = new Set<string>();
+  const appliedAt = new Map<string, Date | undefined>();
   const store: NotificationStore = {
     notificationRecipients: () => [recipient],
-    markDeliveryOnce: (_id, key) => {
+    markDeliveryOnce: (_id, key, appliesAt) => {
       if (eventKeys.has(key)) return false;
       eventKeys.add(key);
+      appliedAt.set(key, appliesAt);
       return true;
     },
     forgetDelivery: (_id, key) => { eventKeys.delete(key); },
@@ -263,6 +269,8 @@ test("subscription polling schedules one morning and next-block message per pers
   assert.doesNotMatch(next.body, /EN in 202/);
   assert.equal(await notifier.pollOnce(plan, new Date(2026, 8, 10, 9, 11)), 0);
   assert.equal(calls.length, 2);
+  assert.equal(appliedAt.get("morning:2026-09-10:class:11")?.getTime(), new Date(2026, 8, 10, 7, 0).getTime());
+  assert.equal(appliedAt.get("next:2026-09-10:class:11:2")?.getTime(), new Date(2026, 8, 10, 9, 35).getTime());
 });
 
 test("calendar reminders honor event type, ownership, and the 20-minute delivery window", async () => {
@@ -311,14 +319,16 @@ test("calendar reminders honor event type, ownership, and the 20-minute delivery
 test("async delivery cleanup queries the 200-row window and marks missing notifications deleted", async () => {
   const user = testUser();
   let queriedLimit = 0;
+  let queriedCutoff = 0;
   const marked: string[] = [];
   let requestUrl = "";
   const store: NotificationStore = {
     notificationRecipients: async () => [],
     markDeliveryOnce: async () => true,
     forgetDelivery: async () => undefined,
-    deliveryDeletionCandidates: async (_cutoff, limit) => {
+    deliveryDeletionCandidates: async (cutoff, limit) => {
       queriedLimit = limit ?? 0;
+      queriedCutoff = cutoff.getTime();
       return [[user, "morning:2026-09-10:class:11"]];
     },
     markDeliveryDeleted: async (_userId, eventKey) => { marked.push(eventKey); },
@@ -326,15 +336,115 @@ test("async delivery cleanup queries the 200-row window and marks missing notifi
     isCalendarEventCompleted: async () => false,
   };
   const notifier = new SubscriptionNotifier(store, "http://ntfy.internal", {
+    cacheFile: null,
     fetcher: async url => {
       requestUrl = url;
       return new Response("", { status: 404 });
     },
   });
-  assert.equal(await notifier.deleteExpiredClientNotifications(new Date(2026, 8, 11)), 1);
+  const now = new Date(2026, 8, 11, 12);
+  assert.equal(await notifier.deleteExpiredClientNotifications(now), 1);
   assert.equal(queriedLimit, 200);
+  assert.equal(queriedCutoff, now.getTime() - 12 * 60 * 60 * 1000);
   assert.deepEqual(marked, ["morning:2026-09-10:class:11"]);
   assert.match(requestUrl, /vpmobil-secret-topic\/vprintfy-/);
+});
+
+test("expired notifications are removed from the ntfy server cache while delete tombstones stay", async () => {
+  const user = testUser();
+  const eventKey = "next:2026-09-10:class:11:2";
+  const sequenceId = `vprintfy-${createHash("sha256").update(`${user.id}:${eventKey}`).digest("hex").slice(0, 32)}`;
+  const directory = await mkdtemp(join(tmpdir(), "calle-ntfy-cache-"));
+  const cacheFile = join(directory, "cache.db");
+  let cache = new DatabaseSync(cacheFile);
+  cache.exec("CREATE TABLE messages(topic TEXT NOT NULL, sequence_id TEXT NOT NULL, event TEXT NOT NULL)");
+  cache.prepare("INSERT INTO messages(topic,sequence_id,event) VALUES(?,?,?)").run(user.ntfy_topic, sequenceId, "message");
+  cache.prepare("INSERT INTO messages(topic,sequence_id,event) VALUES(?,?,?)").run(user.ntfy_topic, sequenceId, "message_delete");
+  cache.close();
+  const marked: string[] = [];
+  const store: NotificationStore = {
+    notificationRecipients: async () => [],
+    markDeliveryOnce: async () => true,
+    forgetDelivery: async () => undefined,
+    deliveryDeletionCandidates: async () => [[user, eventKey]],
+    markDeliveryDeleted: async (_userId, key) => { marked.push(key); },
+    getCalendarEvents: async () => [],
+    isCalendarEventCompleted: async () => false,
+  };
+  let requestMethod = "";
+  let requestUrl = "";
+  try {
+    const notifier = new SubscriptionNotifier(store, "http://ntfy.internal", {
+      cacheFile,
+      fetcher: async (url, init) => {
+        requestUrl = url;
+        requestMethod = init?.method ?? "";
+        return new Response("", { status: 200 });
+      },
+    });
+    assert.equal(await notifier.deleteExpiredClientNotifications(new Date(2026, 8, 11)), 1);
+    assert.equal(requestMethod, "DELETE");
+    assert.match(requestUrl, /vpmobil-secret-topic\/vprintfy-/);
+    assert.deepEqual(marked, [eventKey]);
+    cache = new DatabaseSync(cacheFile);
+    const rows = cache.prepare("SELECT event FROM messages WHERE sequence_id=?").all(sequenceId) as Array<{ event: string }>;
+    assert.deepEqual(rows.map(row => row.event), ["message_delete"]);
+  } finally {
+    try { cache.close(); } catch { /* Already closed. */ }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("legacy delivery keys infer the notification's applicability time", () => {
+  assert.equal(notificationAppliesAtFromEventKey("morning:2026-09-11:day-before:class:11")?.getTime(), new Date(2026, 8, 11, 7, 0).getTime());
+  assert.equal(notificationAppliesAtFromEventKey("next:2026-09-10:class:11:2")?.getTime(), new Date(2026, 8, 10, 9, 35).getTime());
+  assert.equal(notificationAppliesAtFromEventKey("publication:2026-09-10:class:11:hash")?.getTime(), new Date(2026, 8, 10, 7, 45).getTime());
+  assert.equal(notificationAppliesAtFromEventKey("calendar:event-1:2026-09-11:1:16:00")?.getTime(), new Date(2026, 8, 11, 0, 0).getTime());
+  assert.equal(notificationAppliesAtFromEventKey("calendar:event-1"), null);
+});
+
+test("morning and calendar notifications store the time they apply to, not the send time", async () => {
+  const user = testUser();
+  const recipient = testRecipient(user);
+  recipient.notify_settings = {
+    ...recipient.notify_settings,
+    lesson_notification_times: ["07:00", "09:10", "11:00", "13:15"],
+    daily_summary_day_before: true,
+    calendar_notifications_enabled: true,
+    calendar_notification_time: "16:00",
+    calendar_notification_days_before: 1,
+    calendar_notification_types: ["HOMEWORK"],
+  };
+  const appliedAt = new Map<string, Date | undefined>();
+  const store: NotificationStore = {
+    notificationRecipients: async () => [recipient],
+    markDeliveryOnce: async (_id, key, appliesAt) => { appliedAt.set(key, appliesAt); return true; },
+    forgetDelivery: async () => undefined,
+    deliveryDeletionCandidates: async () => [],
+    markDeliveryDeleted: async () => undefined,
+    getCalendarEvents: async () => [{
+      id: "event-1", title: "Test", date: "2026-09-11", start_time: "08:30",
+      course_id: "ALLGEMEIN", event_type: "HOMEWORK",
+    }],
+    isCalendarEventCompleted: async () => false,
+  };
+  const plan: Plan = {
+    datum: new Date(2026, 8, 10), freieTage: [],
+    zeitplan: { 1: ["07:45", "09:15"] },
+    klassen: { "11": { stunden: { 1: [{ fach: "MA", räume: ["201"] }] } } },
+  };
+  const dayBeforePlan: Plan = {
+    datum: new Date(2026, 8, 11), freieTage: [],
+    zeitplan: { 1: ["07:45", "09:15"] },
+    klassen: { "11": { stunden: { 1: [{ fach: "MA", räume: ["201"] }] } } },
+  };
+  const notifier = new SubscriptionNotifier(store, "http://ntfy.internal", {
+    fetcher: async () => new Response("", { status: 200 }),
+    publisherAuth: ["publisher", "password"],
+  });
+  await notifier.pollOnce(plan, new Date(2026, 8, 10, 16, 0), { dayBeforePlan, freeDates: new Set() });
+  assert.equal(appliedAt.get("morning:2026-09-11:day-before:class:11")?.getTime(), new Date(2026, 8, 11, 7, 0).getTime());
+  assert.equal(appliedAt.get("calendar:event-1:2026-09-11:1:16:00")?.getTime(), new Date(2026, 8, 11, 8, 30).getTime());
 });
 
 test("update polling preserves cache fallback and notifies only for newer remote plans", async () => {

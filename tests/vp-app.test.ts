@@ -831,3 +831,182 @@ test('async week and catalogue data is loaded before all page and version render
   assert.ok(seen.includes('room-render'));
   assert.equal(seen.filter((item) => item === 'subscriptions-render').length, 2);
 });
+
+test('React free-room API adds categories, SSS promotion, streak sorting and next-lesson flags', async () => {
+  const deps = dependencies(0, {
+    COOKIE_SECURE: 'false',
+    GOOD_ROOMS: '["109","118"]',
+    MEDIUM_ROOMS: '[101]',
+    BAD_ROOMS: '[105]',
+  });
+  const freeByHour: Record<number, number[]> = {
+    1: [101, 105, 109, 118],
+    2: [101, 105, 109, 118],
+    3: [101, 105, 109, 118],
+    4: [101, 105, 109, 118],
+    5: [101, 118],
+    6: [101, 118],
+    7: [101, 118],
+    8: [101, 118],
+  };
+  deps.data.getRoomPlanForPage = async () => ({
+    klassen: {
+      '10a': { stunden: { 2: [{ fach: 'Bio', lehrer: ['AB'], räume: ['109'], klassen: ['10a'] }] } },
+    },
+  });
+  deps.data.getFreeRooms = (_plan, _date, hour) => freeByHour[hour] ?? [];
+
+  await withDependencies(deps, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/react/rooms?frei=1&datum=2026-09-14&stunde=1`, {
+      headers: { Cookie: 'calle_vp_session=valid-session' },
+    });
+    assert.equal(response.status, 200);
+    const payload = await response.json() as {
+      freeRooms: number[];
+      freeRoomDetails: Array<{ room: number; category: string; consecutive: number; nextLesson: boolean }>;
+    };
+    assert.deepEqual(payload.freeRooms, [118, 101, 109, 105]);
+    assert.deepEqual(
+      payload.freeRoomDetails.map(item => [item.room, item.category, item.consecutive, item.nextLesson]),
+      [
+        [118, 'sss', 8, false],
+        [101, 'good', 8, false],
+        [109, 'good', 4, true],
+        [105, 'medium', 4, false],
+      ],
+    );
+  });
+});
+
+test('React free-room next-lesson flag uses Kurswahl for normal users and VP filters for VP-only users', async () => {
+  const vpOnlyUser: VPUser = { ...user, id: 8, username: 'vpstudent', vp_only: true };
+  const deps = dependencies(0, {
+    COOKIE_SECURE: 'false',
+    GOOD_ROOMS: '["109","118","120"]',
+  });
+  deps.store.getSession = async token => token === 'normal-session'
+    ? { user, csrf_token: 'csrf-token' }
+    : token === 'valid-session'
+      ? { user: vpOnlyUser, csrf_token: 'csrf-token' }
+      : null;
+  deps.store.getCalendarCourseIds = async () => new Set(['Mathe']);
+  deps.store.getSubjectSelections = async () => [{ '10b': new Set(['subject:Kunst']) }, true];
+  deps.data.getRoomPlanForPage = async () => ({
+    klassen: {
+      '10a': {
+        stunden: {
+          2: [
+            { fach: 'Bio', lehrer: ['AB'], räume: ['109'], klassen: ['10a'] },
+            { fach: 'Mathe', lehrer: ['CD'], räume: ['118'], klassen: ['10a'] },
+          ],
+        },
+      },
+      '10b': {
+        stunden: {
+          2: [{ fach: 'Kunst', lehrer: ['EF'], räume: ['120'], klassen: ['10b'] }],
+        },
+      },
+    },
+  });
+  deps.data.getFreeRooms = (_plan, _date, hour) => hour === 1 ? [109, 118, 120] : [];
+
+  await withDependencies(deps, async (baseUrl) => {
+    const normal = await fetch(`${baseUrl}/api/react/rooms?frei=1&datum=2026-09-14&stunde=1`, {
+      headers: { Cookie: 'calle_session=normal-session' },
+    });
+    assert.equal(normal.status, 200);
+    const normalPayload = await normal.json() as {
+      freeRoomDetails: Array<{ room: number; nextLesson: boolean }>;
+    };
+    assert.deepEqual(
+      normalPayload.freeRoomDetails.map(item => [item.room, item.nextLesson]),
+      [[109, false], [118, true], [120, false]],
+    );
+
+    const vpOnly = await fetch(`${baseUrl}/api/react/rooms?frei=1&datum=2026-09-14&stunde=1`, {
+      headers: { Cookie: 'calle_vp_session=valid-session; selected_class_vpstudent=10b' },
+    });
+    assert.equal(vpOnly.status, 200);
+    const vpOnlyPayload = await vpOnly.json() as {
+      freeRoomDetails: Array<{ room: number; nextLesson: boolean }>;
+    };
+    assert.deepEqual(
+      vpOnlyPayload.freeRoomDetails.map(item => [item.room, item.nextLesson]),
+      [[109, false], [118, false], [120, true]],
+    );
+  });
+});
+
+test('VP admin mode removes only filters and still allows teacher, room and class changes', async () => {
+  const deps = dependencies(0, {
+    COOKIE_SECURE: 'false',
+    ADMIN_PANEL_PASSWORD: 'a-long-test-admin-password',
+    APP_ENCRYPTION_KEY: 'test-encryption-key',
+  });
+  deps.store.isAdmin = username => username === 'student';
+  const dayPlan = {
+    klassen: {
+      '10a': { stunden: { 1: [{ fach: 'Mathe', lehrer: ['AB'], räume: ['109'], klassen: ['10a'] }] } },
+      '10b': { stunden: { 1: [{ fach: 'Deutsch', lehrer: ['CD'], räume: ['118'], klassen: ['10b'] }] } },
+    },
+    lehrer: { AB: {}, CD: {}, ZZ: {} },
+    räume: { '109': {}, '118': {} },
+  };
+  deps.data.loadTeacherPageData = async () => ({
+    weekPlans: new Map([['2026-01-05', dayPlan]]),
+    nextWeekPlans: new Map(),
+    cataloguePlans: [],
+    normalWeekFor: () => undefined,
+  });
+  deps.data.loadRoomSchedulePageData = async () => ({
+    weekPlans: new Map([['2026-01-05', dayPlan]]),
+    nextWeekPlans: new Map(),
+    officialWeeklyPlans: [],
+    subjectCatalogPlans: [],
+  });
+  deps.data.loadPlanPageData = async () => ({
+    weekPlans: new Map([['2026-01-05', dayPlan]]),
+    cataloguePlans: [],
+    normalWeekFor: () => undefined,
+  });
+
+  await withDependencies(deps, async (baseUrl) => {
+    const unlocked = await fetch(`${baseUrl}/student/vp/admin-mode/unlock`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'calle_vp_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=csrf-token&admin_password=a-long-test-admin-password',
+      redirect: 'manual',
+    });
+    assert.equal(unlocked.status, 303);
+    const adminCookie = (unlocked.headers.get('set-cookie') ?? '').split(';')[0];
+    assert.match(adminCookie, /calle_admin_mode=/);
+    const cookie = `calle_vp_session=valid-session; ${adminCookie}`;
+
+    const teacherResponse = await fetch(`${baseUrl}/student/vp/api/react/teacher?woche=2026-W02&lehrer=CD`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(teacherResponse.status, 200);
+    const teacherPayload = await teacherResponse.json() as { teacher?: string; admin_mode?: boolean };
+    assert.equal(teacherPayload.teacher, 'CD');
+    assert.equal(teacherPayload.admin_mode, true);
+
+    const roomResponse = await fetch(`${baseUrl}/student/vp/api/react/rooms?woche=2026-W02&raum=118`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(roomResponse.status, 200);
+    const roomPayload = await roomResponse.json() as { room?: string };
+    assert.equal(roomPayload.room, '118');
+
+    const planResponse = await fetch(`${baseUrl}/student/vp/api/react/plan?woche=2026-W02&klasse=10b`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(planResponse.status, 200);
+    const planPayload = await planResponse.json() as { selectedClass?: string; filtersActive?: boolean; adminMode?: boolean };
+    assert.equal(planPayload.selectedClass, '10b');
+    assert.equal(planPayload.filtersActive, false);
+    assert.equal(planPayload.adminMode, true);
+  });
+});

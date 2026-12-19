@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { request, emit, errorFields, statusError } from "./diagnostics";
 import { DEFAULT_BLOCKS, formatDate, localDateKey, parseDate, parseTime, type Block } from "./notifications";
+import { openNtfyCacheCleaner, type NtfyCacheCleaner } from "./ntfyCache";
 import { resolveNtfyPublisherAuth } from "./service";
 import { getNotificationRecipients as getRecipients } from "./types";
 import type {
@@ -9,7 +10,8 @@ import type {
 
 export const DEFAULT_LESSON_NOTIFICATION_TIMES = ["07:00", "09:10", "11:00", "13:15"] as const;
 export const MAX_CALENDAR_NOTIFICATION_DAYS_BEFORE = 30;
-export const CLIENT_NOTIFICATION_RETENTION_MS = 23 * 60 * 60 * 1000;
+export const NOTIFICATION_RETENTION_MS = 12 * 60 * 60 * 1000;
+export const CLIENT_NOTIFICATION_RETENTION_MS = NOTIFICATION_RETENTION_MS;
 
 function hasValue(value: unknown): boolean {
   return String(value ?? "").trim() !== "" && !["-", "--", "---", "–", "—"].includes(String(value ?? "").trim());
@@ -155,6 +157,8 @@ export interface SubscriptionNotifierOptions {
   now?: () => Date;
   monotonic?: () => number;
   blocks?: readonly Block[];
+  cacheFile?: string | null;
+  removeServerMessage?: (topic: string, sequenceId: string) => number | Promise<number>;
 }
 
 function basicAuth(auth: [string, string]): string {
@@ -205,6 +209,8 @@ export class SubscriptionNotifier {
   private readonly publisherAuth: [string, string];
   private readonly now: () => Date;
   private readonly monotonic: () => number;
+  private readonly cacheFile?: string | null;
+  private readonly removeServerMessage?: (topic: string, sequenceId: string) => number | Promise<number>;
   private readonly knownPlanSignatures = new Map<string, Map<string, string>>();
 
   constructor(readonly store: NotificationStore, ntfyUrl: string, options: SubscriptionNotifierOptions = {}) {
@@ -215,6 +221,8 @@ export class SubscriptionNotifier {
     this.publisherAuth = options.publisherAuth ?? resolveNtfyPublisherAuth();
     this.now = options.now ?? (() => new Date());
     this.monotonic = options.monotonic ?? (() => performance.now());
+    this.cacheFile = options.cacheFile;
+    this.removeServerMessage = options.removeServerMessage;
   }
 
   private planSignature(classItem: PlanClass): string {
@@ -352,7 +360,7 @@ export class SubscriptionNotifier {
 
   private nextBlockNotification(
     recipient: NotificationRecipient, plan: Plan, triggerTime: string, type: "class" | "teacher", target: string,
-  ): [number, string, string] | null {
+  ): [number, string, string, string] | null {
     const scoped: NotificationRecipient = type === "class"
       ? { ...recipient, selected_classes: [target], subject_selections: { [target]: recipient.subject_selections[target] ?? new Set() }, selected_teachers: [] }
       : { ...recipient, selected_classes: [], subject_selections: {}, selected_teachers: [target] };
@@ -378,6 +386,7 @@ export class SubscriptionNotifier {
         block.number,
         `(VPrintfy) ${label} · Nächster Raum: ${[...new Set(rooms)].join(", ") || "Freistunde"}`,
         `Nächster (${block.number}.) Block: ${entries[0][1]}`,
+        start,
       ];
     }
     return null;
@@ -404,8 +413,10 @@ export class SubscriptionNotifier {
     if (!response.ok) throw new Error(`ntfy HTTP ${response.status}`);
   }
 
-  private async deliver(user: User, eventKey: string, message: string, title: string, priority = "default"): Promise<boolean> {
-    if (!await this.store.markDeliveryOnce(user.id, eventKey)) {
+  private async deliver(
+    user: User, eventKey: string, message: string, title: string, priority = "default", appliesAt = this.now(),
+  ): Promise<boolean> {
+    if (!await this.store.markDeliveryOnce(user.id, eventKey, appliesAt)) {
       emit("ntfy.delivery_duplicate", { user_id: user.id, kind: eventKey.split(":", 1)[0] }, "DEBUG");
       return false;
     }
@@ -421,42 +432,95 @@ export class SubscriptionNotifier {
     return true;
   }
 
+  private serverCacheFile(): string | null {
+    return this.cacheFile === undefined ? process.env.NTFY_CACHE_FILE ?? null : this.cacheFile;
+  }
+
   async deleteExpiredClientNotifications(now = this.now()): Promise<number> {
-    const cutoff = new Date(now.getTime() - CLIENT_NOTIFICATION_RETENTION_MS);
+    const cutoff = new Date(now.getTime() - NOTIFICATION_RETENTION_MS);
     let deleted = 0;
     const candidates = await this.store.deliveryDeletionCandidates(cutoff, 200);
-    for (const [user, eventKey] of candidates) {
-      const sequenceId = this.sequenceId(user, eventKey);
-      try {
-        const response = await this.fetcher(`${this.ntfyUrl}/${user.ntfy_topic}/${quote(sequenceId)}`, {
-          method: "DELETE", signal: AbortSignal.timeout(this.timeout * 1000),
-          headers: { Authorization: basicAuth([user.ntfy_username, user.ntfy_password]) },
-        });
-        if (![200, 202, 204, 404].includes(response.status) && !response.ok) throw statusError(response);
-      } catch (error) {
-        const fields = await errorFields(error);
-        this.deliveryErrors.push(`user_id=${user.id} operation=delete ${JSON.stringify(fields)}`);
-        emit("ntfy.delete_failed", { user_id: user.id, ...fields }, "ERROR");
-        continue;
+    let cacheCleaner: NtfyCacheCleaner | null = null;
+    let cacheCleanerOpened = false;
+    const openCacheCleaner = () => {
+      if (!cacheCleanerOpened) {
+        cacheCleanerOpened = true;
+        try {
+          cacheCleaner = openNtfyCacheCleaner(this.serverCacheFile());
+        } catch (error) {
+          cacheCleanerOpened = false;
+          throw error;
+        }
       }
-      await this.store.markDeliveryDeleted(user.id, eventKey);
-      deleted += 1;
+      return cacheCleaner;
+    };
+    try {
+      for (const [user, eventKey] of candidates) {
+        const sequenceId = this.sequenceId(user, eventKey);
+        try {
+          if (this.removeServerMessage) await this.removeServerMessage(user.ntfy_topic, sequenceId);
+          else openCacheCleaner()?.removeOriginal(user.ntfy_topic, sequenceId);
+        } catch (error) {
+          const fields = await errorFields(error);
+          this.deliveryErrors.push(`user_id=${user.id} operation=cache_delete ${JSON.stringify(fields)}`);
+          emit("ntfy.delete_failed", { user_id: user.id, operation: "cache_delete", ...fields }, "ERROR");
+          continue;
+        }
+        try {
+          const response = await this.fetcher(`${this.ntfyUrl}/${user.ntfy_topic}/${quote(sequenceId)}`, {
+            method: "DELETE", signal: AbortSignal.timeout(this.timeout * 1000),
+            headers: { Authorization: basicAuth([user.ntfy_username, user.ntfy_password]) },
+          });
+          if (![200, 202, 204, 404].includes(response.status) && !response.ok) throw statusError(response);
+        } catch (error) {
+          const fields = await errorFields(error);
+          this.deliveryErrors.push(`user_id=${user.id} operation=delete ${JSON.stringify(fields)}`);
+          emit("ntfy.delete_failed", { user_id: user.id, ...fields }, "ERROR");
+          continue;
+        }
+        await this.store.markDeliveryDeleted(user.id, eventKey);
+        deleted += 1;
+      }
+    } finally {
+      cacheCleaner?.close();
     }
     return deleted;
   }
 
   async sendUserTest(user: User): Promise<void> {
-    const response = await request(this.fetcher, `${this.ntfyUrl}/${user.ntfy_topic}`, {
-      operation: "user_test", retryRateLimit: true,
-      method: "POST",
-      body: "Deine Benachrichtigungen sind richtig verbunden.",
-      headers: {
-        Title: encodeHeader("(VPrintfy) Test erfolgreich"), Priority: "high", Tags: "white_check_mark",
-        Authorization: basicAuth([user.ntfy_username, user.ntfy_password]),
-      },
-      signal: AbortSignal.timeout(this.timeout * 1000),
-    });
-    if (!response.ok) throw new Error(`ntfy HTTP ${response.status}`);
+    const now = this.now();
+    const eventKey = `test:user:${now.getTime()}:${randomBytes(8).toString("hex")}`;
+    const sequenceId = this.sequenceId(user, eventKey);
+    await this.store.markDeliveryOnce(user.id, eventKey, now);
+    try {
+      await request(this.fetcher, `${this.ntfyUrl}/${user.ntfy_topic}`, {
+        operation: "user_test", retryRateLimit: true,
+        method: "POST",
+        body: "Deine Benachrichtigungen sind richtig verbunden.",
+        headers: {
+          Title: encodeHeader("(VPrintfy) Test erfolgreich"), Priority: "high", Tags: "white_check_mark",
+          "X-Sequence-ID": sequenceId,
+          Authorization: basicAuth([user.ntfy_username, user.ntfy_password]),
+        },
+        signal: AbortSignal.timeout(this.timeout * 1000),
+      });
+    } catch (error) {
+      await this.store.forgetDelivery(user.id, eventKey);
+      throw error;
+    }
+  }
+
+  private async publishTest(user: User, kind: string, message: string, title: string, priority = "default"): Promise<void> {
+    const now = this.now();
+    const eventKey = `test:${kind}:${now.getTime()}:${randomBytes(8).toString("hex")}`;
+    const sequenceId = this.sequenceId(user, eventKey);
+    await this.store.markDeliveryOnce(user.id, eventKey, now);
+    try {
+      await this.publish(user, message, title, priority, sequenceId);
+    } catch (error) {
+      await this.store.forgetDelivery(user.id, eventKey);
+      throw error;
+    }
   }
 
   async sendTest(
@@ -474,15 +538,16 @@ export class SubscriptionNotifier {
       const entries = this.dailySummaryLinesForTarget(recipient, plan, "class", user.class_name);
       if (!entries.length) throw new Error("Für die ausgewählten Fächer enthält der aktuelle Plan keine Stunden.");
       const day = parseDate(plan.datum);
-      await this.publish(user, `Heute, ${formatDate(day)}:\n${entries.join("\n")}`, "(VPrintfy) Heute");
+      await this.publishTest(user, "morning", `Heute, ${formatDate(day)}:\n${entries.join("\n")}`, "(VPrintfy) Heute");
       return;
     }
     if (kind === "change") {
       const timestamp = plan.zeitstempel;
       const changes = this.changeLinesForTarget(recipient, plan, "class", user.class_name);
       if (!timestamp || !changes.length) throw new Error("Für die ausgewählten Fächer enthält der aktuelle Plan keine Änderung.");
-      await this.publish(
+      await this.publishTest(
         user,
+        "change",
         `Plan veröffentlicht/aktualisiert (${formatDate(timestamp)} ${formatTime(timestamp)}):\n${changes.join("\n")}`,
         "(VPrintfy) Plan-Änderung",
         "high",
@@ -497,8 +562,9 @@ export class SubscriptionNotifier {
       if (!triggerTime) throw new Error("Für den gewählten Block fehlt die Uhrzeit.");
       const notification = this.nextBlockNotification(recipient, plan, triggerTime, "class", user.class_name);
       if (!notification) throw new Error("Für die ausgewählten Fächer enthält der nächste Block keine Stunden.");
-      await this.publish(
+      await this.publishTest(
         user,
+        "next",
         notification[2],
         notification[1].replace(`(VPrintfy) Klasse ${user.class_name} · `, "(VPrintfy) "),
         "high",
@@ -536,6 +602,12 @@ export class SubscriptionNotifier {
     return notificationAt <= now.getTime() && now.getTime() <= notificationAt + 20 * 60_000;
   }
 
+  private calendarAppliesAt(event: CalendarEvent): Date {
+    const start = typeof event.start_time === "string" && /^\d{2}:\d{2}/.test(event.start_time)
+      ? event.start_time.slice(0, 5) : "00:00";
+    return dateTime(eventDate(event.date), start);
+  }
+
   private calendarMessage(event: CalendarEvent, completed = false): [string, string] {
     let title = `(VPrintfy) Kalender: ${event.title}`;
     const when = event.start_time ? `${event.date} ab ${event.start_time}` : event.date;
@@ -564,6 +636,8 @@ export class SubscriptionNotifier {
     const pollStarted = this.monotonic();
     const planDate = parseDate(plan.datum, now);
     const dateKey = localDateKey(planDate);
+    const planFirstBlock = this.blocks[0];
+    const planAppliesAt = dateTime(planDate, planFirstBlock ? this.periodTime(plan, planFirstBlock)[0] : "07:45");
     emit("ntfy.poll", { local_now: now.toISOString(), plan_date: plan.datum ? localDateKey(parseDate(plan.datum)) : null }, "DEBUG");
     const schoolWeekStatus = options.schoolWeekStatus ?? true;
     const summarySchoolWeekStatus = options.summarySchoolWeekStatus ?? true;
@@ -609,7 +683,7 @@ export class SubscriptionNotifier {
       if (settings.lesson_notifications_enabled && lessonTargets.length) {
         const rawTimes = settings.lesson_notification_times?.length
           ? settings.lesson_notification_times : [...DEFAULT_LESSON_NOTIFICATION_TIMES];
-        const summaryTime = rawTimes[0];
+        const summaryTime = rawTimes[0] ?? DEFAULT_LESSON_NOTIFICATION_TIMES[0];
         const summaryPlan = settings.daily_summary_day_before ? options.dayBeforePlan ?? plan : plan;
         const summaryDate = parseDate(summaryPlan.datum, planDate);
         const summaryIsFree = summarySchoolWeekStatus === false
@@ -629,6 +703,7 @@ export class SubscriptionNotifier {
               `morning:${localDateKey(summaryDate)}:${settings.daily_summary_day_before ? "day-before:" : ""}${type}:${quote(target)}`,
               `${settings.daily_summary_day_before ? "Morgen" : "Heute"}, ${formatDate(summaryDate)}:\n${lines.join("\n")}`,
               `(VPrintfy) ${label} · ${settings.daily_summary_day_before ? "Morgen" : "Heute"}`,
+              "default", dateTime(summaryDate, summaryTime),
             ));
           }
         }
@@ -656,7 +731,7 @@ export class SubscriptionNotifier {
               `publication:${dateKey}:${type}:${quote(target)}:${signature}`,
               `Plan veröffentlicht/aktualisiert (${formatDate(plan.zeitstempel)} ${formatTime(plan.zeitstempel)}):\n${changes.join("\n")}`,
               `(VPrintfy) ${label} · Plan-Änderung`,
-              "high",
+              "high", planAppliesAt,
             ));
           }
         }
@@ -677,7 +752,7 @@ export class SubscriptionNotifier {
             sent += Number(await this.deliver(
               user,
               `next:${dateKey}:${type}:${quote(target)}:${notification[0]}`,
-              notification[2], notification[1], "high",
+              notification[2], notification[1], "high", dateTime(planDate, notification[3]),
             ));
           }
         }
@@ -708,7 +783,7 @@ export class SubscriptionNotifier {
           sent += Number(await this.deliver(
             user,
             `calendar:${currentEvent.id}:${currentEvent.date}:${daysBefore}:${notificationTime}`,
-            message, title, "high",
+            message, title, "high", this.calendarAppliesAt(currentEvent),
           ));
         }
       }

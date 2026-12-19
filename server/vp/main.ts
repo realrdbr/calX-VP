@@ -10,15 +10,16 @@ import { renderLogin, renderRequiredPin, renderSubscriptions } from './pages/acc
 import { renderPlanPage } from './pages/plan-page.ts';
 import { renderTeacherPage } from './pages/teacher-page.ts';
 import {
-  renderRoomsPage, describeRoomPlan, getFreeRoomsForPage, getRoomPlanVersion, parseRoomQualityList,
-  warmFreeRoomResultsFromCache,
+  renderRoomsPage, describeRoomPlan, getRoomPlanVersion,
 } from './pages/rooms-page.ts';
+import { roomCategorySetsFromEnv, type FreeRoomDetail } from './roomCategories.ts';
 import { loadRoomScheduleData, renderRoomSchedulePage } from './pages/room-schedule-page.ts';
 import { renderLegalPage } from './pages/legal.ts';
 import { getWeekVersion } from './pages/plan-page.ts';
 import { refresh_school_weeks, school_week, adjacent_school_week, is_instructional_week } from './schoolCalendar.ts';
 import { SubscriptionNotifier, availableClassNamesFromPlans, availableTeacherNamesFromPlans, subjectKey, subjectOptionsFromPlans } from './subscriptions.ts';
 import { NtfyService } from './service.ts';
+import { resolveNtfyCacheFile } from './ntfyCache.ts';
 import { maybeDelegateToAppContainer } from './cliRuntime.ts';
 import { runAdmin } from './admin.ts';
 import { runSyncUsers } from './syncUsers.ts';
@@ -127,11 +128,7 @@ function validRoomList(value: unknown): number[] {
 }
 
 function createPageRenderers(env: NodeJS.ProcessEnv, basePath = ''): VPPageRenderers {
-  const roomQuality = {
-    goodRooms: parseRoomQualityList(env.GOOD_ROOMS),
-    mediumRooms: parseRoomQualityList(env.MEDIUM_ROOMS),
-    badRooms: parseRoomQualityList(env.BAD_ROOMS),
-  };
+  const roomQuality = roomCategorySetsFromEnv(env);
   return {
     renderLogin: options => renderLogin(options.error, {
       username: options.username,
@@ -230,6 +227,7 @@ function createPageRenderers(env: NodeJS.ProcessEnv, basePath = ''): VPPageRende
       adminModeExpiresAt: options.admin_mode_expires_at,
       sessionUsername: options.session_username,
       errorMessage: options.error_message,
+      freeRoomDetails: options.free_room_details as readonly FreeRoomDetail[] | null | undefined,
       ...roomQuality,
     }),
     renderRoomSchedulePage: (week, room, options) => renderRoomSchedulePage(week, room, {
@@ -269,14 +267,10 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
     { background: true },
   );
   const getWeek = (date: Date) => service.get_week_plans_for_page(dateIso(date));
+  const getCachedWeek = (date: Date) => service.get_week_plans_cached_for_page(dateIso(date));
   const getCatalog = () => service.get_subject_catalog_plans();
   const getCatalogCache = () => service.get_subject_catalog_plans_for_page();
   const normalWeekFor = (date: Date) => service.get_normal_week_for(dateIso(date));
-  const roomPlanDependencies = {
-    findFreeRoomsInPlan: (plan: PageCompatiblePlan, hour: number) => service.find_free_rooms_in_plan(plan, hour),
-    findOccupiedRoomsInPlan: (plan: PageCompatiblePlan, period: number) =>
-      find_occupied_rooms_in_plan(plan, period, ALL_ROOMS),
-  };
   return {
     refreshSchoolWeeks: backgroundSchoolRefresh,
     schoolWeek: date => asDate(school_week(dateIso(date))),
@@ -291,7 +285,7 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
       const next = asDate(adjacent_school_week(dateIso(current), 1));
       const [currentPlans, nextPlans, catalog] = await Promise.all([
         getWeek(current),
-        getWeek(next),
+        getCachedWeek(next),
         getCatalogCache(),
       ]);
       return {
@@ -305,6 +299,7 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
       const current = asDate(school_week(dateIso(week)));
       return loadRoomScheduleData(current, {
         getWeekPlans: getWeek,
+        getCachedWeekPlans: getCachedWeek,
         getOfficialWeeklyPlans: async date => await service.get_cached_official_weekly_plans_for_page(dateIso(date)) ?? null,
         getSubjectCatalogPlans: getCatalogCache,
       });
@@ -322,7 +317,7 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
     ),
     getFreeRooms: (plan, date, hour) => {
       if (!plan || typeof plan !== 'object') throw new TypeError('A room plan is required to calculate free rooms.');
-      return getFreeRoomsForPage(plan as PageCompatiblePlan, date, hour, roomPlanDependencies);
+      return service.get_free_rooms_cached(dateIso(date), hour, plan);
     },
     describeRoomPlan: plan => describeRoomPlan(plan as PageCompatiblePlan | null),
     getCachedPlanForWorker: date => service.get_cached_plan_for_worker(dateIso(date)),
@@ -341,6 +336,7 @@ function createWorker(
   let heartbeatAt = 0;
   let logCleanupAt = 0;
   let sessionCleanupAt = performance.now() + 3_600_000;
+  let freeRoomWarmAt = performance.now() + 600_000;
   const timeZone = env.APP_TIMEZONE || 'Europe/Berlin';
   new Intl.DateTimeFormat('en', { timeZone }).format(new Date());
 
@@ -377,6 +373,12 @@ function createWorker(
             await accountStore.deleteExpiredSessions();
             sessionCleanupAt = started + 3_600_000;
           }
+          if (started >= freeRoomWarmAt) {
+            freeRoomWarmAt = started + 600_000;
+            void data.warm_free_room_caches_in_background().catch(error => {
+              console.warn('[vp-data] Freie-Räume-Cache konnte nicht vorbereitet werden:', error);
+            });
+          }
           const now = new Date();
           const today = dateIso(now);
           const weekday = now.getDay();
@@ -401,7 +403,7 @@ function createWorker(
             summarySchoolWeekStatus,
           });
           const deleted = await notifier.deleteExpiredClientNotifications(localNow);
-          if (deleted) console.log(`[ntfy] ${deleted} alte ntfy-Benachrichtigung(en) aus Clients/Web gelöscht.`);
+          if (deleted) console.log(`[ntfy] ${deleted} abgelaufene ntfy-Benachrichtigung(en) auf Server und in Clients gelöscht.`);
           if (started >= heartbeatAt) {
             emit('ntfy.worker_heartbeat', {
               local_now: localNow.toISOString(),
@@ -454,7 +456,9 @@ export async function createVpDependencies(
     logger: message => console.warn(`[vp-data] ${message}`),
   });
   const ntfyService = new NtfyService({ root: process.cwd(), env });
-  const subscriptionNotifier = new SubscriptionNotifier(store as NotificationStore, ntfyService.internalUrl);
+  const subscriptionNotifier = new SubscriptionNotifier(store as NotificationStore, ntfyService.internalUrl, {
+    cacheFile: resolveNtfyCacheFile(env, process.cwd()),
+  });
   const notifier = {
     ensureReaderCredentials: (user: VPUser) =>
       ntfyService.ensureReaderCredentials(user.ntfy_topic, user.ntfy_username, user.ntfy_password),
@@ -463,14 +467,7 @@ export async function createVpDependencies(
   const lifecycle = {
     initialize: () => ntfyService.ensureRunning(),
     warmPageCachesFromDisk: () => { planData.warm_page_caches_from_disk(); },
-    warmFreeRoomResultsFromCache: () => {
-      warmFreeRoomResultsFromCache({
-        findFreeRoomsInPlan: (plan: PageCompatiblePlan, hour: number) => planData.find_free_rooms_in_plan(plan, hour),
-        findOccupiedRoomsInPlan: (plan: PageCompatiblePlan, period: number) =>
-          find_occupied_rooms_in_plan(plan, period, ALL_ROOMS),
-        getRoomPlan: date => planData.get_cached_room_plan_for_page(dateIso(date)),
-      });
-    },
+    warmFreeRoomResultsFromCache: async () => { await planData.warm_free_room_caches_in_background(); },
     notificationWorker: createWorker(store, planData, subscriptionNotifier, env),
     onWorkerError: (error: unknown) => console.error('[ntfy] Worker beendet:', error),
     close: () => store.close(),

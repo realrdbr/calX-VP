@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef, FormEvent, ChangeEvent } from 'react';
-import { v4 as uuidv4 } from 'uuid';
+import { useState, useEffect, useId, useRef, FormEvent, ChangeEvent, DragEvent, CSSProperties } from 'react';
 import { addDays, differenceInCalendarDays, format } from 'date-fns';
+import { de } from 'date-fns/locale';
+import { AlertTriangle, ChevronDown, Paperclip, X } from 'lucide-react';
 import { AppEvent, Attachment, Course, COURSES as DEFAULT_COURSES, UserPreferences, EventCategory } from '../types';
 import { uploadFile } from '../lib/api';
 
@@ -30,7 +31,7 @@ interface Props {
 export default function EventModal({ isOpen, onClose, onSave, onDelete, initialDate, initialTime, event, userCourses, allCourses = DEFAULT_COURSES, categories = [], username, preferences, isReadOnly = false, canEdit = false, isAdmin = false, conflict = false, onDismissConflict, onSaveAsNew, completed = false, onCompletionChange }: Props) {
   // If editing an existing event or read-only, default to view mode.
   const [isViewMode, setIsViewMode] = useState(!!event || isReadOnly);
-  
+
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -42,6 +43,8 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
   const [description, setDescription] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const fileInputId = useId();
 
   const completionPending = useRef(false);
   const [completionSaving, setCompletionSaving] = useState(false);
@@ -64,16 +67,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
     }
   };
 
-  const isDark = preferences.darkMode;
-  const theme = {
-    bgApp: isDark ? 'bg-[#1d1d22]' : 'bg-white',
-    bgHeader: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
-    textMain: isDark ? 'text-[#fff]' : 'text-[#18181b]',
-    textMuted: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
-    border: isDark ? 'border-[#2c2c35]' : 'border-[#dcdce3]',
-    inputBg: isDark ? 'bg-[#131317]' : 'bg-white',
-    accent: preferences.accentColor
-  };
+  const panelStyle = { '--event-accent': preferences.accentColor } as CSSProperties;
 
   useEffect(() => {
     if (event) {
@@ -100,6 +94,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
       setType('SONSTIGES');
       setDescription('');
       setAttachments([]);
+      setShowDeleteConfirm(false);
       setIsViewMode(false);
     }
   }, [event, initialDate, categories]);
@@ -116,6 +111,15 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
       if (selectableCategory.isPrivate) setCourseId(`PRIVATE:${selectableCategory.id}`);
     }
   }, [categories, event, isAdmin, type]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -139,6 +143,10 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
   };
 
   const handleStartDateChange = (nextDate: string) => {
+    if (!nextDate) {
+      setDate('');
+      return;
+    }
     setDate(previousDate => {
       setEndDate(previousEndDate => {
         if (!previousEndDate || !previousDate) return previousEndDate;
@@ -152,10 +160,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
     });
   };
 
-  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-
+  const uploadFiles = (files: FileList | File[]) => {
     const MAX_FILE_SIZE_MB = 10;
     const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 
@@ -179,8 +184,18 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
       };
       reader.readAsDataURL(file);
     });
+  };
 
+  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (files?.length) uploadFiles(files);
     e.target.value = '';
+  };
+
+  const handleFileDrop = (e: DragEvent<HTMLLabelElement>) => {
+    e.preventDefault();
+    setIsDraggingFiles(false);
+    if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files);
   };
 
   const removeAttachment = (id: string) => {
@@ -209,115 +224,119 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
     }
   };
 
-  const availableCourses = isAdmin 
-    ? allCourses 
+  const availableCourses = isAdmin
+    ? allCourses
     : allCourses.filter(c => userCourses.includes(c.id) || (c.id === 'Chor' && userCourses.includes('CHO')) || (c.id === 'CHO' && userCourses.includes('Chor')));
 
   const getCourseDisplayName = (cId: string) => {
     if (cId.startsWith('PRIVATE:')) {
       return categories.find(category => category.id === cId.slice('PRIVATE:'.length))?.name || 'Privat';
     }
-    if (!cId || cId === 'ALLGEMEIN') return 'Allgemein (für alle)';
+    if (!cId || cId === 'ALLGEMEIN') return 'Allgemein';
     if (cId === 'CHO' || cId === 'Chor') return 'Chor (AG)';
     const found = allCourses.find(c => c.id === cId);
     return found ? `${found.name} (${found.teacher})` : cId;
   };
 
+  const selectedCategory = categories.find(category => category.id === type);
   const privateCategory = categories.find(category => category.id === type && category.isPrivate);
   const isPrivateCategory = !!privateCategory;
   const selectedCourseDisplay = privateCategory?.name || getCourseDisplayName(courseId);
 
+  const formatDateLabel = (value: string) => {
+    if (!value) return '';
+    const parsed = new Date(`${value}T12:00:00`);
+    return Number.isNaN(parsed.getTime()) ? value : format(parsed, 'dd.MM.yyyy', { locale: de });
+  };
+
   if (isViewMode) {
     return (
-      <div className="cal-modal event-modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
-        <div className={`cal-modal-panel event-modal-panel ${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} ${theme.textMain} flex flex-col max-h-[90dvh]`}>
-          <div className={`flex items-center justify-between px-4 py-3 border-b ${theme.border} ${theme.bgHeader}`}>
-            <h2 className={`text-lg font-bold ${theme.textMain}`}>Termindetails</h2>
-            <button onClick={onClose} className={`${theme.textMuted} hover:${theme.textMain} font-bold text-xl leading-none`}>
-              &times;
+      <div className="cal-modal event-modal-overlay fixed inset-0 z-50 flex items-center justify-center p-3">
+        <div className="cal-modal-panel event-modal-panel flex w-full flex-col" style={panelStyle}>
+          <div className="event-modal-head">
+            <h2>Termindetails</h2>
+            <button type="button" onClick={onClose} className="event-modal-close" aria-label="Dialog schließen">
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
-          
+
           <div className="event-view-content overflow-y-auto">
             <section className="event-view-summary">
-              <h3 className={`text-xl font-bold ${theme.textMain} mb-1 break-words whitespace-normal overflow-hidden`}>{title}</h3>
-              <div className={`text-sm ${theme.textMuted} flex flex-wrap items-center gap-2`}>
-                <span>{date} {endDate && endDate !== date && `- ${endDate}`}</span>
+              <h3>{title}</h3>
+              <div className="event-view-when">
+                <span>{formatDateLabel(date)}{endDate && endDate !== date ? ` – ${formatDateLabel(endDate)}` : ''}</span>
                 {(startTime || endTime) && (
-                  <span className={`text-sm font-semibold flex items-center gap-1.5 ${theme.textMain}`}>
+                  <span className="event-view-time">
                     {startTime || '--:--'}{endTime ? ` – ${endTime}` : ''} Uhr
                   </span>
                 )}
               </div>
             </section>
-            
-            <section className={`event-view-meta text-sm ${theme.textMain}`}>
-              <span className={`font-semibold ${theme.textMuted}`}>Typ:</span>
-              <span>{categories.find(c => c.id === type)?.name || type}</span>
-              
-              <span className={`font-semibold ${theme.textMuted}`}>Kurs:</span>
-              <span>{selectedCourseDisplay}</span>
-            </section>
+
+            <dl className="event-view-meta">
+              <div>
+                <dt>Typ</dt>
+                <dd>{selectedCategory?.name || type}</dd>
+              </div>
+              <div>
+                <dt>Kurs</dt>
+                <dd>{selectedCourseDisplay}</dd>
+              </div>
+            </dl>
 
             {event && onCompletionChange && (
               <section className="event-view-completion">
-                <label className={`flex min-h-11 cursor-pointer items-center gap-3 rounded border ${theme.border} px-3 py-2 text-sm ${theme.textMain}`}>
-                  <input type="checkbox" className="h-5 w-5 shrink-0 accent-red-600"
+                <label>
+                  <input type="checkbox"
                     checked={optimisticCompleted ?? completed} disabled={completionSaving}
                     onChange={e => void changeCompletion(e.target.checked)} />
                   <span>Als erledigt markieren</span>
                 </label>
-                <p role="status" className={`mt-1 text-xs ${theme.textMuted}`}>{completionSaving ? 'Wird gespeichert …' : ''}</p>
-                {completionError && <p role="alert" className="mt-1 text-sm text-red-600">{completionError}</p>}
+                {completionSaving && <p role="status">Wird gespeichert …</p>}
+                {completionError && <p role="alert">{completionError}</p>}
               </section>
             )}
 
             {description && (
-              <section className={`event-view-notes text-sm ${theme.textMain} whitespace-pre-wrap`}>
-                <span className={`block font-semibold ${theme.textMuted} mb-1`}>Notizen:</span>
-                {description}
+              <section className="event-view-section">
+                <span className="event-view-section-title">Notizen</span>
+                <p className="event-view-notes-body">{description}</p>
               </section>
             )}
 
             {attachments.length > 0 && (
-              <section className="event-view-attachments">
-                <span className={`block font-semibold text-sm ${theme.textMuted} mb-2`}>Dateien:</span>
-                <div className="space-y-1">
+              <section className="event-view-section">
+                <span className="event-view-section-title">Dateien</span>
+                <div className="event-view-attachments">
                   {attachments.map(att => (
-                    <div key={att.id} className={`flex items-center text-sm p-2 border ${theme.border} ${theme.bgHeader} rounded`}>
-                      <span 
-                        className={`truncate cursor-pointer hover:underline ${theme.textMain}`} 
-                        onClick={() => downloadAttachment(att)}
-                      >
-                        {att.filename}
-                      </span>
-                    </div>
+                    <button
+                      key={att.id}
+                      type="button"
+                      className="event-view-attachment"
+                      onClick={() => downloadAttachment(att)}
+                      title={att.filename}
+                    >
+                      {att.filename}
+                    </button>
                   ))}
                 </div>
               </section>
             )}
           </div>
 
-          <div className={`p-4 border-t ${theme.border} flex justify-between items-center gap-2`}>
+          <div className="event-modal-view-footer">
             {isReadOnly && (
-              <span className="text-xs font-semibold text-amber-500 bg-amber-500/10 px-2.5 py-1 rounded">
-                Nur Lesezugriff
-              </span>
+              <span className="event-readonly-badge">Nur Lesezugriff</span>
             )}
-            <div className="ml-auto flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className={`event-modal-secondary px-4 py-1.5 text-sm font-semibold ${theme.textMuted} border ${theme.border} hover:opacity-80 transition-colors rounded`}
-              >
+            <div className="event-modal-action-group ml-auto">
+              <button type="button" onClick={onClose} className="event-modal-secondary">
                 Schließen
               </button>
               {canEdit && (
                 <button
                   type="button"
                   onClick={() => setIsViewMode(false)}
-                  className="event-modal-primary px-4 py-1.5 text-sm font-semibold text-white transition-colors rounded"
-                  style={{ backgroundColor: theme.accent }}
+                  className="event-modal-primary"
                 >
                   Bearbeiten
                 </button>
@@ -331,193 +350,216 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
 
   // Edit Mode
   return (
-    <div className="cal-modal event-modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3">
-      <div className={`cal-modal-panel event-modal-panel ${theme.bgApp} shadow-lg rounded-lg w-full max-w-md border ${theme.border} ${theme.textMain} flex flex-col max-h-[90dvh]`}>
-        <div className={`flex items-center justify-between px-4 py-3 border-b ${theme.border} ${theme.bgHeader}`}>
-          <h2 className={`text-lg font-bold ${theme.textMain}`}>
-            {event ? 'Termin bearbeiten' : 'Neuer Termin'}
-          </h2>
-          <button onClick={onClose} className={`${theme.textMuted} hover:${theme.textMain} font-bold text-xl leading-none`}>
-            &times;
+    <div className="cal-modal event-modal-overlay fixed inset-0 z-50 flex items-center justify-center p-3">
+      <div className="cal-modal-panel event-modal-panel flex w-full flex-col" style={panelStyle}>
+        <div className="event-modal-head">
+          <h2>{event ? 'Termin bearbeiten' : 'Neuer Termin'}</h2>
+          <button type="button" onClick={onClose} className="event-modal-close" aria-label="Dialog schließen">
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
-        
-        <form onSubmit={handleSubmit} className="event-modal-form p-4 space-y-4 overflow-y-auto">
+
+        <form onSubmit={handleSubmit} className="event-modal-form overflow-y-auto">
           {conflict && (
-            <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
-              <div className="min-w-0 flex-1 leading-relaxed">
+            <div role="alert" className="event-conflict">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <div className="event-conflict-copy">
                 Termin wurde neu gespeichert. Deine Änderungen werden nicht gespeichert, weil die zuerst gespeicherte Version gilt.{" "}
-                {onSaveAsNew && <button type="button" onClick={() => onSaveAsNew({ title, date, endDate: endDate || null, startTime: showTime ? startTime : undefined, endTime: showTime ? endTime : undefined, courseId, type, description, attachments })} className="font-semibold underline underline-offset-2">Als neuen Eintrag speichern</button>}
+                {onSaveAsNew && <button type="button" onClick={() => onSaveAsNew({ title, date, endDate: endDate || null, startTime: showTime ? startTime : undefined, endTime: showTime ? endTime : undefined, courseId, type, description, attachments })}>Als neuen Eintrag speichern</button>}
               </div>
-              <button type="button" onClick={onDismissConflict} aria-label="Meldung schließen" className="shrink-0 p-0.5 text-base font-bold leading-none" title="Meldung schließen">×</button>
+              <button type="button" onClick={onDismissConflict} aria-label="Meldung schließen" className="event-conflict-close" title="Meldung schließen">
+                <X size={15} aria-hidden="true" />
+              </button>
             </div>
           )}
-          <div className="event-field-card event-title-field">
-            <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Titel</label>
+
+          <div className="event-field">
+            <label htmlFor="event-title" className="event-label">Titel</label>
             <input
+              id="event-title"
               type="text"
               required
+              autoFocus={!event}
               value={title}
               onChange={e => setTitle(e.target.value)}
-              className={`w-full px-3 py-1.5 border ${theme.border} ${theme.inputBg} ${theme.textMain} focus:outline-none`}
+              placeholder="Titel"
+              className="event-title-input"
             />
           </div>
-          
-          <div className="event-field-card event-modal-fields event-modal-dates grid grid-cols-2 gap-3">
-            <div>
-              <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Startdatum</label>
+
+          <div className="event-grid-2 event-modal-dates">
+            <div className="event-field">
+              <label htmlFor="event-start-date" className="event-label">Datum</label>
               <input
+                id="event-start-date"
                 type="date"
                 required
                 value={date}
                 onChange={e => handleStartDateChange(e.target.value)}
-                className={`w-full px-3 py-1.5 border ${theme.border} ${theme.inputBg} ${theme.textMain} focus:outline-none`}
               />
             </div>
-            <div>
-              <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Enddatum (optional)</label>
+            <div className="event-field">
+              <label htmlFor="event-end-date" className="event-label">Enddatum</label>
               <input
+                id="event-end-date"
                 type="date"
                 value={endDate}
                 min={date}
                 onChange={e => setEndDate(e.target.value)}
-                className={`w-full px-3 py-1.5 border ${theme.border} ${theme.inputBg} ${theme.textMain} focus:outline-none`}
               />
             </div>
           </div>
 
-          <div className="event-field-card event-time-field">
-            <div className="flex items-center justify-between mb-2">
-              <span className={`text-sm font-semibold ${theme.textMuted}`}>Uhrzeit</span>
+          <div className="event-field">
+            <div className="event-time-mode" role="group" aria-label="Uhrzeit">
+              <button
+                type="button"
+                aria-pressed={!showTime}
+                className={!showTime ? 'is-active' : ''}
+                onClick={() => setShowTime(false)}
+              >
+                Ganztägig
+              </button>
               <button
                 type="button"
                 aria-pressed={showTime}
+                className={showTime ? 'is-active' : ''}
                 onClick={() => {
-                  const nextState = !showTime;
-                  setShowTime(nextState);
-                  if (!nextState) {
-                    setStartTime('');
-                    setEndTime('');
-                  }
+                  if (!startTime) setStartTime('08:00');
+                  setShowTime(true);
                 }}
-                className={`event-modal-time-toggle px-3 py-1 text-xs font-bold rounded transition-colors ${
-                  showTime 
-                    ? 'is-active text-white'
-                    : `${theme.textMuted} border ${theme.border} hover:opacity-80`
-                }`}
-                style={{ backgroundColor: showTime ? theme.accent : undefined }}
               >
-                {showTime ? '✓ Uhrzeit aktiv' : '+ Uhrzeiten angeben'}
+                Mit Uhrzeit
               </button>
             </div>
-
             {showTime && (
-              <div className={`event-modal-time-fields grid grid-cols-2 gap-3 p-3 rounded border border-dashed ${theme.border} ${theme.bgHeader}`}>
-                <div>
-                  <label className={`block text-xs font-semibold ${theme.textMuted} mb-1`}>Von</label>
+              <div className="event-time-fields">
+                <div className="event-field">
+                  <label htmlFor="event-start-time" className="event-label">Von</label>
                   <input
+                    id="event-start-time"
                     type="time"
                     value={startTime}
                     onChange={e => setStartTime(e.target.value)}
-                    className={`w-full px-2 py-1.5 border ${theme.border} ${theme.inputBg} ${theme.textMain} text-sm focus:outline-none`}
                   />
                 </div>
-                <div>
-                  <label className={`block text-xs font-semibold ${theme.textMuted} mb-1`}>Bis (optional)</label>
+                <div className="event-field">
+                  <label htmlFor="event-end-time" className="event-label">Bis</label>
                   <input
+                    id="event-end-time"
                     type="time"
                     value={endTime}
                     onChange={e => setEndTime(e.target.value)}
-                    className={`w-full px-2 py-1.5 border ${theme.border} ${theme.inputBg} ${theme.textMain} text-sm focus:outline-none`}
                   />
                 </div>
               </div>
             )}
           </div>
-          
-          <div className="event-field-card event-modal-fields event-modal-assignment grid grid-cols-2 gap-3">
-            <div>
-              <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Typ</label>
-              <select
-                value={type}
-                onChange={e => {
-                  const nextType = e.target.value;
-                  setType(nextType);
-                  const nextCategory = categories.find(category => category.id === nextType);
-                  if (nextCategory?.isPrivate) setCourseId(`PRIVATE:${nextCategory.id}`);
-                }}
-                className={`w-full px-3 py-1.5 border ${theme.border} ${theme.inputBg} ${theme.textMain} focus:outline-none`}
-              >
-                {categories.map(c => {
-                  if (c.locked && !isAdmin) return null;
-                  return (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  );
-                })}
-              </select>
+
+          <div className="event-grid-2 event-modal-assignment">
+            <div className="event-field">
+              <label htmlFor="event-type" className="event-label">Typ</label>
+              <div className="event-select">
+                <select
+                  id="event-type"
+                  value={type}
+                  onChange={e => {
+                    const nextType = e.target.value;
+                    setType(nextType);
+                    const nextCategory = categories.find(category => category.id === nextType);
+                    if (nextCategory?.isPrivate) setCourseId(`PRIVATE:${nextCategory.id}`);
+                  }}
+                >
+                  {categories.map(c => {
+                    if (c.locked && !isAdmin) return null;
+                    return (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    );
+                  })}
+                </select>
+                <ChevronDown size={16} aria-hidden="true" />
+              </div>
             </div>
-            <div>
-              <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Kurszuweisung</label>
-              <select
-                value={isPrivateCategory ? `PRIVATE:${privateCategory.id}` : courseId}
-                onChange={e => setCourseId(e.target.value)}
-                disabled={isPrivateCategory}
-                aria-describedby={isPrivateCategory ? 'private-course-hint' : undefined}
-                className={`w-full px-3 py-1.5 border ${theme.border} ${theme.inputBg} ${theme.textMain} focus:outline-none text-sm disabled:opacity-45 disabled:cursor-not-allowed`}
-              >
-                {isPrivateCategory ? (
-                  <option value={`PRIVATE:${privateCategory.id}`}>{privateCategory.name}</option>
-                ) : <>
-                  <option value="ALLGEMEIN">Allgemein (für alle)</option>
-                  {availableCourses.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.teacher})
-                    </option>
-                  ))}
-                </>}
-              </select>
-              {isPrivateCategory && <p id="private-course-hint" className={`mt-1 text-[11px] ${theme.textMuted}`}>Private Termine werden unter „{privateCategory.name}“ angezeigt.</p>}
+            <div className="event-field">
+              <label htmlFor="event-course" className="event-label">Kurs</label>
+              <div className="event-select">
+                <select
+                  id="event-course"
+                  value={isPrivateCategory ? `PRIVATE:${privateCategory.id}` : courseId}
+                  onChange={e => setCourseId(e.target.value)}
+                  disabled={isPrivateCategory}
+                >
+                  {isPrivateCategory ? (
+                    <option value={`PRIVATE:${privateCategory.id}`}>{privateCategory.name}</option>
+                  ) : <>
+                    <option value="ALLGEMEIN">Allgemein</option>
+                    {availableCourses.map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.teacher})
+                      </option>
+                    ))}
+                  </>}
+                </select>
+                <ChevronDown size={16} aria-hidden="true" />
+              </div>
             </div>
           </div>
 
-          <div className="event-field-card event-notes-field">
-            <label className={`block text-sm font-semibold ${theme.textMuted} mb-1`}>Notizen</label>
+          <div className="event-field">
+            <label htmlFor="event-description" className="event-label">Notizen</label>
             <textarea
+              id="event-description"
               value={description}
               onChange={e => setDescription(e.target.value)}
-              rows={2}
-              className={`w-full px-3 py-1.5 border ${theme.border} ${theme.inputBg} ${theme.textMain} focus:outline-none resize-none`}
+              rows={3}
+              placeholder="Beschreibung"
             />
           </div>
-          
-          <div className="event-field-card event-attachments-field">
-            <div className="flex items-center justify-between mb-1">
-              <label className={`text-sm font-semibold ${theme.textMuted}`}>Dateien hochladen</label>
-              <span className={`text-xs ${theme.textMuted}`}>max. 10 MB</span>
+
+          <div className="event-field">
+            <span className="event-label">Dateien</span>
+            <div className="event-upload-row">
+              <label
+                htmlFor={fileInputId}
+                className={`event-upload-zone ${isDraggingFiles ? 'is-dragging' : ''}`}
+                onDragOver={e => {
+                  e.preventDefault();
+                  setIsDraggingFiles(true);
+                }}
+                onDragLeave={() => setIsDraggingFiles(false)}
+                onDrop={handleFileDrop}
+              >
+                <input
+                  id={fileInputId}
+                  type="file"
+                  multiple
+                  onChange={handleFileUpload}
+                  className="event-file-input"
+                />
+                <Paperclip size={15} aria-hidden="true" />
+                <span>Datei anhängen</span>
+              </label>
+              <span className="event-field-hint">Max. 10 MB</span>
             </div>
-            <input 
-              type="file" 
-              multiple 
-              onChange={handleFileUpload} 
-              className={`w-full text-sm ${theme.textMain} file:mr-2 file:py-1 file:px-2 file:border-0 file:text-sm file:font-semibold file:bg-[${theme.accent}] file:text-white hover:file:opacity-80`} 
-              style={{ color: isDark ? '#eee' : '#333' }}
-            />
             {attachments.length > 0 && (
-              <div className="mt-2 space-y-1">
+              <div className="event-attachment-list">
                 {attachments.map(att => (
-                  <div key={att.id} className={`flex items-center justify-between text-xs p-1.5 border ${theme.border} ${theme.bgHeader} rounded`}>
-                    <span 
-                      className={`truncate cursor-pointer hover:underline ${theme.textMain}`} 
+                  <div key={att.id} className="event-attachment-item">
+                    <button
+                      type="button"
+                      className="event-attachment-name"
                       onClick={() => downloadAttachment(att)}
+                      title={att.filename}
                     >
-                      {att.filename}
-                    </span>
-                    <button 
-                      type="button" 
+                      <span>{att.filename}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="event-attachment-remove"
                       onClick={() => removeAttachment(att.id)}
-                      className="event-attachment-remove ml-2 font-bold"
+                      aria-label={`Anhang ${att.filename} entfernen`}
                     >
-                      &times;
+                      <X size={14} aria-hidden="true" />
                     </button>
                   </div>
                 ))}
@@ -525,7 +567,7 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
             )}
           </div>
 
-          <div className={`event-modal-actions flex items-center justify-between pt-2 mt-4 border-t ${theme.border}`}>
+          <div className="event-modal-actions">
             {onDelete ? (
               <button
                 type="button"
@@ -536,25 +578,21 @@ export default function EventModal({ isOpen, onClose, onSave, onDelete, initialD
                     setShowDeleteConfirm(true);
                   }
                 }}
-                className={`event-modal-delete px-3 py-2 text-sm font-semibold rounded ${showDeleteConfirm ? 'is-confirming' : ''}`}
+                className={`event-modal-delete ${showDeleteConfirm ? 'is-confirming' : ''}`}
               >
                 {showDeleteConfirm ? 'Wirklich löschen?' : 'Löschen'}
               </button>
-            ) : <div></div>}
-            
-            <div className="flex gap-2">
+            ) : <span className="event-modal-action-spacer" />}
+
+            <div className="event-modal-action-group">
               <button
                 type="button"
                 onClick={event ? () => setIsViewMode(true) : onClose}
-                className={`event-modal-secondary px-4 py-1.5 text-sm font-semibold ${theme.textMuted} border ${theme.border} hover:opacity-80 transition-colors rounded`}
+                className="event-modal-secondary"
               >
                 Abbrechen
               </button>
-              <button
-                type="submit"
-                className="event-modal-primary px-4 py-1.5 text-sm font-semibold text-white transition-colors rounded"
-                style={{ backgroundColor: theme.accent }}
-              >
+              <button type="submit" className="event-modal-primary">
                 Speichern
               </button>
             </div>

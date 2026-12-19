@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import mysql from 'mysql2/promise';
 import argon2 from 'argon2';
+import { notificationAppliesAtFromEventKey } from './notifications.ts';
 import type { SavedPlanFilter } from './types.ts';
 
 export const LOGIN_WINDOW_MS = 15 * 60_000;
@@ -553,7 +554,7 @@ export class AccountStore {
       CREATE TABLE IF NOT EXISTS vp_only_sessions(token_hash TEXT PRIMARY KEY,username TEXT NOT NULL COLLATE NOCASE REFERENCES vp_only_users(username) ON DELETE CASCADE,csrf_token TEXT NOT NULL,expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS login_attempts(id INTEGER PRIMARY KEY,username TEXT NOT NULL,ip_address TEXT NOT NULL,attempted_at TEXT NOT NULL,successful INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_login_attempts_lookup ON login_attempts(username,ip_address,attempted_at);
-      CREATE TABLE IF NOT EXISTS notification_deliveries(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,event_key TEXT NOT NULL,delivered_at TEXT NOT NULL,deleted_at TEXT DEFAULT NULL,PRIMARY KEY(user_id,event_key));
+      CREATE TABLE IF NOT EXISTS notification_deliveries(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,event_key TEXT NOT NULL,delivered_at TEXT NOT NULL,applies_at TEXT DEFAULT NULL,deleted_at TEXT DEFAULT NULL,PRIMARY KEY(user_id,event_key));
       CREATE TABLE IF NOT EXISTS user_event_completions(username TEXT NOT NULL COLLATE NOCASE,event_id TEXT NOT NULL,PRIMARY KEY(username,event_id));
       CREATE TABLE IF NOT EXISTS calendar_users(username TEXT PRIMARY KEY COLLATE NOCASE,courses TEXT NOT NULL DEFAULT '[]',pin TEXT DEFAULT NULL,preferences TEXT NOT NULL DEFAULT '{}',status TEXT NOT NULL DEFAULT 'ACTIVE',info_acknowledged INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS calendar_events(id TEXT PRIMARY KEY,title TEXT NOT NULL,date TEXT NOT NULL,end_date TEXT DEFAULT NULL,start_time TEXT DEFAULT NULL,end_time TEXT DEFAULT NULL,course_id TEXT NOT NULL,type TEXT NOT NULL,description TEXT DEFAULT '',author TEXT DEFAULT '',deleted_at TEXT DEFAULT NULL);
@@ -574,10 +575,17 @@ export class AccountStore {
       this.addSqliteColumn(db, 'calendar_events', 'description', "TEXT DEFAULT ''");
       this.addSqliteColumn(db, 'calendar_events', 'author', "TEXT DEFAULT ''");
       this.addSqliteColumn(db, 'calendar_events', 'deleted_at', 'TEXT DEFAULT NULL');
+      this.addSqliteColumn(db, 'notification_deliveries', 'applies_at', 'TEXT DEFAULT NULL');
       this.addSqliteColumn(db, 'notification_deliveries', 'deleted_at', 'TEXT DEFAULT NULL');
       this.addSqliteColumn(db, 'vp_only_users', 'must_change_pin', 'INTEGER NOT NULL DEFAULT 1');
       this.addSqliteColumn(db, 'vp_only_users', 'info_acknowledged', 'INTEGER NOT NULL DEFAULT 0');
       this.addSqliteColumn(db, 'vp_only_users', 'display_preferences', "TEXT NOT NULL DEFAULT '{}'");
+      const missingAppliesAt = db.prepare("SELECT user_id,event_key FROM notification_deliveries WHERE applies_at IS NULL AND deleted_at IS NULL").all();
+      const updateAppliesAt = db.prepare("UPDATE notification_deliveries SET applies_at=? WHERE user_id=? AND event_key=? AND applies_at IS NULL");
+      for (const row of missingAppliesAt) {
+        const appliesAt = typeof row.event_key === 'string' ? notificationAppliesAtFromEventKey(row.event_key) : null;
+        if (appliesAt) updateAppliesAt.run(appliesAt.toISOString(), row.user_id as number | bigint, row.event_key as string);
+      }
       const oldFilterSlots = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='user_saved_plan_filters'").get();
       if (oldFilterSlots) {
         db.exec(`INSERT OR IGNORE INTO user_named_plan_filters(user_id,name,class_name,subject_keys_json)
@@ -611,7 +619,7 @@ export class AccountStore {
       `CREATE TABLE IF NOT EXISTS vp_only_users(username VARCHAR(64) PRIMARY KEY,user_id BIGINT NOT NULL UNIQUE,pin_hash VARCHAR(255) NOT NULL,active TINYINT(1) NOT NULL DEFAULT 1,must_change_pin TINYINT(1) NOT NULL DEFAULT 1,info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,display_preferences LONGTEXT NOT NULL DEFAULT '{}',created_by VARCHAR(64) NOT NULL,created_at VARCHAR(40) NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_only_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_vp_only_sessions_user(username),FOREIGN KEY(username) REFERENCES vp_only_users(username) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       `CREATE TABLE IF NOT EXISTS vp_login_attempts(id BIGINT AUTO_INCREMENT PRIMARY KEY,username VARCHAR(64) NOT NULL,ip_address VARCHAR(64) NOT NULL,attempted_at VARCHAR(40) NOT NULL,successful TINYINT(1) NOT NULL,INDEX idx_vp_login_attempts_lookup(username,ip_address,attempted_at),INDEX idx_vp_login_attempts_expiry(attempted_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_notification_deliveries(user_id BIGINT NOT NULL,event_key VARCHAR(255) NOT NULL,delivered_at VARCHAR(40) NOT NULL,deleted_at VARCHAR(40) DEFAULT NULL,PRIMARY KEY(user_id,event_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS vp_notification_deliveries(user_id BIGINT NOT NULL,event_key VARCHAR(255) NOT NULL,delivered_at VARCHAR(40) NOT NULL,applies_at VARCHAR(40) DEFAULT NULL,deleted_at VARCHAR(40) DEFAULT NULL,PRIMARY KEY(user_id,event_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     ];
     for (const statement of statements) await connection.exec(statement);
     const oldFilterSlots = await connection.query("SHOW TABLES LIKE 'vp_user_saved_plan_filters'");
@@ -625,7 +633,17 @@ export class AccountStore {
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN must_change_pin TINYINT(1) NOT NULL DEFAULT 1"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN info_acknowledged TINYINT(1) NOT NULL DEFAULT 0"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN display_preferences LONGTEXT NOT NULL DEFAULT '{}'"));
+    await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_notification_deliveries ADD COLUMN applies_at VARCHAR(40) DEFAULT NULL"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_notification_deliveries ADD COLUMN deleted_at VARCHAR(40) DEFAULT NULL"));
+    const missingAppliesAt = await connection.query("SELECT user_id,event_key FROM vp_notification_deliveries WHERE applies_at IS NULL AND deleted_at IS NULL");
+    for (const row of missingAppliesAt.rows) {
+      const eventKey = asString(row.event_key);
+      const appliesAt = eventKey ? notificationAppliesAtFromEventKey(eventKey) : null;
+      if (appliesAt) await connection.query(
+        "UPDATE vp_notification_deliveries SET applies_at=? WHERE user_id=? AND event_key=? AND applies_at IS NULL",
+        [appliesAt.toISOString(), row.user_id, eventKey],
+      );
+    }
     await ignoreMissingOrDuplicateMysqlCalendarColumn(connection.query("ALTER TABLE users ADD COLUMN class_name VARCHAR(64) NOT NULL DEFAULT '11'"));
     await ignoreMissingMysqlCalendarTables(connection.query("INSERT IGNORE INTO vp_only_users(username,user_id,pin_hash,active,must_change_pin,info_acknowledged,created_by,created_at) SELECT LOWER(v.username),v.id,v.pin_hash,v.active,0,0,'migration',v.created_at FROM vp_users v LEFT JOIN users u ON LOWER(u.username)=LOWER(v.username) WHERE u.username IS NULL AND v.pin_hash<>''"));
     await ignoreMissingMysqlCalendarTables(connection.query("UPDATE vp_users v INNER JOIN users u ON LOWER(u.username)=LOWER(v.username) SET v.pin_hash='' WHERE v.pin_hash<>''"));
@@ -1564,9 +1582,14 @@ export class AccountStore {
     return this.withConnection(async db => (await db.query('SELECT 1 AS found FROM user_event_completions WHERE LOWER(username)=LOWER(?) AND event_id=?', [username, eventId])).rows.length > 0);
   }
 
-  async markDeliveryOnce(userId: number, eventKey: string): Promise<boolean> {
+  async markDeliveryOnce(userId: number, eventKey: string, appliesAt?: Date): Promise<boolean> {
     try {
-      await this.withConnection(async db => { await db.query(`INSERT INTO ${this.table('deliveries')}(user_id,event_key,delivered_at) VALUES(?,?,?)`, [userId, eventKey, dbTime()]); });
+      await this.withConnection(async db => {
+        await db.query(
+          `INSERT INTO ${this.table('deliveries')}(user_id,event_key,delivered_at,applies_at) VALUES(?,?,?,?)`,
+          [userId, eventKey, dbTime(), dbTime(appliesAt ?? new Date())],
+        );
+      });
       return true;
     } catch (error) {
       if (isIntegrityError(error)) return false;
@@ -1594,18 +1617,16 @@ export class AccountStore {
              FROM notification_deliveries delivery
              JOIN users profile ON profile.id=delivery.user_id
              LEFT JOIN vp_only_users only_user ON only_user.user_id=profile.id
-             WHERE delivery.deleted_at IS NULL AND delivery.delivered_at<=?
-               AND profile.active=1 AND (only_user.username IS NULL OR only_user.active=1)
-             ORDER BY delivery.delivered_at ASC,profile.id ASC,delivery.event_key ASC LIMIT ?`
+             WHERE delivery.deleted_at IS NULL AND COALESCE(delivery.applies_at,delivery.delivered_at)<=?
+             ORDER BY COALESCE(delivery.applies_at,delivery.delivered_at) ASC,profile.id ASC,delivery.event_key ASC LIMIT ?`
           : `SELECT profile.*,delivery.event_key,
                IF(only_user.username IS NULL,0,1) AS vp_only,
                COALESCE(only_user.must_change_pin,0) AS must_change_pin
              FROM vp_notification_deliveries delivery
              JOIN vp_users profile ON profile.id=delivery.user_id
              LEFT JOIN vp_only_users only_user ON only_user.user_id=profile.id
-             WHERE delivery.deleted_at IS NULL AND delivery.delivered_at<=?
-               AND profile.active=1 AND (only_user.username IS NULL OR only_user.active=1)
-             ORDER BY delivery.delivered_at ASC,profile.id ASC,delivery.event_key ASC LIMIT ?`,
+             WHERE delivery.deleted_at IS NULL AND COALESCE(delivery.applies_at,delivery.delivered_at)<=?
+             ORDER BY COALESCE(delivery.applies_at,delivery.delivered_at) ASC,profile.id ASC,delivery.event_key ASC LIMIT ?`,
         [dbTime(cutoff), limit],
       );
       const candidates: Array<[User, string]> = [];

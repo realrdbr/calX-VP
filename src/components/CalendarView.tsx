@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo, useRef, MouseEvent, TouchEvent } from 're
 import { useNavigate } from 'react-router-dom';
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addDays, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, isSameWeek, getISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { getApiUrl, fetchEvents, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchAdmins, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
+import { getApiUrl, fetchEvents, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
 import { AppEvent, Course, COURSES, User, EventCategory } from '../types';
 import EventModal from './EventModal';
 import SettingsModal from './SettingsModal';
@@ -11,6 +11,7 @@ import AdminModal from './AdminModal';
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useAccountShell } from './AccountShell';
 import InfoModal from './InfoModal';
+import PageLegalFooter from './PageLegalFooter';
 
 interface Props {
   user: User;
@@ -76,8 +77,23 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const [adminMode, setAdminMode] = useState(false);
   const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
   const [edgeSwipePreview, setEdgeSwipePreview] = useState<{ edge: EdgeSwipeDirection; distance: number; armed: boolean } | null>(null);
-  const [compactDisplay, setCompactDisplay] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches);
+  const calendarRootRef = useRef<HTMLDivElement>(null);
+  const [compactDisplay, setCompactDisplay] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 942px)').matches);
   const edgeSwipeGesture = useRef<EdgeSwipeGesture | null>(null);
+
+  useEffect(() => {
+    const element = calendarRootRef.current;
+    if (!element) return;
+    const update = () => setCompactDisplay(element.clientWidth <= 942);
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(update);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
 
   const { preferences } = user;
   const accountBaseUrl = `/${encodeURIComponent(user.username)}`;
@@ -178,15 +194,8 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     }
   };
 
-  const checkAdmin = async () => {
-    try {
-      if (user.status === 'ADMIN' || user.isAdmin) {
-        setIsAdmin(true);
-        return;
-      }
-      const admins = await fetchAdmins();
-      setIsAdmin(admins.map((a: string) => a.toLowerCase()).includes(user.username.toLowerCase()));
-    } catch (e) {}
+  const checkAdmin = () => {
+    setIsAdmin(user.status === 'ADMIN' || user.isAdmin === true);
   };
 
   const loadAdminMode = async () => {
@@ -200,6 +209,11 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   };
 
   useEffect(() => {
+    if (!isAdmin) {
+      setAdminMode(false);
+      setAdminModeExpiresAt(null);
+      return;
+    }
     void loadAdminMode();
     const timer = window.setInterval(() => void loadAdminMode(), 15_000);
     const refreshOnFocus = () => {
@@ -210,7 +224,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshOnFocus);
     };
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     const onAdminModeChange = (event: Event) => {
@@ -235,14 +249,6 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     document.addEventListener('visibilitychange', endWhenHidden);
     return () => document.removeEventListener('visibilitychange', endWhenHidden);
   }, [adminMode]);
-
-  useEffect(() => {
-    const media = window.matchMedia('(max-width: 900px)');
-    const update = () => setCompactDisplay(media.matches);
-    update();
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, []);
 
   useEffect(() => {
     if (!adminMode) return;
@@ -634,7 +640,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const allDayHeight = Math.max(48, ...allDayBars.map(bar => (bar.lane + 1) * 44 + 8));
 
   return (
-    <div className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
+    <div ref={calendarRootRef} className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Main Content */}
       <div className={`${page === 'calendar' ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden' : 'hidden'}`}>
         <header className="page-header cal-page-header">
@@ -994,6 +1000,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
               </div>
             )}
           </div>
+          <PageLegalFooter themeMode={isDark ? 'dark' : 'light'} className="mobile-only" />
         </div>
       </div>
 

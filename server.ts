@@ -76,7 +76,16 @@ import {
   dbAddAdmin,
   dbRemoveAdmin
 } from './server/db';
-import { find_free_rooms_in_plan, get_room_plan_for_page, get_week_plans_for_page } from './server/vp/data';
+import {
+  get_free_rooms_cached,
+  get_free_rooms_for_date,
+  get_free_rooms_from_cache,
+  get_room_plan_for_page,
+  get_week_plans_for_page,
+  warm_free_room_caches_from_disk,
+} from './server/vp/data';
+import { buildFreeRoomDetails, findClassLessonRoomsInPlan, roomCategorySetsFromEnv } from './server/vp/roomCategories';
+import { responseCompression } from './server/responseCompression';
 import { lessonMatchesCourseIds, lessonMatchesSubjectKeys } from './server/vp/subjectFilter';
 import { monday } from './server/vp/date';
 
@@ -91,6 +100,20 @@ function sanitizeUser(user: any) {
 
 function validCalendarDate(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+}
+
+function requestCookieValue(header: string | undefined, name: string): string {
+  for (const part of (header ?? '').split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0 || part.slice(0, index).trim() !== name) continue;
+    const raw = part.slice(index + 1).trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return '';
 }
 
 function eventRetentionCutoff(): string {
@@ -246,6 +269,7 @@ async function startServer() {
     }
     next();
   });
+  app.use(responseCompression());
   if (vpEnabled) app.use(vpProxy.middleware);
   app.use(vpBootstrapProxy.middleware);
   if (vpEnabled || calendarEnabled) app.use(ntfyProxy.middleware);
@@ -1015,9 +1039,15 @@ async function startServer() {
   });
 
   app.post('/api/admin/users', requireElevatedAdmin, async (req, res) => {
-    const { username, pin, vpOnly, className } = req.body;
+    const { username, pin, vpOnly, className, status: requestedStatus } = req.body;
     const uname = String(username || '').trim();
     if (!uname) return res.status(400).json({ error: 'Username erforderlich' });
+    const allowedStatuses = ['ACTIVE', 'READ_ONLY', 'BLOCKED', 'VP_ONLY'];
+    if (requestedStatus !== undefined && !allowedStatuses.includes(requestedStatus)) {
+      return res.status(400).json({ error: 'Ungültiger Kontostatus.' });
+    }
+    const status = typeof requestedStatus === 'string' ? requestedStatus : (vpOnly ? 'VP_ONLY' : 'ACTIVE');
+    const isVpOnly = status === 'VP_ONLY';
     if (pin !== undefined && pin !== '' && (typeof pin !== 'string' || !/^\d{4}$/.test(pin))) {
       return res.status(400).json({ error: 'Die PIN muss leer sein oder exakt vier Ziffern enthalten.' });
     }
@@ -1034,7 +1064,7 @@ async function startServer() {
     if (isTeacher && (typeof pin !== 'string' || !/^\d{4}$/.test(pin))) {
       return res.status(400).json({ error: 'Lehreraccounts brauchen eine vierstellige Start-PIN.' });
     }
-    if (vpOnly) {
+    if (isVpOnly) {
       if (!pin) return res.status(400).json({ error: 'VP-only-Nutzer brauchen eine vierstellige Start-PIN.' });
       const ntfyUsername = `u_${crypto.randomBytes(12).toString('hex')}`;
       const ntfyPassword = crypto.randomBytes(32).toString('base64url');
@@ -1060,6 +1090,7 @@ async function startServer() {
     await dbSaveUser(uname.toLowerCase(), {
       courses: [],
       pin: pin || undefined,
+      status,
       className: String(className || process.env.VP_DEFAULT_CLASS || '11').trim(),
       preferences: {
         darkMode: false,
@@ -1071,7 +1102,7 @@ async function startServer() {
       }
     });
     if (isTeacher) await dbSetInfoAcknowledged(uname, false);
-    res.status(201).json({ success: true, username: uname.toLowerCase(), isTeacher });
+    res.status(201).json({ success: true, username: uname.toLowerCase(), isTeacher, status });
   });
 
   app.delete('/api/admin/users/:username', requireElevatedAdmin, async (req, res) => {
@@ -1215,25 +1246,74 @@ async function startServer() {
         return res.status(400).json({ error: 'Invalid date or hour.' });
       }
       let username = '';
+      let accountClass = '';
+      let vpOnlySession = false;
       for (const candidate of cookieTokens(req)) {
         const calendarUser = await getSessionUsername(candidate);
         if (calendarUser) {
           const calendarAccount = await dbGetUser(calendarUser);
-          if (calendarAccount && calendarAccount.status !== 'BLOCKED') { username = calendarUser; break; }
+          if (calendarAccount && calendarAccount.status !== 'BLOCKED') {
+            username = calendarUser;
+            accountClass = String(calendarAccount.className || '');
+            break;
+          }
         }
         const vpOnlyUser = await getVpOnlySessionUsername(candidate);
-        if (vpOnlyUser) { username = vpOnlyUser; break; }
+        if (vpOnlyUser) { username = vpOnlyUser; vpOnlySession = true; break; }
       }
       if (!username) return res.status(401).json({ error: 'Nicht authentifiziert.' });
       const routeUsername = (req as CalendarRequest).calendarPathUsername;
       if (routeUsername && routeUsername.toLowerCase() !== username.toLowerCase()) {
         return res.status(404).json({ error: 'Not Found' });
       }
-      const plan = await get_room_plan_for_page(date);
-      if (!plan) return res.status(404).json({ error: 'Für dieses Datum sind keine Raumdaten verfügbar.' });
-      const rooms = find_free_rooms_in_plan(plan, hour);
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ rooms: rooms.map(String) });
+      const account = await dbGetUser(username);
+      if (!accountClass) accountClass = String(account?.className || '');
+      const isVpOnly = vpOnlySession || account?.vpOnly === true;
+      const rooms = await get_free_rooms_for_date(date, hour);
+      if (!rooms) return res.status(404).json({ error: 'Für dieses Datum sind keine Raumdaten verfügbar.' });
+      const roomsByHour: Record<number, number[]> = { [hour]: rooms };
+      let plan: unknown = null;
+      try {
+        plan = await get_room_plan_for_page(date, false);
+      } catch {
+        plan = null;
+      }
+      if (plan) {
+        for (let period = hour + 1; period <= 8; period += 1) {
+          roomsByHour[period] = get_free_rooms_cached(date, period, plan);
+        }
+      } else {
+        for (let period = hour + 1; period <= 8; period += 1) {
+          const cached = get_free_rooms_from_cache(date, period);
+          if (cached) roomsByHour[period] = cached;
+        }
+      }
+      let nextLessonClass = accountClass;
+      let nextLessonFilter: { subjectKeys?: Set<string>; courseIds?: Set<string> } = {};
+      if (plan) {
+        if (isVpOnly) {
+          const userKey = username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user';
+          nextLessonClass = requestCookieValue(req.headers.cookie, `selected_class_${userKey}`)
+            || requestCookieValue(req.headers.cookie, 'selected_class')
+            || accountClass;
+          const subjectKeys = await dbGetVpSubjectKeys(username, nextLessonClass);
+          nextLessonFilter = { subjectKeys: new Set(subjectKeys ?? []) };
+        } else {
+          const userCourses = Array.isArray(account?.courses)
+            ? account.courses.map((value: unknown) => String(value ?? '').trim()).filter(Boolean)
+            : [];
+          nextLessonFilter = { courseIds: new Set(userCourses) };
+        }
+      }
+      const details = buildFreeRoomDetails({
+        freeRoomsByHour: roomsByHour,
+        selectedPeriod: hour,
+        categories: roomCategorySetsFromEnv(process.env),
+        nextLessonRooms: findClassLessonRoomsInPlan(plan, nextLessonClass, hour + 1, nextLessonFilter),
+      });
+      res.setHeader('Cache-Control', 'private, max-age=30, stale-while-revalidate=60');
+      res.setHeader('Vary', 'Cookie');
+      res.json({ rooms: details.map(detail => String(detail.room)), details });
     } catch (err) { console.error('Free rooms fetch failed:', err); res.status(502).json({ error: 'Service unreachable.' }); }
   });
 
@@ -1367,6 +1447,11 @@ async function startServer() {
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on ${HOST}:${PORT}`);
+    try {
+      warm_free_room_caches_from_disk();
+    } catch (error) {
+      console.warn('[vp-data] Freie-Räume-Cache konnte nicht vorbereitet werden:', error);
+    }
   });
   attachLocalProxyUpgrades(server, vpEnabled ? [vpProxy, ntfyProxy] : [], process.env.NODE_ENV === 'production');
 }

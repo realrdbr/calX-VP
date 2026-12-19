@@ -121,7 +121,7 @@ export function getAvailableTeachers(
       : typeof plan.datum === 'string' ? new Date(`${plan.datum.slice(0, 10)}T00:00:00`) : new Date();
     collect(plan, Number.isNaN(date.getTime()) ? new Date() : date);
   }
-  return [...teachers].filter(Boolean).sort((a, b) => a.localeCompare(b, 'de'));
+  return [...teachers].filter(Boolean).sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
 }
 
 export function collectTeacherLessons(

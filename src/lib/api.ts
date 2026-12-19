@@ -394,12 +394,18 @@ export async function adminUpdateUserStatus(username: string, status: 'ACTIVE' |
   return res.json();
 }
 
-export async function adminAddUser(username: string, pin?: string, adminToken?: string, vpOnly = false, className?: string) {
+export async function adminAddUser(
+  username: string,
+  pin?: string,
+  adminToken?: string,
+  status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY' = 'ACTIVE',
+  className?: string,
+) {
   const res = await fetch(`${getApiUrl()}/api/admin/users`, {
     method: 'POST',
     headers: getHeaders(adminToken),
     credentials: 'same-origin',
-    body: JSON.stringify({ username, pin, vpOnly, className })
+    body: JSON.stringify({ username, pin, status, vpOnly: status === 'VP_ONLY', className })
   });
   if (!res.ok) throw new Error(await readError(res, 'Benutzer konnte nicht angelegt werden.'));
   return res.json();
