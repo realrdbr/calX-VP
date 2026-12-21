@@ -308,6 +308,10 @@
 .vp-react-app .is-changed { color: var(--vp-danger); font-weight: 700; }
 .vp-react-app .is-cancelled { color: var(--vp-muted); text-decoration: line-through; text-decoration-color: var(--vp-danger); }
 .vp-react-app .is-teacher-cancelled { color: var(--vp-muted); text-decoration: line-through; text-decoration-color: var(--vp-danger); }
+.vp-react-app strong.course-color-mark { display: inline-block; min-width: 0; max-width: 100%; overflow-wrap: anywhere; background: var(--course-color); color: var(--course-color-ink); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.vp-lesson summary strong.course-color-mark { justify-self: start; padding: 1px 5px; border-radius: 5px; }
+.vp-react-app .course-color-mark.is-cancelled { opacity: .58; text-decoration-color: currentColor; }
+.vp-react-app .course-color-mark.is-changed { box-shadow: 0 0 0 1.5px var(--vp-danger); }
 .vp-m-info-inline { color: var(--vp-text); font-weight: 600; }
 .vp-cell-free { color: var(--vp-muted); font-size: 10.5px; font-weight: 600; }
 .vp-cell-free-rooms { margin-top: 2px; }
@@ -636,6 +640,7 @@
   .vp-m-main { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
   .vp-m-subj { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .vp-m-subj strong { font-size: 16.5px; font-weight: 700; line-height: 1.2; }
+  .vp-m-subj strong.course-color-mark { padding: 2px 8px; border-radius: 7px; line-height: 1.2; }
   .vp-m-main small { overflow: hidden; color: var(--vp-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
   .vp-m-meta { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
   .vp-m-meta > span { overflow: hidden; text-overflow: ellipsis; }
@@ -943,4 +948,49 @@
   .vp-free-room-actions { flex-direction: column; }
   .vp-card .vp-free-room-actions .vp-free-room-refresh,
   .vp-card .vp-free-room-actions .vp-free-room-back { flex: none; width: 100%; }
+}
+
+/* Filter presets in the substitution plan */
+.vp-filter-tools { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.vp-preset-control { display: inline-flex; min-width: 0; align-items: stretch; border: 1px solid var(--vp-border); border-radius: 999px; background: var(--vp-surface); transition: border-color .15s ease, box-shadow .15s ease; }
+.vp-preset-control:hover { border-color: color-mix(in srgb, var(--vp-accent) 45%, var(--vp-border)); }
+.vp-preset-control:focus-within { border-color: var(--vp-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--vp-accent) 14%, transparent); }
+.vp-react-app .vp-preset-delete-button { display: grid; width: 34px; min-height: 38px; flex: none; align-self: stretch; place-items: center; padding: 0 !important; border: 0 !important; border-right: 1px solid var(--vp-border) !important; border-radius: 999px 0 0 999px !important; background: transparent !important; color: var(--vp-muted) !important; box-shadow: none !important; cursor: pointer; }
+.vp-react-app .vp-preset-delete-button:hover:not(:disabled), .vp-react-app .vp-preset-delete-button:focus-visible { border-color: color-mix(in srgb, var(--vp-danger) 35%, var(--vp-border)) !important; background: color-mix(in srgb, var(--vp-danger) 10%, var(--vp-surface)) !important; color: var(--vp-danger) !important; outline: none; }
+.vp-preset-delete-button svg { width: 16px; height: 16px; }
+.vp-preset-select { position: relative; display: inline-flex; min-width: 0; align-items: center; }
+.vp-preset-select select { max-width: 190px; min-height: 38px; appearance: none; padding: 0 30px 0 13px; border: 0; border-radius: 999px; background: transparent; color: var(--vp-text); font: inherit; font-size: 12.5px; font-weight: 700; text-overflow: ellipsis; cursor: pointer; }
+.vp-preset-select select:hover { color: var(--vp-accent); }
+.vp-preset-select select:focus-visible { outline: none; }
+.vp-preset-select svg { position: absolute; right: 9px; width: 15px; height: 15px; color: var(--vp-muted); pointer-events: none; }
+.vp-preset-active-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--vp-accent) 35%, var(--vp-border)); border-radius: 12px; background: color-mix(in srgb, var(--vp-accent) 7%, var(--vp-surface)); color: var(--vp-text); font-size: 12px; line-height: 1.4; }
+.vp-react-app .vp-preset-active-note .vp-preset-delete { align-self: center; color: var(--vp-danger); }
+.vp-preset-dialog-backdrop { position: fixed; z-index: 70; inset: 0; display: grid; place-items: center; padding: 16px; background: #0007; backdrop-filter: blur(2px); }
+.vp-preset-dialog { display: grid; gap: 12px; width: min(100%, 400px); padding: 20px; border: 1px solid var(--vp-border); border-radius: 20px; background: var(--vp-surface); color: var(--vp-text); box-shadow: 0 20px 60px #0004; }
+.vp-preset-dialog h2, .vp-preset-dialog p { margin: 0; }
+.vp-preset-dialog h2 { font-size: 18px; }
+.vp-preset-dialog > p { color: var(--vp-muted); font-size: 12.5px; line-height: 1.45; }
+.vp-preset-dialog form { display: grid; gap: 12px; }
+.vp-preset-dialog label { display: grid; gap: 6px; color: var(--vp-muted); font-size: 11px; font-weight: 750; }
+.vp-preset-dialog input { box-sizing: border-box; width: 100%; min-height: 42px; padding: 8px 11px; border: 1px solid var(--vp-border); border-radius: 10px; background: var(--vp-bg); color: var(--vp-text); font: inherit; font-size: 14px; }
+.vp-preset-dialog input:focus-visible { border-color: var(--vp-accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--vp-accent) 16%, transparent); }
+.vp-preset-dialog .vp-preset-dialog-error { color: var(--vp-danger); font-size: 12px; font-weight: 650; }
+.vp-preset-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.vp-react-app .vp-preset-dialog-actions button { min-height: 38px !important; padding: 0 16px !important; border: 2px solid var(--vp-border) !important; border-radius: 999px !important; background: var(--vp-bg) !important; color: var(--vp-text) !important; box-shadow: none !important; font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.vp-react-app .vp-preset-dialog-actions button[type="submit"] { border-color: var(--vp-accent) !important; background: var(--vp-accent) !important; color: #fff !important; }
+.vp-react-app .vp-preset-dialog-actions button.is-danger { border-color: var(--vp-danger) !important; background: var(--vp-danger) !important; color: #fff !important; }
+.vp-react-app .vp-preset-dialog-actions button:disabled { opacity: .6; cursor: not-allowed; }
+@container account-content (max-width: 760px) {
+  .vp-filter-bar { gap: 6px; }
+  .vp-filter-tools { gap: 5px; }
+  .vp-preset-select select { max-width: 124px; min-height: 34px; padding: 0 24px 0 9px; font-size: 11px; }
+  .vp-preset-select svg { right: 7px; width: 13px; height: 13px; }
+  .vp-react-app .vp-preset-delete-button { width: 30px; min-height: 34px; }
+  .vp-preset-delete-button svg { width: 14px; height: 14px; }
+  .vp-react-app .vp-filter-settings { width: 36px; height: 36px; min-height: 36px; }
+  .vp-react-app .vp-filter-switch button { padding: 0 9px !important; font-size: 11px; }
+}
+@container account-content (max-width: 380px) {
+  .vp-preset-select select { max-width: 96px; padding-left: 8px; font-size: 10.5px; }
+  .vp-preset-control.has-delete .vp-preset-select select { max-width: 84px; }
 }

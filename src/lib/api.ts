@@ -1,7 +1,54 @@
 import { normalizeUsernameRoute } from '../../server/usernameRoute';
 
 const calendarEventsCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
+const calendarCategoriesCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
 const CALENDAR_EVENTS_CACHE_MS = 20_000;
+const CALENDAR_CATEGORIES_CACHE_MS = 60_000;
+const CALENDAR_EVENTS_STORAGE_PREFIX = 'calle.calendar.events.v1:';
+const CALENDAR_EVENTS_STORED_DISPLAY_MS = 30 * 60 * 1000;
+const CURRENT_SESSION_CACHE_MS = 5000;
+let currentSessionCache: { at: number; value: unknown } | null = null;
+
+export function invalidateCurrentSessionCache(): void {
+  currentSessionCache = null;
+}
+
+function readStoredCalendarEvents(url: string): { at: number; etag?: string; value: unknown } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(CALENDAR_EVENTS_STORAGE_PREFIX + url);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const entry = parsed as Record<string, unknown>;
+    if (typeof entry.at !== 'number' || !Array.isArray(entry.value)) return null;
+    if (Date.now() - entry.at > CALENDAR_EVENTS_STORED_DISPLAY_MS) {
+      window.sessionStorage.removeItem(CALENDAR_EVENTS_STORAGE_PREFIX + url);
+      return null;
+    }
+    return { at: entry.at, etag: typeof entry.etag === 'string' ? entry.etag : undefined, value: entry.value };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredCalendarEvents(url: string, entry: { at: number; etag?: string; value: unknown }): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(CALENDAR_EVENTS_STORAGE_PREFIX + url, JSON.stringify(entry));
+  } catch {
+    // Storage unavailable or full: the in-memory cache still works.
+  }
+}
+
+function removeStoredCalendarEvents(url: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(CALENDAR_EVENTS_STORAGE_PREFIX + url);
+  } catch {
+    // Storage unavailable.
+  }
+}
 
 export function getApiUrl(pathname = typeof window === 'undefined' ? '/' : window.location.pathname): string {
   const calendarRoute = normalizeUsernameRoute(pathname, 'calendar');
@@ -64,9 +111,14 @@ export async function fetchLoginLockSeconds(): Promise<number> {
 }
 
 export async function fetchCurrentSession() {
+  if (currentSessionCache && Date.now() - currentSessionCache.at < CURRENT_SESSION_CACHE_MS) {
+    return currentSessionCache.value;
+  }
   const res = await fetch(`${getApiUrl()}/api/session`, { headers: getHeaders(), credentials: 'same-origin' });
   if (!res.ok) return null;
-  return res.json();
+  const value = await res.json();
+  currentSessionCache = { at: Date.now(), value };
+  return value;
 }
 
 export async function hasActiveSession(): Promise<boolean> {
@@ -79,6 +131,7 @@ export async function hasActiveSession(): Promise<boolean> {
 }
 
 export async function logoutSession() {
+  invalidateCurrentSessionCache();
   await fetch(`${getApiUrl()}/api/logout`, { method: 'POST', headers: getHeaders(), credentials: 'same-origin' });
 }
 
@@ -114,6 +167,7 @@ export async function loginUser(username: string, pin?: string) {
     throw new ApiError(error.error || 'Login failed', retryAfter);
   }
   const data = await res.json();
+  invalidateCurrentSessionCache();
   return data;
 }
 
@@ -130,6 +184,7 @@ export async function loginVpUser(username: string, pin?: string) {
     const retryAfter = Number(error.retryAfter || res.headers.get('Retry-After')) || undefined;
     throw new ApiError(error.error || 'Anmeldung am Vertretungsplan fehlgeschlagen', retryAfter);
   }
+  invalidateCurrentSessionCache();
   return res.json() as Promise<{ user: { username: string }; sessionToken?: string }>;
 }
 
@@ -144,6 +199,7 @@ export async function loginWithSessionToken(username: string, sessionToken: stri
     throw new Error(error.error || 'Session ungültig');
   }
   const data = await res.json();
+  invalidateCurrentSessionCache();
   return data;
 }
 
@@ -179,16 +235,43 @@ export async function uploadFile(filename: string, mimeType: string, data: strin
   return res.json();
 }
 
+export function getCachedCalendarEvents(): unknown[] | null {
+  const url = `${getApiUrl()}/api/events`;
+  const memory = calendarEventsCache.get(url);
+  if (memory?.value !== undefined) return memory.value as unknown[];
+  const stored = readStoredCalendarEvents(url);
+  if (!stored) return null;
+  calendarEventsCache.set(url, { value: stored.value, savedAt: stored.at });
+  return stored.value as unknown[];
+}
+
 export async function fetchEvents() {
   const url = `${getApiUrl()}/api/events`;
   const cached = calendarEventsCache.get(url);
   if (cached?.value !== undefined && Date.now() - cached.savedAt < CALENDAR_EVENTS_CACHE_MS) return cached.value;
   if (cached?.pending) return cached.pending;
+  const stored = cached?.value === undefined ? readStoredCalendarEvents(url) : null;
   const entry = cached ?? { savedAt: 0 };
   const pending = (async () => {
-    const res = await fetch(url, { headers: getHeaders() });
-    if (!res.ok) throw new Error((await res.json()).error || 'Termine konnten nicht geladen werden.');
-    return res.json();
+    try {
+      const headers: Record<string, string> = { ...getHeaders() };
+      if (stored?.etag) headers['If-None-Match'] = stored.etag;
+      const res = await fetch(url, { headers });
+      if (res.status === 304 && stored) {
+        writeStoredCalendarEvents(url, { at: Date.now(), etag: stored.etag, value: stored.value });
+        return stored.value;
+      }
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.error || 'Termine konnten nicht geladen werden.');
+      }
+      const value = await res.json();
+      writeStoredCalendarEvents(url, { at: Date.now(), etag: res.headers.get('ETag') ?? undefined, value });
+      return value;
+    } catch (error) {
+      if (stored) return stored.value;
+      throw error;
+    }
   })();
   entry.pending = pending;
   calendarEventsCache.set(url, entry);
@@ -213,7 +296,9 @@ export function hasFreshCalendarEventsCache(): boolean {
 }
 
 export function invalidateCalendarEventsCache(): void {
-  calendarEventsCache.delete(`${getApiUrl()}/api/events`);
+  const url = `${getApiUrl()}/api/events`;
+  calendarEventsCache.delete(url);
+  removeStoredCalendarEvents(url);
 }
 
 export async function createEvent(eventData: any) {
@@ -443,8 +528,38 @@ export async function adminSetUserPin(username: string, pin: string, adminToken?
 }
 
 export async function fetchCategories() {
-  const res = await fetch(`${getApiUrl()}/api/categories`, { headers: getHeaders() });
-  return res.json();
+  const url = `${getApiUrl()}/api/categories`;
+  const cached = calendarCategoriesCache.get(url);
+  if (cached?.value !== undefined && Date.now() - cached.savedAt < CALENDAR_CATEGORIES_CACHE_MS) return cached.value;
+  if (cached?.pending) return cached.pending;
+  const entry = cached ?? { savedAt: 0 };
+  const pending = (async () => {
+    const res = await fetch(url, { headers: getHeaders() });
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.error || 'Kategorien konnten nicht geladen werden.');
+    }
+    return res.json();
+  })();
+  entry.pending = pending;
+  calendarCategoriesCache.set(url, entry);
+  try {
+    const value = await pending;
+    if (entry.pending === pending) {
+      entry.value = value;
+      entry.savedAt = Date.now();
+      delete entry.pending;
+    }
+    while (calendarCategoriesCache.size > 8) calendarCategoriesCache.delete(calendarCategoriesCache.keys().next().value!);
+    return value;
+  } catch (error) {
+    if (entry.pending === pending) calendarCategoriesCache.delete(url);
+    throw error;
+  }
+}
+
+function invalidateCalendarCategoriesCache(): void {
+  calendarCategoriesCache.delete(`${getApiUrl()}/api/categories`);
 }
 
 export async function createPrivateCategory(name: string, color: string) {
@@ -453,6 +568,7 @@ export async function createPrivateCategory(name: string, color: string) {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Kategorie konnte nicht erstellt werden.');
+  invalidateCalendarCategoriesCache();
   return data;
 }
 
@@ -462,6 +578,7 @@ export async function deletePrivateCategory(id: string) {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Kategorie konnte nicht gelöscht werden.');
+  invalidateCalendarCategoriesCache();
   return data;
 }
 
@@ -474,6 +591,7 @@ export async function saveCategory(category: { id?: string; name: string; color:
       body: JSON.stringify(category),
     });
     if (!res.ok) throw new Error(await readError(res, 'Kategorie konnte nicht gespeichert werden.'));
+    invalidateCalendarCategoriesCache();
     return res.json();
   }
   const res = await fetch(`${getApiUrl()}/api/categories`, {
@@ -483,6 +601,7 @@ export async function saveCategory(category: { id?: string; name: string; color:
     body: JSON.stringify(category),
   });
   if (!res.ok) throw new Error(await readError(res, 'Kategorie konnte nicht gespeichert werden.'));
+  invalidateCalendarCategoriesCache();
   return res.json();
 }
 
@@ -493,6 +612,7 @@ export async function deleteCategory(id: string, adminToken?: string) {
     credentials: adminToken ? 'same-origin' : undefined,
   });
   if (!res.ok) throw new Error(await readError(res, 'Kategorie konnte nicht gelöscht werden.'));
+  invalidateCalendarCategoriesCache();
   return res.json();
 }
 
@@ -504,6 +624,7 @@ export async function reorderCategories(categoryIds: string[], adminToken?: stri
     body: JSON.stringify({ categoryIds }),
   });
   if (!res.ok) throw new Error(await readError(res, 'Kategorie-Reihenfolge konnte nicht gespeichert werden.'));
+  invalidateCalendarCategoriesCache();
   return res.json();
 }
 

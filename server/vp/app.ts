@@ -111,6 +111,7 @@ export interface VPStore {
   getSelectedTeachers(userId: number): Promise<readonly string[]>;
   getSubjectSelections(userId: number, defaultClass: string): Promise<[Record<string, Set<string>>, boolean]>;
   getCalendarCourseIds(username: string): Promise<Set<string>>;
+  getCalendarCourseColors?(username: string): Promise<Record<string, string>>;
   loadNotifySettings(userId: number): Promise<[NotifySettings, boolean]>;
   infoAcknowledged(username: string): boolean | Promise<boolean>;
   replaceSubjects(userId: number, subjectsByClass: Record<string, Set<string>>): void | Promise<void>;
@@ -1218,11 +1219,50 @@ export function createVpApp(dependencies: VPDependencies): Express {
       return;
     }
 
+    const adminFlags = session ? await getAdminFlags(request, session) : { is_admin: false, admin_mode: false };
+    const savedFilters = session && !adminFlags.admin_mode
+      ? await store.getSavedPlanFilters(session.user.id)
+      : [];
+    const presetCookie = session ? selectedPlanPresetCookieName(session.user.username) : null;
+    const manualFilterQuery = Object.hasOwn(query, 'fach') || Object.hasOwn(query, 'fach_clear');
+    const savedPresetName = session && presetCookie && !adminFlags.admin_mode ? cookies[presetCookie] : undefined;
+    let activePreset: SavedPlanFilter | null = null;
+    if (savedPresetName && presetCookie) {
+      const candidate = savedFilters.find((filter) => filter.name.toLocaleLowerCase('de') === savedPresetName.toLocaleLowerCase('de'));
+      const presetOptions = candidate ? data.subjectOptions(catalogPlans, candidate.class_name) : [];
+      const presetOptionKeys = new Set(presetOptions.map((option) => option.key));
+      const presetClassAvailable = candidate ? availableClassNames.includes(candidate.class_name) : false;
+      const explicitClassConflict = Boolean(explicitClass && candidate && explicitClass !== candidate.class_name);
+      if (!manualFilterQuery && !explicitClassConflict && candidate && presetClassAvailable
+        && candidate.subject_keys.every((key) => presetOptionKeys.has(key))) {
+        activePreset = candidate;
+        selectedClass = candidate.class_name;
+        headers.push(makeCookie(presetCookie, candidate.name));
+        if (selectedClass) headers.push(makeCookie(classCookie, selectedClass));
+      } else {
+        headers.push(makeCookie(presetCookie, '', { maxAge: 0 }));
+        if (!manualFilterQuery) {
+          const fallbackSubjectClass = candidate?.class_name ?? selectedClass;
+          if (fallbackSubjectClass) {
+            const staleSubjectCookie = `selected_subjects_${fallbackSubjectClass.replace(/[^\p{L}\p{N}_-]/gu, '')}`;
+            delete cookies[staleSubjectCookie];
+            headers.push(makeCookie(staleSubjectCookie, '', { maxAge: 0 }));
+          }
+        }
+      }
+    }
+
     const selectedSubjects: string[] = [];
     const subjectCookie = selectedClass
       ? `selected_subjects_${selectedClass.replace(/[^\p{L}\p{N}_-]/gu, '')}`
       : null;
-    if (selectedClass && session && catalogPlans !== undefined) {
+    if (activePreset && selectedClass) {
+      const labelsByKey = new Map(data.subjectOptions(catalogPlans, selectedClass).map((option) => [option.key, option.label]));
+      selectedSubjects.push(...activePreset.subject_keys.flatMap((key) => {
+        const label = labelsByKey.get(key);
+        return label === undefined ? [] : [label];
+      }));
+    } else if (selectedClass && session && catalogPlans !== undefined) {
       const currentOptions = data.subjectOptions(catalogPlans, selectedClass);
       const allowedKeys = new Set(currentOptions.map((option) => option.key));
       const [stored, hasStored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
@@ -1263,7 +1303,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       selectedSubjects.length = 0;
       if (subjectCookie) headers.push(makeCookie(subjectCookie, '', { maxAge: 0 }));
     }
-    if (selectedClass && (explicitClass || cookies[classCookie] || initialClassResolved)) {
+    if (!activePreset && selectedClass && (explicitClass || cookies[classCookie] || initialClassResolved)) {
       headers.push(makeCookie(classCookie, selectedClass));
     }
     if (selectedClass && subjectCookie && Object.hasOwn(query, 'fach')) {
@@ -1290,21 +1330,18 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
     }
 
-    const adminFlags = session ? await getAdminFlags(request, session) : { is_admin: false, admin_mode: false };
     const selectedSubjectKeys = selectedClass
       ? data.subjectOptions(catalogPlans, selectedClass)
         .filter((option) => selectedSubjects.includes(option.label))
         .map((option) => option.key)
       : [];
-    const savedFilters = session && !adminFlags.admin_mode
-      ? await store.getSavedPlanFilters(session.user.id)
-      : [];
     const selectedKeySet = new Set(selectedSubjectKeys);
-    const activeFilterName = selectedClass
+    const matchingFilterName = selectedClass
       ? savedFilters.find(filter => filter.class_name === selectedClass
         && filter.subject_keys.length === selectedKeySet.size
         && filter.subject_keys.every(key => selectedKeySet.has(key)))?.name ?? null
       : null;
+    const activeFilterName = activePreset?.name ?? matchingFilterName;
     const renderOptions: PlanPageOptions = {
       filters_active: !adminFlags.admin_mode,
       block_mode: blockMode,
@@ -1338,6 +1375,9 @@ export function createVpApp(dependencies: VPDependencies): Express {
         selectedDate: formatWeek(selectedDate),
         selectedClass,
         selectedSubjects,
+        selectedSubjectKeys,
+        savedFilters: savedFilters.map(filter => ({ name: filter.name, class_name: filter.class_name, subject_keys: [...filter.subject_keys] })),
+        activePresetName: activePreset?.name ?? null,
         availableClasses,
         subjectOptions: selectedClass ? data.subjectOptions(catalogPlans, selectedClass) : [],
         weekPlans: jsonSafe(shapeClassWeekPlans(pageData.weekPlans, selectedClass)),
@@ -1376,6 +1416,33 @@ export function createVpApp(dependencies: VPDependencies): Express {
     }
   };
 
+  // Credentials rarely change. Cache successful ntfy provisioning checks for a
+  // short time and deduplicate concurrent loads so the Mitteilungen page does
+  // not wait for an external provisioning request on every visit.
+  const readerCredentialChecks = new Map<string, number>();
+  const readerCredentialPending = new Map<string, Promise<void>>();
+  const READER_CREDENTIAL_CACHE_MS = 10 * 60 * 1000;
+  const ensureReaderCredentials = (user: VPUser): Promise<void> => {
+    const key = `${user.ntfy_topic}\u0000${user.ntfy_username}\u0000${user.ntfy_password}`;
+    if ((readerCredentialChecks.get(key) ?? 0) > Date.now()) return Promise.resolve();
+    const pending = readerCredentialPending.get(key);
+    if (pending) return pending;
+    const task = Promise.resolve()
+      .then(() => notifier.ensureReaderCredentials(user))
+      .then(() => {
+        const now = Date.now();
+        readerCredentialChecks.set(key, now + READER_CREDENTIAL_CACHE_MS);
+        if (readerCredentialChecks.size > 1000) {
+          for (const [entryKey, expiresAt] of readerCredentialChecks) {
+            if (expiresAt <= now) readerCredentialChecks.delete(entryKey);
+          }
+        }
+      })
+      .finally(() => { readerCredentialPending.delete(key); });
+    readerCredentialPending.set(key, task);
+    return task;
+  };
+
   const renderSubscriptions = async (
     response: Response,
     request: Request,
@@ -1385,12 +1452,10 @@ export function createVpApp(dependencies: VPDependencies): Express {
   ): Promise<void> => {
     const user = session.user;
     let error = result.error;
-    try {
-      await notifier.ensureReaderCredentials(user);
-    } catch (cause) {
+    const credentialsTask = ensureReaderCredentials(user).catch((cause: unknown) => {
       dependencies.logError?.(cause);
       error ??= 'Der persönliche ntfy-Zugang konnte noch nicht bereitgestellt werden. Bitte versuche es erneut.';
-    }
+    });
     let classOptions: readonly string[] = [];
     let teacherOptions: readonly string[] = [];
     let subjectOptionsByClass: Record<string, readonly SubjectOption[]> = {};
@@ -1400,20 +1465,39 @@ export function createVpApp(dependencies: VPDependencies): Express {
     let settings = defaultNotifySettings();
     let eventTypeOptions: readonly CalendarEventTypeOption[] = [];
     try {
-      const catalog = await data.getSubjectCatalogPlans();
+      const cachedCatalog = await data.getSubjectCatalogPlansForPage?.();
+      const catalog = Array.isArray(cachedCatalog) && cachedCatalog.length
+        ? cachedCatalog
+        : await data.getSubjectCatalogPlans();
       classOptions = data.availableClasses(catalog);
       teacherOptions = data.availableTeachers(catalog);
       subjectOptionsByClass = Object.fromEntries(classOptions.map((className) => [className, data.subjectOptions(catalog, className)]));
       let hasSelectedClasses = false;
-      [selectedClasses, hasSelectedClasses] = await store.getSelectedClasses(user.id, user.class_name);
-      selectedTeachers = await store.getSelectedTeachers(user.id);
+      let hasSubjects = false;
+      let hasSettings = false;
+      const [
+        selectedClassesState,
+        selectedTeachersState,
+        selectedSubjectsState,
+        settingsState,
+        eventTypesState,
+      ] = await Promise.all([
+        store.getSelectedClasses(user.id, user.class_name),
+        store.getSelectedTeachers(user.id),
+        store.getSubjectSelections(user.id, user.class_name),
+        store.loadNotifySettings(user.id),
+        user.vp_only ? Promise.resolve<readonly CalendarEventTypeOption[]>([]) : store.getCalendarEventTypes(user.username),
+      ]);
+      [selectedClasses, hasSelectedClasses] = selectedClassesState;
+      selectedTeachers = selectedTeachersState;
+      [selectedSubjectsByClass, hasSubjects] = selectedSubjectsState;
+      [settings, hasSettings] = settingsState;
+      eventTypeOptions = eventTypesState;
       const usernameTeacher = teacherOptions.find((name) => name.trim().toLowerCase() === user.username.trim().toLowerCase());
       if (usernameTeacher && !hasSelectedClasses && !selectedTeachers.length) {
         selectedClasses = [];
         selectedTeachers = [usernameTeacher];
       }
-      let hasSubjects = false;
-      [selectedSubjectsByClass, hasSubjects] = await store.getSubjectSelections(user.id, user.class_name);
       if (!hasSubjects) {
         const calendarCourses = await store.getCalendarCourseIds(user.username);
         selectedSubjectsByClass = {};
@@ -1422,9 +1506,6 @@ export function createVpApp(dependencies: VPDependencies): Express {
           selectedSubjectsByClass[className] = new Set([...calendarCourses].map(data.subjectKey).filter((key) => allowed.has(key)));
         }
       }
-      let hasSettings = false;
-      [settings, hasSettings] = await store.loadNotifySettings(user.id);
-      eventTypeOptions = user.vp_only ? [] : await store.getCalendarEventTypes(user.username);
       if (user.vp_only) {
         settings = { ...settings, calendar_notifications_enabled: false, calendar_notification_types: [] };
       } else if (!hasSettings && !settings.calendar_notification_types.length) {
@@ -1447,6 +1528,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       eventTypeOptions = [];
       error ??= `Kursliste konnte nicht geladen werden: ${exceptionText(cause)}`;
     }
+    await credentialsTask;
     if (asJson) {
       jsonResponse(response, {
         user: { username: user.username, className: user.class_name, vpOnly: user.vp_only },
@@ -1616,12 +1698,16 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
     }
     if (pathname === '/api/react/session') {
+      const courseColors = !session.user.vp_only && store.getCalendarCourseColors
+        ? await store.getCalendarCourseColors(session.user.username)
+        : null;
       jsonResponse(response, {
         user: {
           username: session.user.username,
           className: session.user.class_name,
           vpOnly: session.user.vp_only,
           displayPreferences: { vpBlockMode: session.user.vp_block_mode ?? true, vpShowTimes: session.user.vp_show_times ?? false },
+          ...(courseColors ? { courseColors } : {}),
         },
         csrfToken: session.csrf_token,
         infoAcknowledged: await store.infoAcknowledged(session.user.username),
@@ -2271,6 +2357,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       '/api/react/pin': '/pin-aendern',
       '/api/react/display-preferences': '/vp-display-preferences',
       '/api/react/plan-filters': '/plan-filters',
+      '/api/react/filter-preset': '/filter-preset',
       '/api/react/subscriptions': '/abos',
       '/api/react/subscriptions/test': '/abos/test',
     } as Record<string, string>)[requestedPath] : requestedPath;
@@ -2442,6 +2529,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     if (reactApi && requestedPath === '/api/react/plan-filters') {
       const className = first(dataForm, 'class_name').trim();
       const subjectKeys = [...new Set(dataForm.subject_key ?? [])];
+      const presetName = first(dataForm, 'preset_name').trim();
       if (!className || className.length > 64 || subjectKeys.length > 128 || subjectKeys.some(key => !key.startsWith('subject:') || key.length > 160)) {
         jsonResponse(response, { error: 'Ungültige Fachauswahl.' }, 400);
         return;
@@ -2454,20 +2542,180 @@ export function createVpApp(dependencies: VPDependencies): Express {
         return;
       }
       const selectedSubjects = subjectKeys.map(key => labelsByKey.get(key)!);
+      const userKey = session.user.username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user';
+      const classKey = className.replace(/[^\p{L}\p{N}_-]/gu, '');
+      const subjectCookie = `selected_subjects_${classKey}`;
+      const presetCookie = selectedPlanPresetCookieName(session.user.username);
+      const classCookies = [
+        makeCookie(`selected_class_${userKey}`, className),
+        makeCookie('selected_class', className),
+        makeCookie(subjectCookie, joinCookieList(selectedSubjects)),
+      ];
+      if (presetName) {
+        if (presetName.length > 32) {
+          jsonResponse(response, { error: 'Das Filter-Preset ist ungültig.' }, 400);
+          return;
+        }
+        const saved = await store.getSavedPlanFilters(session.user.id);
+        const preset = saved.find(filter => filter.name.toLocaleLowerCase('de') === presetName.toLocaleLowerCase('de'));
+        if (!preset) {
+          jsonResponse(response, { error: 'Das Filter-Preset wurde nicht gefunden.' }, 404);
+          return;
+        }
+        if (preset.class_name !== className) {
+          jsonResponse(response, { error: 'Die Klasse passt nicht zum aktiven Filter-Preset.' }, 400);
+          return;
+        }
+        await store.savePlanFilter(session.user.id, { name: preset.name, class_name: className, subject_keys: subjectKeys });
+        const updated = await store.getSavedPlanFilters(session.user.id);
+        jsonResponse(response, {
+          ok: true,
+          activePresetName: preset.name,
+          selectedSubjects,
+          savedFilters: updated.map(filter => ({ name: filter.name, class_name: filter.class_name, subject_keys: [...filter.subject_keys] })),
+        }, 200, [makeCookie(presetCookie, preset.name), ...classCookies]);
+        return;
+      }
       const [stored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
       stored[className] = new Set(subjectKeys);
       await store.replaceSubjects(session.user.id, stored);
       if (!session.user.vp_only) {
         await store.replaceCalendarCourseIds(session.user.username, new Set(subjectKeys.map(key => removePrefix(key, 'subject:'))));
       }
-      const userKey = session.user.username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user';
-      const classKey = className.replace(/[^\p{L}\p{N}_-]/gu, '');
-      const subjectCookie = `selected_subjects_${classKey}`;
-      jsonResponse(response, { ok: true, selectedSubjects }, 200, [
-        makeCookie(`selected_class_${userKey}`, className),
-        makeCookie('selected_class', className),
-        makeCookie(subjectCookie, joinCookieList(selectedSubjects)),
+      jsonResponse(response, { ok: true, activePresetName: null, selectedSubjects }, 200, [
+        makeCookie(presetCookie, '', { maxAge: 0 }),
+        ...classCookies,
       ]);
+      return;
+    }
+    if (reactApi && requestedPath === '/api/react/filter-preset') {
+      const intent = first(dataForm, 'intent');
+      const presetName = first(dataForm, 'preset_name').trim();
+      const className = first(dataForm, 'class_name').trim();
+      const catalog = await data.getSubjectCatalogPlansForPage?.() ?? await data.getSubjectCatalogPlans();
+      const availableClasses = new Set(data.availableClasses(catalog));
+      const userKey = session.user.username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user';
+      const presetCookie = selectedPlanPresetCookieName(session.user.username);
+      const classCookie = `selected_class_${userKey}`;
+      const subjectCookieFor = (name: string) => `selected_subjects_${name.replace(/[^\p{L}\p{N}_-]/gu, '')}`;
+      const serializeFilters = (filters: readonly SavedPlanFilter[]) => filters.map(filter => ({ name: filter.name, class_name: filter.class_name, subject_keys: [...filter.subject_keys] }));
+      if (intent === 'save') {
+        if (!presetName || presetName.length > 32) {
+          jsonResponse(response, { error: 'Der Preset-Name muss zwischen 1 und 32 Zeichen lang sein.' }, 400);
+          return;
+        }
+        if (presetName.toLocaleLowerCase('de') === 'standard') {
+          jsonResponse(response, { error: 'Der Name „Standard“ ist reserviert.' }, 400);
+          return;
+        }
+        if (!availableClasses.has(className)) {
+          jsonResponse(response, { error: 'Die ausgewählte Klasse ist im aktuellen Stundenplan nicht verfügbar.' }, 400);
+          return;
+        }
+        const allowedKeys = new Set(data.subjectOptions(catalog, className).map(option => option.key));
+        const subjectKeys = [...new Set(dataForm.subject_key ?? [])];
+        if (subjectKeys.length > 128 || subjectKeys.some(key => !allowedKeys.has(key))) {
+          jsonResponse(response, { error: 'Die Fachauswahl passt nicht zum aktuellen Stundenplan.' }, 400);
+          return;
+        }
+        const saved = await store.getSavedPlanFilters(session.user.id);
+        const existing = saved.find(filter => filter.name.toLocaleLowerCase('de') === presetName.toLocaleLowerCase('de'));
+        const finalName = existing?.name ?? presetName;
+        await store.savePlanFilter(session.user.id, { name: finalName, class_name: className, subject_keys: subjectKeys });
+        const updated = await store.getSavedPlanFilters(session.user.id);
+        const optionsByKey = new Map(data.subjectOptions(catalog, className).map(option => [option.key, option.label]));
+        const selectedSubjects = subjectKeys.flatMap(key => optionsByKey.has(key) ? [optionsByKey.get(key)!] : []);
+        jsonResponse(response, {
+          ok: true,
+          activePresetName: finalName,
+          selectedClass: className,
+          selectedSubjects,
+          savedFilters: serializeFilters(updated),
+        }, 200, [
+          makeCookie(presetCookie, finalName),
+          makeCookie(classCookie, className),
+          makeCookie('selected_class', className),
+          makeCookie(subjectCookieFor(className), joinCookieList(selectedSubjects)),
+        ]);
+        return;
+      }
+      if (intent === 'delete') {
+        if (!presetName || presetName.length > 32) {
+          jsonResponse(response, { error: 'Das Preset ist ungültig.' }, 400);
+          return;
+        }
+        const saved = await store.getSavedPlanFilters(session.user.id);
+        const existing = saved.find(filter => filter.name.toLocaleLowerCase('de') === presetName.toLocaleLowerCase('de'));
+        if (existing) await store.deletePlanFilter(session.user.id, existing.name);
+        const updated = await store.getSavedPlanFilters(session.user.id);
+        const cookiesToSet = [makeCookie(presetCookie, '', { maxAge: 0 })];
+        if (existing) cookiesToSet.push(makeCookie(subjectCookieFor(existing.class_name), '', { maxAge: 0 }));
+        jsonResponse(response, {
+          ok: true,
+          activePresetName: null,
+          savedFilters: serializeFilters(updated),
+        }, 200, cookiesToSet);
+        return;
+      }
+      if (intent === 'apply') {
+        if (!presetName || presetName.length > 32) {
+          jsonResponse(response, { error: 'Ungültige Filteraktion.' }, 400);
+          return;
+        }
+        const saved = (await store.getSavedPlanFilters(session.user.id))
+          .find(filter => filter.name.toLocaleLowerCase('de') === presetName.toLocaleLowerCase('de'));
+        if (!saved) {
+          jsonResponse(response, { error: 'Das Filter-Preset wurde nicht gefunden.' }, 404);
+          return;
+        }
+        if (!availableClasses.has(saved.class_name)) {
+          jsonResponse(response, { error: 'Die gespeicherte Klasse ist nicht mehr verfügbar. Bitte speichere das Filter-Preset erneut.' }, 409);
+          return;
+        }
+        const optionsByKey = new Map(data.subjectOptions(catalog, saved.class_name).map(option => [option.key, option.label]));
+        if (saved.subject_keys.some(key => !optionsByKey.has(key))) {
+          jsonResponse(response, { error: 'Gespeicherte Fächer sind nicht mehr verfügbar. Bitte speichere das Filter-Preset erneut.' }, 409);
+          return;
+        }
+        const selectedSubjects = saved.subject_keys.map(key => optionsByKey.get(key)!);
+        jsonResponse(response, {
+          ok: true,
+          activePresetName: saved.name,
+          selectedClass: saved.class_name,
+          selectedSubjects,
+          savedFilters: serializeFilters(await store.getSavedPlanFilters(session.user.id)),
+        }, 200, [
+          makeCookie(presetCookie, saved.name),
+          makeCookie(classCookie, saved.class_name),
+          makeCookie('selected_class', saved.class_name),
+          makeCookie(subjectCookieFor(saved.class_name), joinCookieList(selectedSubjects)),
+        ]);
+        return;
+      }
+      if (intent === 'standard') {
+        let targetClass = className || session.user.class_name;
+        if (!availableClasses.has(targetClass)) targetClass = data.availableClasses(catalog)[0] ?? session.user.class_name;
+        const optionsByKey = new Map(data.subjectOptions(catalog, targetClass).map(option => [option.key, option.label]));
+        const [stored, hasStored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
+        let keys: Set<string>;
+        if (hasStored) keys = new Set([...(stored[targetClass] ?? [])].filter(key => optionsByKey.has(key)));
+        else keys = new Set([...(await store.getCalendarCourseIds(session.user.username))].map(key => data.subjectKey(key)).filter(key => optionsByKey.has(key)));
+        const selectedSubjects = [...keys].flatMap(key => optionsByKey.has(key) ? [optionsByKey.get(key)!] : []);
+        jsonResponse(response, {
+          ok: true,
+          activePresetName: null,
+          selectedClass: targetClass,
+          selectedSubjects,
+          savedFilters: serializeFilters(await store.getSavedPlanFilters(session.user.id)),
+        }, 200, [
+          makeCookie(presetCookie, '', { maxAge: 0 }),
+          makeCookie(classCookie, targetClass),
+          makeCookie('selected_class', targetClass),
+          makeCookie(subjectCookieFor(targetClass), joinCookieList(selectedSubjects)),
+        ]);
+        return;
+      }
+      jsonResponse(response, { error: 'Ungültige Filteraktion.' }, 400);
       return;
     }
     if (pathname === '/filter-preset') {
@@ -2666,6 +2914,10 @@ export function createVpApp(dependencies: VPDependencies): Express {
 
 function selectedClassCookieName(username: string): string {
   return `selected_class_${username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user'}`;
+}
+
+function selectedPlanPresetCookieName(username: string): string {
+  return `selected_plan_preset_${username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user'}`;
 }
 
 function subjectKeysForClass(selections: Record<string, Set<string>>, className: string): Set<string> {

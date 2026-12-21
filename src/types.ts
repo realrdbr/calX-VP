@@ -23,6 +23,7 @@ export interface UserPreferences {
   colorSonstiges: string;
   colorFerien: string;
   categoryColors?: Record<string, string>;
+  courseColors?: Record<string, string>;
   forcePinChange?: boolean;
   vpBlockMode?: boolean;
   vpShowTimes?: boolean;

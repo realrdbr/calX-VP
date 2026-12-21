@@ -111,6 +111,7 @@ function createStoreAdapter(accountStore: AccountStore): VPStore {
     savePlanFilter: (userId, filter) => accountStore.savePlanFilter(userId, filter),
     deletePlanFilter: (userId, name) => accountStore.deletePlanFilter(userId, name),
     getCalendarCourseIds: username => accountStore.getCalendarCourseIds(username),
+    getCalendarCourseColors: username => accountStore.getCalendarCourseColors(username),
     loadNotifySettings: userId => accountStore.loadNotifySettings(userId),
     infoAcknowledged: username => accountStore.infoAcknowledged(username),
     replaceSubjects: (userId, subjects) => accountStore.replaceSubjects(userId, recordToMap(subjects)),

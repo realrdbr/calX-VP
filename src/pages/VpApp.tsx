@@ -1,8 +1,8 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addDays, addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, DoorOpen, RefreshCw, Settings, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, DoorOpen, RefreshCw, Settings, Trash2, X } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import FreeRoomsPicker from '../components/FreeRoomsPicker';
@@ -10,6 +10,7 @@ import InfoModal from '../components/InfoModal';
 import LegalLinks from '../components/LegalLinks';
 import PageLegalFooter from '../components/PageLegalFooter';
 import { useAccountShell } from '../components/AccountShell';
+import { courseColorInk, findCourseColor } from '../lib/courseColor';
 import { notifyOverviewRefresh } from '../lib/overviewRefresh';
 import './vp-app.css';
 
@@ -67,10 +68,19 @@ interface VpPlan {
   lehrer?: Record<string, VpPlanItem>;
 }
 
+interface PlanFilterPreset {
+  name: string;
+  class_name: string;
+  subject_keys: string[];
+}
+
 interface PlanPayload extends JsonRecord {
   selectedDate: string;
   selectedClass: string | null;
   selectedSubjects: string[];
+  savedFilters?: PlanFilterPreset[];
+  activePresetName?: string | null;
+  selectedSubjectKeys?: string[];
   availableClasses: string[];
   subjectOptions: Array<{ key: string; label: string }>;
   weekPlans: Record<string, VpPlan | null>;
@@ -279,6 +289,17 @@ function clearStoredPayloads(): void {
   try { window.sessionStorage.removeItem(PAYLOAD_STORAGE_KEY); } catch { /* storage unavailable */ }
 }
 
+function removeStoredPayloads(prefix: string): void {
+  try {
+    const entries = readStoredPayloads();
+    const kept = Object.fromEntries(Object.entries(entries).filter(([key]) => !key.startsWith(prefix)));
+    if (Object.keys(kept).length) window.sessionStorage.setItem(PAYLOAD_STORAGE_KEY, JSON.stringify(kept));
+    else window.sessionStorage.removeItem(PAYLOAD_STORAGE_KEY);
+  } catch {
+    // Storage unavailable.
+  }
+}
+
 function formBody(form: HTMLFormElement): URLSearchParams {
   const body = new URLSearchParams();
   new FormData(form).forEach((value, key) => {
@@ -342,6 +363,20 @@ function lessonDisplaySubject(item: VpPlanItem | undefined, lesson: VpLesson): s
   return subject;
 }
 
+function lessonCourseColorCandidates(item: VpPlanItem | undefined, lesson: VpLesson): Array<string | null | undefined> {
+  const course = item?.kurse?.[String(lesson.kursnummer ?? '')];
+  return [course?.kürzel, lesson.fach, lesson.fachmeta, course?.fach];
+}
+
+function lessonSubjectClass(cancelled: boolean, changed: boolean, color: string | undefined): string | undefined {
+  const classes = [cancelled ? 'is-cancelled' : changed ? 'is-changed' : '', color ? 'course-color-mark' : ''].filter(Boolean);
+  return classes.length ? classes.join(' ') : undefined;
+}
+
+function courseMarkStyle(color: string | undefined): CSSProperties | undefined {
+  return color ? ({ '--course-color': color, '--course-color-ink': courseColorInk(color) } as CSSProperties) : undefined;
+}
+
 function normalizeFilterText(value: unknown): string {
   return String(value ?? '').trim().replace(/\s+/g, ' ');
 }
@@ -363,11 +398,11 @@ function lessonMatches(lesson: VpLesson, item: VpPlanItem | undefined, selected:
     || selectedRaw.some(value => value === candidate || value.startsWith(`${candidate} (`)));
 }
 
-function collectRoomLessons(plan: VpPlan | null, room: string): Array<{ period: number; lesson: VpLesson }> {
+function collectRoomLessons(plan: VpPlan | null, room: string): Array<{ period: number; lesson: VpLesson; item?: VpPlanItem }> {
   if (!plan) return [];
   const classes = Object.entries(plan.klassen ?? {});
   const sources = classes.length ? classes : Object.entries(plan.lehrer ?? {});
-  const results: Array<{ period: number; lesson: VpLesson }> = [];
+  const results: Array<{ period: number; lesson: VpLesson; item?: VpPlanItem }> = [];
   for (const [source, item] of sources) {
     for (const [period, lessons] of Object.entries(item.stunden ?? {})) {
       for (const lesson of lessons) {
@@ -375,6 +410,7 @@ function collectRoomLessons(plan: VpPlan | null, room: string): Array<{ period: 
           results.push({
             period: Number(period),
             lesson: lesson.klassen ? lesson : { ...lesson, klassen: classes.length ? [source] : [] },
+            item,
           });
         }
       }
@@ -504,6 +540,7 @@ function ScheduleTable({
   showTimes?: boolean;
   teacherLessons?: Record<string, Record<string, VpLesson[]>>;
 }) {
+  const { courseColors } = useAccountShell();
   const days = dateKeys(plans);
   const todayKey = format(new Date(), 'yyyy-MM-dd');
   const daysKey = days.join('|');
@@ -562,7 +599,7 @@ function ScheduleTable({
     if (!plan) return [];
     if (mode === 'room') return collectRoomLessons(plan, selected)
       .filter(item => item.period === period)
-      .map(item => ({ lesson: item.lesson }));
+      .map(item => ({ lesson: item.lesson, item: item.item }));
     if (mode === 'teacher' && teacherLessons?.[String(period)]?.[currentDay]) {
       return teacherLessons[String(period)]![currentDay]!.map(lesson => ({ lesson }));
     }
@@ -712,6 +749,7 @@ function ScheduleTable({
                       const status = lessonStatus(lesson);
                       const cancelled = status === 'Ausfall';
                       const subject = lessonDisplaySubject(item, lesson);
+                      const courseColor = findCourseColor(courseColors, lessonCourseColorCandidates(item, lesson));
                       const { teacherText, teacherCancelled } = mode === 'teacher'
                         ? { teacherText: '', teacherCancelled: false }
                         : getLessonTeacher(item, lesson, cancelled);
@@ -751,7 +789,7 @@ function ScheduleTable({
                           <span className="vp-m-blk">{labelNum}</span>
                           <div className="vp-m-main">
                             <div className="vp-m-subj">
-                              <strong className={cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : undefined}>{subject}</strong>
+                              <strong className={lessonSubjectClass(cancelled, subjectChanged, courseColor)} style={courseMarkStyle(courseColor)}>{subject}</strong>
                             </div>
                             {(teacherText || classText || timeText || inlineInfo) && (
                               <small className="vp-m-meta">
@@ -834,6 +872,7 @@ function ScheduleTable({
                         const status = lessonStatus(lesson);
                         const cancelled = status === 'Ausfall';
                         const subject = lessonDisplaySubject(entry.item, lesson);
+                        const courseColor = findCourseColor(courseColors, lessonCourseColorCandidates(entry.item, lesson));
                         const { teacherText, teacherCancelled } = mode === 'teacher'
                           ? { teacherText: '', teacherCancelled: false }
                           : getLessonTeacher(entry.item, lesson, cancelled);
@@ -849,7 +888,7 @@ function ScheduleTable({
                         return (
                         <details className={`vp-lesson ${status.toLowerCase()}${openInfoKey === infoKey && lessonPopupPosition ? ' has-fixed-popup' : ''}`} key={`${period}-${index}-${subject}`} open={openInfoKey === infoKey}>
                           <summary onClick={event => { event.preventDefault(); if (openInfoKey === infoKey) { setOpenInfoKey(null); setLessonPopupPosition(null); return; } const rect = event.currentTarget.getBoundingClientRect(); const width = Math.min(280, window.innerWidth - 24); const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)); const below = Math.max(0, window.innerHeight - rect.bottom - 16); const above = Math.max(0, rect.top - 16); const openAbove = below < 160 && above > below; const maxHeight = Math.max(80, Math.min(280, openAbove ? above : below)); const top = openAbove ? Math.max(12, rect.top - maxHeight - 4) : Math.min(rect.bottom + 4, window.innerHeight - maxHeight - 12); setLessonPopupPosition({ top, left, maxHeight }); setOpenInfoKey(infoKey); }}>
-                            <strong className={cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : undefined}>{subject}</strong>
+                            <strong className={lessonSubjectClass(cancelled, subjectChanged, courseColor)} style={courseMarkStyle(courseColor)}>{subject}</strong>
                             {(teacherText || classText || roomText || inlineInfo) && (
                               <span className="vp-lesson-meta">
                                 {teacherText && <span className={teacherCancelled ? 'is-teacher-cancelled' : teacherChanged ? 'is-changed' : undefined}>{teacherText}</span>}
@@ -1066,8 +1105,8 @@ export default function VpApp() {
   }, [page]);
 
   useEffect(() => {
-    if (session || page === 'login' || page === 'pin' || page === 'subscriptions') return;
-    const endpoint = page === 'plan' ? 'plan' : page === 'teacher' ? 'teacher' : 'rooms';
+    if (session || page === 'login' || page === 'pin') return;
+    const endpoint = page === 'plan' ? 'plan' : page === 'teacher' ? 'teacher' : page === 'rooms' ? 'rooms' : 'subscriptions';
     const params = new URLSearchParams(location.search);
     const query = params.toString();
     const requestUrl = `${API_PATH}/${endpoint}${query ? `?${query}` : ''}`;
@@ -1188,9 +1227,11 @@ export default function VpApp() {
     const username = session.user.username.toLocaleLowerCase();
     const warmTarget = (element: Element, delay: number) => {
       const label = element.textContent?.trim().toLocaleLowerCase() ?? '';
-      const endpoint = label.includes('lehr') ? 'teacher'
-        : label.includes('raum') ? 'rooms'
-          : label.includes('klass') ? 'plan' : null;
+      const href = element instanceof HTMLAnchorElement ? element.getAttribute('href') ?? '' : '';
+      const endpoint = label.includes('mitteilung') || href.endsWith('/vp/abos') ? 'subscriptions'
+        : label.includes('lehr') ? 'teacher'
+          : label.includes('raum') ? 'rooms'
+            : label.includes('klass') ? 'plan' : null;
       if (!endpoint || endpoint === page) return;
       const query = '';
       const key = `${username}|${endpoint}|${query}`;
@@ -1213,7 +1254,7 @@ export default function VpApp() {
       timers.set(element, timer);
     };
     const findTarget = (target: EventTarget | null) => target instanceof Element
-      ? target.closest('.sub-nav a, .account-plan-subnav a, .dock-plan-submenu [data-dock-subpage]') : null;
+      ? target.closest('.sub-nav a, .account-plan-subnav a, .dock-plan-submenu [data-dock-subpage], a.nav-btn[href$="/vp/abos"], button.dock-btn[data-dock-page]') : null;
     const onPointerOver = (event: PointerEvent) => {
       if (event.pointerType !== 'mouse') return;
       const element = findTarget(event.target);
@@ -1249,14 +1290,15 @@ export default function VpApp() {
   }, [API_PATH, page, session, rememberCachedPayload]);
 
   useEffect(() => {
-    if (!session || page === 'login' || page === 'pin' || page === 'subscriptions') return;
+    if (!session || page === 'login' || page === 'pin') return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const epoch = cacheEpoch.current;
     const username = session.user.username.toLocaleLowerCase();
-    const allTargets: Array<{ endpoint: 'plan' | 'teacher' | 'rooms'; query: string }> = [
+    const allTargets: Array<{ endpoint: 'plan' | 'teacher' | 'rooms' | 'subscriptions'; query: string }> = [
       { endpoint: 'plan', query: '' },
       { endpoint: 'teacher', query: '' },
       { endpoint: 'rooms', query: '' },
+      { endpoint: 'subscriptions', query: '' },
     ];
     const targets = allTargets.filter(target => target.endpoint !== page);
     const warm = () => {
@@ -1430,6 +1472,7 @@ export default function VpApp() {
     const mutationId = ++filterMutationId.current;
     const payloadKey = activePayloadKey.current;
     const previousSubjects = planData.selectedSubjects;
+    const activePreset = planData.activePresetName ?? null;
     setPageError('');
     setPayload(current => {
       if (!current) return current;
@@ -1451,11 +1494,15 @@ export default function VpApp() {
       csrf_token: session.csrfToken,
       class_name: planData.selectedClass,
     });
+    if (activePreset) body.set('preset_name', activePreset);
     const selectedKeys = planData.subjectOptions
       .filter(option => subjects.includes(option.label))
       .map(option => option.key);
     selectedKeys.forEach(key => body.append('subject_key', key));
-    void postApi('plan-filters', body).then(() => {
+    void postApi('plan-filters', body).then(result => {
+      if (activePreset && Array.isArray(result.savedFilters)) {
+        setPayload(current => current ? { ...current, savedFilters: result.savedFilters as PlanFilterPreset[] } : current);
+      }
       notifyOverviewRefresh();
       if (activePayloadKey.current !== payloadKey) return;
       const params = new URLSearchParams(location.search);
@@ -1471,6 +1518,122 @@ export default function VpApp() {
       }
       setPageError(reason instanceof Error ? reason.message : 'Die Fachfilter konnten nicht gespeichert werden.');
     });
+  };
+
+  const invalidatePlanPayloadCache = () => {
+    if (!session) return;
+    const prefix = `${session.user.username.toLocaleLowerCase()}|plan|`;
+    for (const key of [...payloadCache.current.keys()]) {
+      if (!key.startsWith(prefix)) continue;
+      payloadCache.current.delete(key);
+      payloadFetchedAt.current.delete(key);
+    }
+    removeStoredPayloads(prefix);
+  };
+
+  const applyPresetResult = (result: JsonRecord, fallbackClass: string | null) => {
+    const targetClass = typeof result.selectedClass === 'string' ? result.selectedClass : fallbackClass;
+    const selectedSubjects = Array.isArray(result.selectedSubjects)
+      ? result.selectedSubjects.filter((value): value is string => typeof value === 'string')
+      : null;
+    const savedFilters = Array.isArray(result.savedFilters) ? result.savedFilters as PlanFilterPreset[] : null;
+    const activePresetName = typeof result.activePresetName === 'string' ? result.activePresetName : null;
+    setPayload(current => {
+      if (!current || payloadPage !== 'plan') return current;
+      const next: JsonRecord = { ...current };
+      if (targetClass) next.selectedClass = targetClass;
+      if (selectedSubjects) next.selectedSubjects = selectedSubjects;
+      if (savedFilters) next.savedFilters = savedFilters;
+      next.activePresetName = activePresetName;
+      return next;
+    });
+    return { targetClass, activePresetName };
+  };
+
+  const selectPlanPreset = async (name: string | null) => {
+    if (!session || !planData?.selectedClass) return;
+    const className = planData.selectedClass;
+    const body = new URLSearchParams({
+      csrf_token: session.csrfToken,
+      intent: name ? 'apply' : 'standard',
+      preset_name: name ?? '',
+      class_name: className,
+    });
+    setPageError('');
+    try {
+      const result = await postApi('filter-preset', body);
+      invalidatePlanPayloadCache();
+      const { targetClass } = applyPresetResult(result, className);
+      if (name && planData.adminMode !== true) {
+        setFilterViewOverride({ adminMode: false, filtersActive: true });
+      }
+      const params = new URLSearchParams(location.search);
+      const hadFilterQuery = params.has('fach') || params.has('fach_clear') || params.has('show_all');
+      params.delete('fach');
+      params.delete('fach_clear');
+      params.delete('show_all');
+      if (targetClass && targetClass !== className) {
+        params.set('woche', formatWeek(weekDate));
+        params.set('klasse', targetClass);
+        navigate(`${path || APP_PATH}?${params.toString()}`);
+      } else if (hadFilterQuery) {
+        params.set('woche', formatWeek(weekDate));
+        if (targetClass) params.set('klasse', targetClass);
+        navigate(`${path || APP_PATH}?${params.toString()}`, { replace: true });
+      } else {
+        setReloadKey(value => value + 1);
+      }
+    } catch (reason) {
+      setPageError(reason instanceof Error ? reason.message : 'Das Filter-Preset konnte nicht angewendet werden.');
+    }
+  };
+
+  const createPlanPreset = async (rawName: string) => {
+    if (!session || !planData?.selectedClass) throw new Error('Keine Klasse ausgewählt.');
+    const name = rawName.trim();
+    if (!name || name.length > 32) throw new Error('Der Preset-Name muss zwischen 1 und 32 Zeichen lang sein.');
+    if (name.toLocaleLowerCase('de') === 'standard') throw new Error('Der Name „Standard“ ist reserviert.');
+    const className = planData.selectedClass;
+    const body = new URLSearchParams({
+      csrf_token: session.csrfToken,
+      intent: 'save',
+      preset_name: name,
+      class_name: className,
+    });
+    planData.subjectOptions
+      .filter(option => planData.selectedSubjects.includes(option.label))
+      .forEach(option => body.append('subject_key', option.key));
+    const result = await postApi('filter-preset', body);
+    invalidatePlanPayloadCache();
+    applyPresetResult(result, className);
+    if (planData.adminMode !== true) {
+      setFilterViewOverride({ adminMode: false, filtersActive: true });
+    }
+    const params = new URLSearchParams(location.search);
+    if (params.has('fach') || params.has('fach_clear') || params.has('show_all')) {
+      params.delete('fach');
+      params.delete('fach_clear');
+      params.delete('show_all');
+      navigate(`${path || APP_PATH}${params.size ? `?${params}` : ''}`, { replace: true });
+    } else {
+      setReloadKey(value => value + 1);
+    }
+  };
+
+  const deletePlanPreset = async (name: string) => {
+    if (!session || !planData?.selectedClass) return;
+    setPageError('');
+    try {
+      await postApi('filter-preset', new URLSearchParams({
+        csrf_token: session.csrfToken,
+        intent: 'delete',
+        preset_name: name,
+        class_name: planData.selectedClass,
+      }));
+      await selectPlanPreset(null);
+    } catch (reason) {
+      setPageError(reason instanceof Error ? reason.message : 'Das Filter-Preset konnte nicht gelöscht werden.');
+    }
   };
 
   const changeWeek = (offset: number) => {
@@ -1585,6 +1748,9 @@ export default function VpApp() {
               navigate(`${path || APP_PATH}?${params.toString()}`);
             }}
             onFilter={persistPlanFilters}
+            onPresetSelect={selectPlanPreset}
+            onPresetCreate={createPlanPreset}
+            onPresetDelete={deletePlanPreset}
             onToggleFilters={() => setFilterViewOverride({ adminMode: planData.adminMode === true, filtersActive: !planData.filtersActive })}
           />
         )}
@@ -1623,7 +1789,14 @@ export default function VpApp() {
           <SubscriptionsView
             data={subscriptionData}
             csrfToken={session.csrfToken}
-            onSave={async body => { await postApi('subscriptions', body); setPageError(''); notifyOverviewRefresh(); }}
+            onSave={async body => {
+              await postApi('subscriptions', body);
+              setPageError('');
+              const cacheKey = `${session.user.username.toLocaleLowerCase()}|subscriptions|`;
+              payloadCache.current.delete(cacheKey);
+              payloadFetchedAt.current.delete(cacheKey);
+              notifyOverviewRefresh();
+            }}
             onTest={async () => { await postApi('subscriptions/test', new URLSearchParams({ csrf_token: session.csrfToken })); }}
           />
         )}
@@ -1650,6 +1823,9 @@ function PlanView({
   onQuery,
   onClassChange,
   onFilter,
+  onPresetSelect,
+  onPresetCreate,
+  onPresetDelete,
   onToggleFilters,
 }: {
   data: PlanPayload;
@@ -1661,12 +1837,60 @@ function PlanView({
   onQuery: (values: Record<string, string | null>) => void;
   onClassChange: (className: string) => void;
   onFilter: (values: string[]) => void;
+  onPresetSelect: (name: string | null) => void | Promise<void>;
+  onPresetCreate: (name: string) => Promise<void>;
+  onPresetDelete: (name: string) => void | Promise<void>;
   onToggleFilters: () => void;
 }) {
   const [filterValues, setFilterValues] = useState<string[]>(data.selectedSubjects);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [presetDialogOpen, setPresetDialogOpen] = useState(false);
+  const [presetDeleteOpen, setPresetDeleteOpen] = useState(false);
+  const [presetDeleteBusy, setPresetDeleteBusy] = useState(false);
+  const [presetName, setPresetName] = useState('');
+  const [presetError, setPresetError] = useState('');
+  const [presetBusy, setPresetBusy] = useState(false);
   useEffect(() => setFilterValues(data.selectedSubjects), [data.selectedSubjects]);
+  const savedPresets = Array.isArray(data.savedFilters) ? data.savedFilters : [];
+  const activePreset = data.activePresetName && savedPresets.some(filter => filter.name === data.activePresetName)
+    ? data.activePresetName
+    : '';
   const closeFilterSheet = () => setFilterSheetOpen(false);
+  const changePreset = (value: string) => {
+    if (value === '__new__') {
+      setPresetName('');
+      setPresetError('');
+      setPresetDialogOpen(true);
+      return;
+    }
+    void onPresetSelect(value || null);
+  };
+  const submitPreset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = presetName.trim();
+    if (!name) { setPresetError('Bitte gib einen Namen ein.'); return; }
+    if (name.toLocaleLowerCase('de') === 'standard') { setPresetError('Der Name „Standard“ ist reserviert.'); return; }
+    setPresetBusy(true);
+    setPresetError('');
+    try {
+      await onPresetCreate(name);
+      setPresetDialogOpen(false);
+    } catch (reason) {
+      setPresetError(reason instanceof Error ? reason.message : 'Das Filter-Preset konnte nicht gespeichert werden.');
+    } finally {
+      setPresetBusy(false);
+    }
+  };
+  const confirmDeletePreset = async () => {
+    if (!activePreset) return;
+    setPresetDeleteBusy(true);
+    try {
+      await onPresetDelete(activePreset);
+    } finally {
+      setPresetDeleteBusy(false);
+      setPresetDeleteOpen(false);
+    }
+  };
   const submitFilters = () => {
     onFilter(filterValues);
     closeFilterSheet();
@@ -1715,15 +1939,45 @@ function PlanView({
                   onClick={() => { if (data.filtersActive) onToggleFilters(); }}
                 >Alle Kurse</button>
               </div>
-              <button
-                type="button"
-                className="vp-filter-settings"
-                onClick={() => setFilterSheetOpen(true)}
-                aria-label="Eigene Fächer auswählen"
-                title="Eigene Fächer auswählen"
-              >
-                <Settings aria-hidden="true" />
-              </button>
+              <div className="vp-filter-tools">
+                {data.adminMode !== true && (
+                  <div className={`vp-preset-control${activePreset ? ' has-delete' : ''}`}>
+                    {activePreset && (
+                      <button
+                        type="button"
+                        className="vp-preset-delete-button"
+                        onClick={() => setPresetDeleteOpen(true)}
+                        aria-label={`Preset „${activePreset}“ löschen`}
+                        title="Preset löschen"
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </button>
+                    )}
+                    <label className="vp-preset-select">
+                      <select
+                        value={activePreset}
+                        onChange={event => changePreset(event.target.value)}
+                        aria-label="Filter-Preset auswählen"
+                        title="Filter-Preset"
+                      >
+                        <option value="">Standard</option>
+                        {savedPresets.map(filter => <option key={filter.name} value={filter.name}>{filter.name}</option>)}
+                        <option value="__new__">+ Neues Preset …</option>
+                      </select>
+                      <ChevronDown aria-hidden="true" />
+                    </label>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="vp-filter-settings"
+                  onClick={() => setFilterSheetOpen(true)}
+                  aria-label="Eigene Fächer auswählen"
+                  title="Eigene Fächer auswählen"
+                >
+                  <Settings aria-hidden="true" />
+                </button>
+              </div>
             </section>
           )}
           <ScheduleTable
@@ -1753,6 +2007,18 @@ function PlanView({
                     <X aria-hidden="true" />
                   </button>
                 </header>
+                {activePreset && (
+                  <div className="vp-preset-active-note">
+                    <span>Preset „<strong>{activePreset}</strong>“ ist aktiv. Änderungen werden im Preset gespeichert.</span>
+                    <button
+                      type="button"
+                      className="vp-text-button vp-preset-delete"
+                      onClick={() => { closeFilterSheet(); setPresetDeleteOpen(true); }}
+                    >
+                      Preset löschen
+                    </button>
+                  </div>
+                )}
                 <div className="vp-subject-list">
                   {data.subjectOptions.map(option => (
                     <label key={option.key}>
@@ -1773,6 +2039,62 @@ function PlanView({
             </div>
           )}
         </>
+      )}
+      {presetDialogOpen && (
+        <div className="vp-preset-dialog-backdrop" role="presentation" onClick={() => { if (!presetBusy) setPresetDialogOpen(false); }}>
+          <section
+            className="vp-preset-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="vp-preset-dialog-title"
+            onClick={event => event.stopPropagation()}
+            onKeyDown={event => { if (event.key === 'Escape' && !presetBusy) setPresetDialogOpen(false); }}
+          >
+            <h2 id="vp-preset-dialog-title">Neues Filter-Preset</h2>
+            <p>Gib einen Namen für das Preset ein. Die aktuell gewählten Fächer werden übernommen.</p>
+            <form onSubmit={event => void submitPreset(event)}>
+              <label>
+                Name des Presets
+                <input
+                  type="text"
+                  value={presetName}
+                  maxLength={32}
+                  autoComplete="off"
+                  autoFocus
+                  placeholder="z. B. Mathe LK"
+                  onChange={event => { setPresetName(event.target.value); setPresetError(''); }}
+                />
+              </label>
+              {presetError && <p className="vp-preset-dialog-error" role="alert">{presetError}</p>}
+              <div className="vp-preset-dialog-actions">
+                <button type="button" onClick={() => setPresetDialogOpen(false)} disabled={presetBusy}>Abbrechen</button>
+                <button type="submit" disabled={presetBusy || !presetName.trim()}>{presetBusy ? 'Speichert …' : 'Preset erstellen'}</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+      {presetDeleteOpen && activePreset && (
+        <div className="vp-preset-dialog-backdrop" role="presentation" onClick={() => { if (!presetDeleteBusy) setPresetDeleteOpen(false); }}>
+          <section
+            className="vp-preset-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="vp-preset-delete-title"
+            aria-describedby="vp-preset-delete-desc"
+            onClick={event => event.stopPropagation()}
+            onKeyDown={event => { if (event.key === 'Escape' && !presetDeleteBusy) setPresetDeleteOpen(false); }}
+          >
+            <h2 id="vp-preset-delete-title">Preset löschen?</h2>
+            <p id="vp-preset-delete-desc">Das Preset „<strong>{activePreset}</strong>“ wird dauerhaft gelöscht.</p>
+            <div className="vp-preset-dialog-actions">
+              <button type="button" autoFocus onClick={() => setPresetDeleteOpen(false)} disabled={presetDeleteBusy}>Abbrechen</button>
+              <button type="button" className="is-danger" onClick={() => void confirmDeletePreset()} disabled={presetDeleteBusy}>
+                {presetDeleteBusy ? 'Löscht …' : 'Bitte löschen'}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );
@@ -2181,8 +2503,8 @@ function SubscriptionsView({
                     <button type="button" className={`vp-subject-target vp-teacher-target${activeNotifyTarget === '__teachers__' ? ' is-active' : ''}`} aria-pressed={activeNotifyTarget === '__teachers__'} onClick={() => setActiveNotifyTarget('__teachers__')}>Lehrer<span>Stundenplan</span></button>
                   </div>
                 </div>
-                {data.classOptions.map(name => (
-                  <fieldset className="vp-option-group vp-notification-options" key={name} hidden={!selectedClassesForPanel.includes(name) || activeNotifyTarget !== name}>
+                {data.classOptions.filter(name => selectedClassesForPanel.includes(name)).map(name => (
+                  <fieldset className="vp-option-group vp-notification-options" key={name} hidden={activeNotifyTarget !== name}>
                     <legend>{name} · Fächer</legend>
                     {data.subjectOptionsByClass[name]?.length ? data.subjectOptionsByClass[name].map(option => (
                       <label className="vp-checkbox-row" key={option.key}>

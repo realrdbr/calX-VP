@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo, useRef, MouseEvent, TouchEvent } from 're
 import { useNavigate } from 'react-router-dom';
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addDays, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, isSameWeek, getISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { getApiUrl, fetchEvents, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
+import { getApiUrl, fetchEvents, getCachedCalendarEvents, invalidateCalendarEventsCache, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
 import { AppEvent, Course, COURSES, User, EventCategory } from '../types';
 import EventModal from './EventModal';
 import SettingsModal from './SettingsModal';
@@ -57,7 +57,8 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState<'month' | 'week'>('month');
   const eventLoadVersion = useRef(0);
-  const [rawEvents, setRawEvents] = useState<AppEvent[]>([]);
+  const cachedEventsOnMount = useRef<AppEvent[] | null>((getCachedCalendarEvents() as AppEvent[] | null) ?? null);
+  const [rawEvents, setRawEvents] = useState<AppEvent[]>(() => cachedEventsOnMount.current ?? []);
   const [hiddenCategories, setHiddenCategories] = useState<Set<string>>(() => new Set());
   const [allCourses, setAllCourses] = useState<Course[]>(COURSES);
   const [categories, setCategories] = useState<EventCategory[]>([]);
@@ -69,7 +70,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const [selectedTime, setSelectedTime] = useState<string | undefined>(undefined);
   const [editingEvent, setEditingEvent] = useState<AppEvent | undefined>(undefined);
   const [editConflict, setEditConflict] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedEventsOnMount.current);
   const [requiredInfoOpen, setRequiredInfoOpen] = useState(!user.infoAcknowledged);
   const [infoAcknowledged, setInfoAcknowledged] = useState(!!user.infoAcknowledged);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -314,6 +315,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
       if (disposed || refreshing) return;
       refreshing = true;
       try {
+        invalidateCalendarEventsCache();
         await Promise.all([loadEvents(), loadCategories()]);
       } finally {
         refreshing = false;
@@ -569,9 +571,15 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     return privateCategory?.name || getCourseName(event.courseId);
   };
 
-  const getEventTypeStyle = (type: string) => {
+  const getEventTypeStyle = (type: string, courseId?: string) => {
     let color: string | undefined = undefined;
-    if (preferences.categoryColors && preferences.categoryColors[type]) {
+    const courseColors = preferences.courseColors;
+    if (courseId && courseColors) {
+      color = courseId === 'CHO' || courseId === 'Chor'
+        ? courseColors.CHO || courseColors.Chor
+        : courseColors[courseId];
+    }
+    if (!color && preferences.categoryColors && preferences.categoryColors[type]) {
       color = preferences.categoryColors[type];
     }
     if (!color) {
@@ -603,7 +611,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   };
 
   const getEventCardStyle = (event: AppEvent) => {
-    const baseStyle = getEventTypeStyle(event.type);
+    const baseStyle = getEventTypeStyle(event.type, event.courseId);
     if (!isEventPast(event)) return baseStyle;
     return {
       ...baseStyle,
@@ -751,7 +759,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                         <span>{format(day, 'd')}</span>
                         <span className="mini-event-dots">
                           {dayEvents.slice(0, 3).map(event => (
-                            <i key={event.id} style={{ backgroundColor: getEventTypeStyle(event.type).backgroundColor }} />
+                            <i key={event.id} style={{ backgroundColor: getEventTypeStyle(event.type, event.courseId).backgroundColor }} />
                           ))}
                         </span>
                       </button>

@@ -1505,6 +1505,26 @@ export class AccountStore {
     });
   }
 
+  async getCalendarCourseColors(username: string): Promise<Record<string, string>> {
+    return this.withConnection(async db => {
+      const row = (await db.query(`SELECT preferences FROM ${this.table('calendarUsers')} WHERE LOWER(username)=LOWER(?)`, [username])).rows[0];
+      if (!row) return {};
+      try {
+        const preferences: unknown = JSON.parse(asString(row.preferences, '{}'));
+        if (!preferences || typeof preferences !== 'object' || Array.isArray(preferences)) return {};
+        const raw = (preferences as { courseColors?: unknown }).courseColors;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+        const colors: Record<string, string> = {};
+        for (const [courseId, color] of Object.entries(raw as Record<string, unknown>)) {
+          if (/^[A-Za-z0-9_-]{1,32}$/.test(courseId) && typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) colors[courseId] = color;
+        }
+        return colors;
+      } catch {
+        return {};
+      }
+    });
+  }
+
   async replaceCalendarCourseIds(username: string, courseIds: Set<string>): Promise<void> {
     const normalized = [...new Set([...courseIds].map(value => value.trim()).filter(Boolean))].sort();
     await this.withConnection(async db => { await db.query(`UPDATE ${this.table('calendarUsers')} SET courses=? WHERE LOWER(username)=LOWER(?)`, [JSON.stringify(normalized), username]); });

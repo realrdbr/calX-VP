@@ -557,7 +557,14 @@ async function startServer() {
   };
 
   const calendarStreams = new Map<express.Response, string>();
+  const calendarEventsResponseCache = new Map<string, { body: string; etag: string; expiresAt: number }>();
+  const CALENDAR_EVENTS_RESPONSE_TTL_MS = 15_000;
+  const invalidateCalendarEventsResponseCache = (owner?: string) => {
+    if (owner) calendarEventsResponseCache.delete(owner.toLowerCase());
+    else calendarEventsResponseCache.clear();
+  };
   const broadcastCalendarChange = (privateOwner?: string) => {
+    invalidateCalendarEventsResponseCache(privateOwner);
     const payload = `event: calendar-change\ndata: ${JSON.stringify({ changedAt: Date.now() })}\n\n`;
     for (const [stream, username] of calendarStreams) {
       if (!privateOwner || username === privateOwner.toLowerCase()) stream.write(payload);
@@ -626,8 +633,19 @@ async function startServer() {
       pinToSave = newPin;
     }
 
+    const sanitizedPreferences = preferences && typeof preferences === 'object' && !Array.isArray(preferences)
+      ? { ...preferences }
+      : preferences;
+    if (sanitizedPreferences && typeof sanitizedPreferences === 'object' && 'courseColors' in sanitizedPreferences) {
+      const rawCourseColors = (sanitizedPreferences as { courseColors?: unknown }).courseColors;
+      const courseColors = rawCourseColors && typeof rawCourseColors === 'object' && !Array.isArray(rawCourseColors)
+        ? Object.fromEntries(Object.entries(rawCourseColors as Record<string, unknown>).filter(([courseId, color]) =>
+          /^[A-Za-z0-9_-]{1,32}$/.test(courseId) && typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)))
+        : {};
+      (sanitizedPreferences as Record<string, unknown>).courseColors = courseColors;
+    }
     const updated = await dbSaveUser(username, {
-      preferences: { ...existing.preferences, ...preferences, forcePinChange: pinToSave ? false : !!existing.preferences?.forcePinChange },
+      preferences: { ...existing.preferences, ...sanitizedPreferences, forcePinChange: pinToSave ? false : !!existing.preferences?.forcePinChange },
       courses,
       pin: pinToSave
     });
@@ -635,6 +653,7 @@ async function startServer() {
       await dbSetInfoAcknowledged(username, !!req.body.infoAcknowledged);
     }
 
+    invalidateCalendarEventsResponseCache(username);
     const token = await generateSessionToken(username);
     res.setHeader('Set-Cookie', sessionCookies(token));
     const currentUser = await dbGetUser(username);
@@ -684,13 +703,42 @@ async function startServer() {
   });
 
   app.get('/api/events', requireAuth, async (req, res) => {
-    const username = (req as any).authenticatedUser;
-    const user = await dbGetUser(username);
-    const visibleCourses = user?.status === 'ADMIN' ? undefined : (user?.courses || []);
-    const [events, privateData] = await Promise.all([dbGetEvents(false, visibleCourses), dbGetPrivateCalendar(username)]);
-    const completed = await dbGetCompletedEventIds(username);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json([...events, ...privateData.events].map(event => ({ ...event, completed: completed.has(event.id) })));
+    const username = String((req as any).authenticatedUser).toLowerCase();
+    const now = Date.now();
+    let cached = calendarEventsResponseCache.get(username);
+    if (!cached || cached.expiresAt <= now) {
+      const [user, allEvents, privateData, completed] = await Promise.all([
+        dbGetUser(username),
+        dbGetEvents(false),
+        dbGetPrivateCalendar(username),
+        dbGetCompletedEventIds(username),
+      ]);
+      const visibleCourses = user?.status === 'ADMIN' ? undefined : (user?.courses || []);
+      const allowedCourses = visibleCourses ? new Set(visibleCourses.map(String)) : null;
+      const visibleEvents = allowedCourses
+        ? allEvents.filter(event => event.courseId === 'ALLGEMEIN' || allowedCourses.has(String(event.courseId)))
+        : allEvents;
+      const body = JSON.stringify([...visibleEvents, ...privateData.events].map(event => ({ ...event, completed: completed.has(event.id) })));
+      cached = {
+        body,
+        etag: `"${crypto.createHash('sha1').update(body).digest('base64url')}"`,
+        expiresAt: now + CALENDAR_EVENTS_RESPONSE_TTL_MS,
+      };
+      calendarEventsResponseCache.set(username, cached);
+      if (calendarEventsResponseCache.size > 500) {
+        const oldest = calendarEventsResponseCache.keys().next().value;
+        if (oldest !== undefined) calendarEventsResponseCache.delete(oldest);
+      }
+    }
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.setHeader('Vary', 'Cookie');
+    res.setHeader('ETag', cached.etag);
+    const ifNoneMatch = req.headers['if-none-match'];
+    if (typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some(tag => tag.trim() === cached.etag)) {
+      res.status(304).end();
+      return;
+    }
+    res.type('application/json; charset=utf-8').send(cached.body);
   });
 
   app.put('/api/events/:id/completion', requireAuth, async (req, res) => {
@@ -1110,6 +1158,7 @@ async function startServer() {
     if (await dbIsAdmin(target)) return res.status(400).json({ error: 'Admins können nicht gelöscht werden.' });
     
     await dbDeleteUser(target);
+    invalidateCalendarEventsResponseCache(target);
     res.json({ success: true });
   });
 
@@ -1148,6 +1197,7 @@ async function startServer() {
     });
     if (existing.vpOnly && status !== 'VP_ONLY' && status !== 'BLOCKED') await dbPromoteVpOnlyUser(target);
     await deleteUserSessions(target);
+    invalidateCalendarEventsResponseCache(target);
     res.json({ success: true, status });
   });
 

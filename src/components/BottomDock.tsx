@@ -163,6 +163,7 @@ export default function BottomDock({
               if (tab.label === 'Plan' || tab.label === 'Einstellungen') startTouchHold(tab.label === 'Plan' ? 'plan' : 'settings', event);
             }}
             data-dock-trigger={tab.label === 'Plan' ? 'plan' : tab.label === 'Einstellungen' ? 'settings' : undefined}
+            data-dock-page={tab.label === 'Mitteilungen' ? 'subscriptions' : undefined}
             onPointerEnter={event => {
               if (tab.disabled) return;
               if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current);

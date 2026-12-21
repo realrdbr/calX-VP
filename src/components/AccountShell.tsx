@@ -4,7 +4,9 @@ import CalleIcon from './CalleIcon';
 import CalleLogo from './CalleLogo';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import { clearStoredSession } from '../lib/auth';
-import { exitAdminMode, fetchAdminMode } from '../lib/api';
+import { normalizeCourseColors } from '../lib/courseColor';
+import { COURSE_COLORS_CHANGE_EVENT } from '../lib/overviewRefresh';
+import { exitAdminMode, fetchAdminMode, fetchCurrentSession, invalidateCurrentSessionCache } from '../lib/api';
 import BottomDock from './BottomDock';
 import DailyOverview from './DailyOverview';
 import LegalLinks from './LegalLinks';
@@ -24,6 +26,7 @@ export interface AccountShellContext {
   csrfToken: string;
   vpBlockMode: boolean;
   vpShowTimes: boolean;
+  courseColors: Record<string, string>;
   setVPDisplayPreferences: (blockMode: boolean, showTimes: boolean) => void;
   refreshSession: () => Promise<boolean>;
   shellLogout: () => Promise<void>;
@@ -56,6 +59,7 @@ export default function AccountShell() {
   const [csrfToken, setCsrfToken] = useState('');
   const [vpBlockMode, setVpBlockMode] = useState(true);
   const [vpShowTimes, setVpShowTimes] = useState(false);
+  const [courseColors, setCourseColors] = useState<Record<string, string>>({});
   const [accountStatusError, setAccountStatusError] = useState('');
   const [logoutError, setLogoutError] = useState('');
   const [logoutBusy, setLogoutBusy] = useState(false);
@@ -92,9 +96,9 @@ export default function AccountShell() {
     setAccountStatusError('');
     const loadAccount = async () => {
       try {
-        const calendarResponse = await fetch(`${calendarUrl}/api/session`, { credentials: 'same-origin', cache: 'no-store' });
-        if (calendarResponse.ok) {
-          const value = await calendarResponse.json() as { user?: { className?: unknown; preferences?: { themeMode?: unknown; accentColor?: unknown; vpBlockMode?: unknown; vpShowTimes?: unknown }; status?: unknown; vpOnly?: unknown; isAdmin?: unknown } };
+        const calendarSession = await fetchCurrentSession() as { user?: { className?: unknown; preferences?: { themeMode?: unknown; accentColor?: unknown; vpBlockMode?: unknown; vpShowTimes?: unknown; courseColors?: unknown }; status?: unknown; vpOnly?: unknown; isAdmin?: unknown } } | null;
+        if (calendarSession?.user) {
+          const value = calendarSession;
           if (!active) return;
           setVpOnly(value.user?.status === 'VP_ONLY' || value.user?.vpOnly === true);
           setClassName(typeof value.user?.className === 'string' ? value.user.className : '');
@@ -105,6 +109,7 @@ export default function AccountShell() {
           if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColor(value.user.preferences.accentColor);
           if (typeof value.user?.preferences?.vpBlockMode === 'boolean') setVpBlockMode(value.user.preferences.vpBlockMode);
           if (typeof value.user?.preferences?.vpShowTimes === 'boolean') setVpShowTimes(value.user.preferences.vpShowTimes);
+          setCourseColors(normalizeCourseColors(value.user?.preferences?.courseColors));
           return;
         }
         const vpResponse = await fetch(`${vpUrl}api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
@@ -116,7 +121,7 @@ export default function AccountShell() {
           return;
         }
         if (!active) return;
-        const value = await vpResponse.json() as { user?: { className?: unknown; vpOnly?: boolean; preferences?: { accentColor?: unknown }; displayPreferences?: { vpBlockMode?: unknown; vpShowTimes?: unknown }; isAdmin?: boolean; status?: string }; csrfToken?: string };
+        const value = await vpResponse.json() as { user?: { className?: unknown; vpOnly?: boolean; preferences?: { accentColor?: unknown }; displayPreferences?: { vpBlockMode?: unknown; vpShowTimes?: unknown }; courseColors?: unknown; isAdmin?: boolean; status?: string }; csrfToken?: string };
         if (!active) return;
         setVpOnly(Boolean(value.user?.vpOnly));
         setClassName(typeof value.user?.className === 'string' ? value.user.className : '');
@@ -124,6 +129,7 @@ export default function AccountShell() {
         if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColor(value.user.preferences.accentColor);
         if (typeof value.user?.displayPreferences?.vpBlockMode === 'boolean') setVpBlockMode(value.user.displayPreferences.vpBlockMode);
         if (typeof value.user?.displayPreferences?.vpShowTimes === 'boolean') setVpShowTimes(value.user.displayPreferences.vpShowTimes);
+        setCourseColors(normalizeCourseColors(value.user?.courseColors));
         setAccessLoaded(true);
         if (typeof value.csrfToken === 'string') setCsrfToken(value.csrfToken);
       } catch (reason) {
@@ -139,6 +145,15 @@ export default function AccountShell() {
     const update = () => setSystemPrefersDark(media.matches);
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
+    const onCourseColors = (event: Event) => {
+      const detail = (event as CustomEvent<{ courseColors?: unknown }>).detail;
+      setCourseColors(normalizeCourseColors(detail?.courseColors));
+    };
+    window.addEventListener(COURSE_COLORS_CHANGE_EVENT, onCourseColors);
+    return () => window.removeEventListener(COURSE_COLORS_CHANGE_EVENT, onCourseColors);
   }, []);
 
   useEffect(() => {
@@ -262,6 +277,7 @@ export default function AccountShell() {
         const response = await fetch(`${calendarUrl}/api/logout`, { method: 'POST', credentials: 'same-origin' });
         if (!response.ok) throw new Error('Abmelden fehlgeschlagen.');
       }
+      invalidateCurrentSessionCache();
       clearStoredSession(username);
       navigate('/login', { replace: true });
     } catch (reason) { setLogoutError(reason instanceof Error ? reason.message : 'Abmelden fehlgeschlagen.'); }
@@ -374,7 +390,7 @@ export default function AccountShell() {
       {/* MAIN CONTENT */}
       <main className="app-main">
         {accountStatusError && <div style={{padding:'8px 16px',color:'#9d174d',fontSize:13,fontWeight:600}}>{accountStatusError}</div>}
-        <Outlet context={{ username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, setVPDisplayPreferences, refreshSession, shellLogout: logout } satisfies AccountShellContext} />
+        <Outlet context={{ username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, courseColors, setVPDisplayPreferences, refreshSession, shellLogout: logout } satisfies AccountShellContext} />
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
@@ -387,7 +403,7 @@ export default function AccountShell() {
         </div>
         <span className="rail-collapsed-label">Zusammenfassung</span>
         <div className="rail-body" id="railBody">
-          {accessLoaded && <DailyOverview vpOnly={vpOnly} blockMode={vpBlockMode} />}
+          {accessLoaded && <DailyOverview vpOnly={vpOnly} blockMode={vpBlockMode} courseColors={courseColors} />}
         </div>
       </aside>
 

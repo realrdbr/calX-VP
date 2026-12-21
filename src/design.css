@@ -727,6 +727,9 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
   animation: calle-rise .2s ease both;
 }
 .calle-acc-body > .calle-set-actions { padding-top: 2px; }
+.calle-settings-page .calle-acc-body .calle-switch-list > .calle-settings-switch-row:first-child { border-top: 0; padding-top: 0; }
+.calle-settings-page .calle-acc-body .vp-only-save { width: 100%; margin-top: 0; }
+.calle-settings-page .calle-acc-body .vp-settings-feedback { margin-top: 0; }
 .calle-set-section { display: grid; gap: 0; padding: 0; overflow: hidden; border-radius: 22px; }
 .calle-set-section-head { display: grid; gap: 2px; padding: 14px 18px 10px; }
 .calle-set-section-head small {

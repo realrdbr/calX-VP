@@ -3,6 +3,7 @@ import { addDays, format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { fetchCategories, fetchEvents, getApiUrl, invalidateCalendarEventsCache } from '../lib/api';
+import { courseColorInk, findCourseColor } from '../lib/courseColor';
 import { OVERVIEW_REFRESH_EVENT } from '../lib/overviewRefresh';
 import { AppEvent, COURSES, EventCategory } from '../types';
 import FreeRoomsPicker from './FreeRoomsPicker';
@@ -10,6 +11,7 @@ import FreeRoomsPicker from './FreeRoomsPicker';
 type VpDayLesson = {
   period: number;
   subject: string;
+  colorCandidates: string[];
   teacher: string;
   room: string;
   info: string;
@@ -66,7 +68,7 @@ function meaningfulValue(value: unknown): string {
   return text && !['-', '--', '---', '–', '—'].includes(text) ? text : '';
 }
 
-export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: boolean; blockMode?: boolean }) {
+export default function DailyOverview({ vpOnly, blockMode = true, courseColors = {} }: { vpOnly: boolean; blockMode?: boolean; courseColors?: Record<string, string> }) {
   const today = useMemo(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -184,9 +186,12 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
             const cancelled = Boolean(lesson.ausfall)
               || (!meaningfulValue(lesson.fach) && !teachers.length && !rooms.length && Boolean(info));
             const subject = rawSubject || (cancelled ? info || 'Entfällt' : 'Unbekannt');
+            const colorCandidates = [course?.kürzel, lesson.fach, lesson.fachmeta, course?.fach]
+              .map(meaningfulValue).filter(Boolean);
             lessons.push({
               period,
               subject,
+              colorCandidates,
               teacher: teachers.join(', '),
               room: rooms.join(', '),
               info: info && info !== subject ? info : '',
@@ -294,7 +299,10 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
             <div className="calendar-today-list">
               {dayEvents.map(event => {
                 const category = categories.find(item => item.id === event.type);
-                const eventColor = category?.color || '#3d60c7';
+                const courseColor = event.courseId === 'CHO' || event.courseId === 'Chor'
+                  ? courseColors.CHO || courseColors.Chor
+                  : courseColors[event.courseId];
+                const eventColor = courseColor || category?.color || '#3d60c7';
                 return (
                   <article
                     key={event.id}
@@ -349,12 +357,17 @@ export default function DailyOverview({ vpOnly, blockMode = true }: { vpOnly: bo
                       const subjectChanged = !lesson.cancelled && (lesson.fachänderung || fallbackChange);
                       const teacherChanged = !lesson.cancelled && lesson.lehreränderung;
                       const roomChanged = !lesson.cancelled && lesson.raumänderung;
+                      const courseColor = findCourseColor(courseColors, lesson.colorCandidates);
+                      const subjectClass = [lesson.cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : '', courseColor ? 'course-color-mark' : ''].filter(Boolean).join(' ') || undefined;
                       return (
                         <div
                           key={`${period}-${index}-${lesson.subject}`}
                           className={`calendar-today-lesson${lesson.cancelled ? ' is-cancelled' : ''}`}
                         >
-                          <strong className={lesson.cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : undefined}>
+                          <strong
+                            className={subjectClass}
+                            style={courseColor ? ({ '--course-color': courseColor, '--course-color-ink': courseColorInk(courseColor) } as CSSProperties) : undefined}
+                          >
                             {lesson.subject}
                           </strong>
                           {(lesson.teacher || lesson.room) && (

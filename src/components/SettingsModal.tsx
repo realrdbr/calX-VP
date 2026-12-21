@@ -2,9 +2,10 @@ import { useEffect, useState, FormEvent } from 'react';
 import type { CSSProperties } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES } from '../types';
 import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
-import { X, Trash2, Plus, Search, Check, BookOpen, Clock, Palette } from 'lucide-react';
+import { X, Trash2, Plus, Search, Check, RotateCcw } from 'lucide-react';
 import LegalLinks from './LegalLinks';
 import SettingsProfileCard from './SettingsProfileCard';
+import SettingsAccordion from './SettingsAccordion';
 
 interface Props {
   isOpen: boolean;
@@ -58,6 +59,8 @@ export default function SettingsModal({
   const [categoryColor, setCategoryColor] = useState('#64748b');
   const [categoryError, setCategoryError] = useState('');
   const [courseQuery, setCourseQuery] = useState('');
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({ kurse: true, stundenplan: false, aussehen: false });
+  const toggleSection = (key: string) => setOpenSections(prev => ({ ...prev, [key]: !prev[key] }));
 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -72,6 +75,9 @@ export default function SettingsModal({
   const [colorFerien, setColorFerien] = useState(preferences.colorFerien || '#f1c40f');
   const [categoryColors, setCategoryColors] = useState<Record<string, string>>(() =>
     preferences.categoryColors ? { ...preferences.categoryColors } : {}
+  );
+  const [courseColors, setCourseColors] = useState<Record<string, string>>(() =>
+    preferences.courseColors ? { ...preferences.courseColors } : {}
   );
 
   const [oldPin, setOldPin] = useState('');
@@ -108,6 +114,12 @@ export default function SettingsModal({
     ? (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
     : themeMode === 'dark';
 
+  const cleanCourseColors: Record<string, string> = {};
+  for (const courseId of Object.keys(courseColors)) {
+    const color: unknown = courseColors[courseId];
+    if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) cleanCourseColors[courseId] = color;
+  }
+
   const buildPreferences = (clearForcePin = false): UserPreferences => ({
     darkMode,
     themeMode,
@@ -117,6 +129,7 @@ export default function SettingsModal({
     colorSonstiges: categoryColors['SONSTIGES'] || colorSonstiges,
     colorFerien: categoryColors['FERIEN'] || colorFerien,
     categoryColors,
+    courseColors: cleanCourseColors,
     vpBlockMode,
     vpShowTimes,
     forcePinChange: clearForcePin ? false : forcePinChange,
@@ -166,6 +179,21 @@ export default function SettingsModal({
     if (catId === 'SONSTIGES') setColorSonstiges(color);
     if (catId === 'FERIEN') setColorFerien(color);
   };
+
+  const handleCourseColorChange = (courseId: string, color: string) => {
+    setCourseColors(prev => ({ ...prev, [courseId]: color }));
+  };
+
+  const resetCourseColor = (courseId: string) => {
+    setCourseColors(prev => {
+      const next = { ...prev };
+      delete next[courseId];
+      if (courseId === 'CHO') delete next.Chor;
+      return next;
+    });
+  };
+
+  const resetAllCourseColors = () => setCourseColors({});
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -261,6 +289,7 @@ export default function SettingsModal({
   const visibleGks = gks.filter(matchesCourseQuery);
   const visibleAgs = ags.filter(matchesCourseQuery);
   const hasVisibleCourses = visibleLks.length + visibleGks.length + visibleAgs.length > 0;
+  const customCourseColorCount = Object.keys(cleanCourseColors).length;
 
   const renderCourseSection = (title: string, courses: Course[]) => {
     if (!courses.length) return null;
@@ -273,21 +302,54 @@ export default function SettingsModal({
         <div className="calle-course-grid">
           {courses.map(course => {
             const isSelected = selectedCourses.has(course.id);
+            const customColor = courseColors[course.id];
+            const currentColor = customColor || accentColor;
             return (
-              <button
+              <div
                 key={course.id}
-                type="button"
-                onClick={() => toggleCourse(course.id)}
                 className={`calle-course-chip ${isSelected ? 'is-on' : ''}`}
-                aria-pressed={isSelected}
-                aria-label={`${course.name} bei ${course.teacher}${isSelected ? ' abwählen' : ' auswählen'}`}
               >
-                <span className="calle-course-chip-check" aria-hidden="true">
-                  {isSelected && <Check />}
-                </span>
-                <strong>{course.name}</strong>
-                <span className="calle-course-chip-teacher">{course.teacher}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => toggleCourse(course.id)}
+                  className="calle-course-chip-select"
+                  aria-pressed={isSelected}
+                  aria-label={`${course.name} bei ${course.teacher}${isSelected ? ' abwählen' : ' auswählen'}`}
+                >
+                  <span className="calle-course-chip-title">
+                    {isSelected && (
+                      <span className="calle-course-chip-check" aria-hidden="true">
+                        <Check />
+                      </span>
+                    )}
+                    <strong>{course.name}</strong>
+                  </span>
+                  <span className="calle-course-chip-teacher">{course.teacher}</span>
+                </button>
+                {isSelected && (
+                  <>
+                    <input
+                      type="color"
+                      value={currentColor}
+                      onChange={e => handleCourseColorChange(course.id, e.target.value)}
+                      className="calle-course-color-input"
+                      title={`Farbe für ${course.name} wählen`}
+                      aria-label={`Farbe für ${course.name} wählen`}
+                    />
+                    {customColor && (
+                      <button
+                        type="button"
+                        className="calle-course-chip-reset"
+                        onClick={() => resetCourseColor(course.id)}
+                        title="Standardfarbe"
+                        aria-label={`Farbe für ${course.name} zurücksetzen`}
+                      >
+                        <RotateCcw aria-hidden="true" />
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             );
           })}
         </div>
@@ -327,25 +389,17 @@ export default function SettingsModal({
           <div className="calle-set-scroll">
             <div className={`calle-set-layout${vpOnly ? ' is-simple' : ''}`}>
               {!vpOnly && (
-                <section className="calle-set-card calle-set-section calle-set-courses-card">
-                  <header className="calle-set-section-head">
-                    <span className="calle-set-section-icon" aria-hidden="true"><BookOpen /></span>
-                    <div className="calle-set-heading">
-                      <small>Kalender</small>
-                      <h3>Kurse &amp; Kategorien</h3>
-                      <p className="calle-set-section-desc">Wähle deine Kurse und ordne Kategorien und Farben für deinen Kalender.</p>
-                    </div>
-                  </header>
-                  <div className="calle-set-section-body calle-courses-body">
+                <SettingsAccordion
+                  eyebrow="Kalender"
+                  title="Kurse &amp; Kategorien"
+                  open={openSections.kurse}
+                  onToggle={() => toggleSection('kurse')}
+                >
                     {selectedCourses.size === 0 && (
                       <p className="calle-course-required" role="status">Bitte wähle Kurse aus.</p>
                     )}
                     <div className="calle-set-group calle-courses-picker">
                       <div className="calle-set-group-head">
-                        <div>
-                          <h4>Meine Kurse</h4>
-                          <p className="calle-set-group-hint">Tippe Kurse an, um sie in deinem Kalender anzuzeigen.</p>
-                        </div>
                         <div className="calle-course-tools">
                           <label className="calle-course-search">
                             <Search aria-hidden="true" />
@@ -358,6 +412,11 @@ export default function SettingsModal({
                             />
                           </label>
                           <span className="calle-set-count calle-set-count-pill" aria-live="polite">{selectedCourses.size} gewählt</span>
+                          {customCourseColorCount > 0 && (
+                            <button type="button" className="calle-course-colors-reset" onClick={resetAllCourseColors}>
+                              Alle zurücksetzen
+                            </button>
+                          )}
                         </div>
                       </div>
                       {hasVisibleCourses ? (
@@ -376,7 +435,6 @@ export default function SettingsModal({
                         <div className="calle-set-group-head">
                           <div>
                             <h4>Private Kategorien</h4>
-                            <p className="calle-set-group-hint">Eigene Kategorien nur für deinen Kalender.</p>
                           </div>
                           <span className="calle-set-count calle-set-count-pill">{privateCategories.length}/5</span>
                         </div>
@@ -430,7 +488,6 @@ export default function SettingsModal({
                           <div className="calle-set-group-head">
                             <div>
                               <h4>Kategoriefarben</h4>
-                              <p className="calle-set-group-hint">Farben für Termine in deinem Kalender.</p>
                             </div>
                           </div>
                           <div className="calle-cat-colors">
@@ -470,88 +527,79 @@ export default function SettingsModal({
                         </div>
                       )}
                     </div>
-                  </div>
-                </section>
+                </SettingsAccordion>
               )}
 
               <div className="calle-set-side">
-                <section className="calle-set-card calle-set-section">
-                  <header className="calle-set-section-head">
-                    <span className="calle-set-section-icon" aria-hidden="true"><Clock /></span>
-                    <div className="calle-set-heading">
-                      <small>Unterricht</small>
-                      <h3>Stundenplan</h3>
+                <SettingsAccordion
+                  eyebrow="Unterricht"
+                  title="Stundenplan"
+                  open={openSections.stundenplan}
+                  onToggle={() => toggleSection('stundenplan')}
+                >
+                  <div className="calle-switch-list">
+                    <button type="button" className={`calle-settings-switch-row${vpBlockMode ? ' is-on' : ''}`} aria-pressed={vpBlockMode} onClick={() => setVpBlockMode(value => !value)}>
+                      <span><strong>Blöcke zusammenfassen</strong></span><i aria-hidden="true"><b /></i>
+                    </button>
+                    <button type="button" className={`calle-settings-switch-row${vpShowTimes ? ' is-on' : ''}`} aria-pressed={vpShowTimes} onClick={() => setVpShowTimes(value => !value)}>
+                      <span><strong>Uhrzeiten anzeigen</strong></span><i aria-hidden="true"><b /></i>
+                    </button>
+                  </div>
+                </SettingsAccordion>
+
+                <SettingsAccordion
+                  eyebrow="Darstellung"
+                  title="Aussehen"
+                  open={openSections.aussehen}
+                  onToggle={() => toggleSection('aussehen')}
+                >
+                  <div className="calle-set-row">
+                    <div>
+                      <strong>Erscheinungsbild</strong>
                     </div>
-                  </header>
-                  <div className="calle-set-section-body">
-                    <div className="calle-switch-list">
-                      <button type="button" className={`calle-settings-switch-row${vpBlockMode ? ' is-on' : ''}`} aria-pressed={vpBlockMode} onClick={() => setVpBlockMode(value => !value)}>
-                        <span><strong>Blöcke zusammenfassen</strong><small>Fasst aufeinanderfolgende Stunden kompakt zusammen.</small></span><i aria-hidden="true"><b /></i>
-                      </button>
-                      <button type="button" className={`calle-settings-switch-row${vpShowTimes ? ' is-on' : ''}`} aria-pressed={vpShowTimes} onClick={() => setVpShowTimes(value => !value)}>
-                        <span><strong>Uhrzeiten anzeigen</strong><small>Zeigt Beginn und Ende jeder Stunde an.</small></span><i aria-hidden="true"><b /></i>
-                      </button>
+                    <div className="calle-seg">
+                      {(['system', 'light', 'dark'] as const).map(m => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={themeMode === m ? 'is-on' : ''}
+                          onClick={() => {
+                            setThemeMode(m);
+                            setDarkMode(m === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark');
+                          }}
+                        >
+                          {m === 'system' ? 'Auto' : m === 'light' ? 'Hell' : 'Dunkel'}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                </section>
 
-                <section className="calle-set-card calle-set-section calle-set-appearance-card">
-                  <header className="calle-set-section-head">
-                    <span className="calle-set-section-icon" aria-hidden="true"><Palette /></span>
-                    <div className="calle-set-heading">
-                      <small>Darstellung</small>
-                      <h3>Aussehen</h3>
+                  <div className="calle-set-row">
+                    <div>
+                      <strong>Akzentfarbe</strong>
                     </div>
-                  </header>
-                  <div className="calle-set-section-body">
-                    <div className="calle-set-row">
-                      <div>
-                        <strong>Erscheinungsbild</strong>
-                      </div>
-                      <div className="calle-seg">
-                        {(['system', 'light', 'dark'] as const).map(m => (
-                          <button
-                            key={m}
-                            type="button"
-                            className={themeMode === m ? 'is-on' : ''}
-                            onClick={() => {
-                              setThemeMode(m);
-                              setDarkMode(m === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark');
-                            }}
-                          >
-                            {m === 'system' ? 'Auto' : m === 'light' ? 'Hell' : 'Dunkel'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="calle-set-row">
-                      <div>
-                        <strong>Akzentfarbe</strong>
-                      </div>
-                      <div className="calle-swatches">
-                        {ACCENT_PRESETS.map(hex => (
-                          <button
-                            key={hex}
-                            type="button"
-                            className={`calle-swatch ${accentColor.toLowerCase() === hex ? 'is-on' : ''}`}
-                            style={{ backgroundColor: hex }}
-                            onClick={() => setAccentColor(hex)}
-                            aria-label={`Akzent ${hex}`}
-                          />
-                        ))}
-                        <input
-                          type="color"
-                          value={accentColor}
-                          onChange={e => setAccentColor(e.target.value)}
-                          className="calle-color-input"
-                          title="Eigene Farbe"
-                          aria-label="Eigene Akzentfarbe"
+                    <div className="calle-swatches">
+                      {ACCENT_PRESETS.map(hex => (
+                        <button
+                          key={hex}
+                          type="button"
+                          className={`calle-swatch ${accentColor.toLowerCase() === hex ? 'is-on' : ''}`}
+                          style={{ backgroundColor: hex }}
+                          onClick={() => setAccentColor(hex)}
+                          aria-label={`Akzent ${hex}`}
                         />
-                      </div>
+                      ))}
+                      <input
+                        type="color"
+                        value={accentColor}
+                        onChange={e => setAccentColor(e.target.value)}
+                        className="calle-color-input"
+                        title="Eigene Farbe"
+                        aria-label="Eigene Akzentfarbe"
+                      />
                     </div>
                   </div>
-                </section>
+                </SettingsAccordion>
               </div>
             </div>
 
