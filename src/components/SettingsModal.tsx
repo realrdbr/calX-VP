@@ -1,11 +1,9 @@
-import { useEffect, useState, FormEvent } from 'react';
-import type { CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES } from '../types';
 import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
-import { X, Trash2, Plus, Search, Check, RotateCcw } from 'lucide-react';
+import { X, Trash2, Plus, Search, RotateCcw } from 'lucide-react';
 import LegalLinks from './LegalLinks';
-import SettingsProfileCard from './SettingsProfileCard';
-import SettingsAccordion from './SettingsAccordion';
+import CalleIcon from './CalleIcon';
 
 interface Props {
   isOpen: boolean;
@@ -29,6 +27,8 @@ interface Props {
 }
 
 const ACCENT_PRESETS = ['#f42b6a', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6'];
+const THEME_MODES = ['system', 'light', 'dark'] as const;
+const THEME_LABELS: Record<typeof THEME_MODES[number], string> = { system: 'Auto', light: 'Hell', dark: 'Dunkel' };
 
 export default function SettingsModal({
   isOpen,
@@ -59,11 +59,13 @@ export default function SettingsModal({
   const [categoryColor, setCategoryColor] = useState('#64748b');
   const [categoryError, setCategoryError] = useState('');
   const [courseQuery, setCourseQuery] = useState('');
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>({ kurse: true, stundenplan: false, aussehen: false });
-  const toggleSection = (key: string) => setOpenSections(prev => ({ ...prev, [key]: !prev[key] }));
+  const [sheet, setSheet] = useState<'courses' | 'colors' | null>(null);
 
-  const [saving, setSaving] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'error'>('idle');
   const [saveError, setSaveError] = useState('');
+  const saveTimer = useRef<number | null>(null);
+  const lastSavedRef = useRef<string | null>(null);
+
   const isPage = display === 'page';
 
   const [darkMode, setDarkMode] = useState(preferences.darkMode);
@@ -108,7 +110,18 @@ export default function SettingsModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [pinModalOpen, forcePinChange]);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!sheet) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSheet(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sheet]);
+
+  useEffect(() => () => {
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+  }, []);
 
   const isDark = themeMode === 'system'
     ? (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
@@ -120,7 +133,7 @@ export default function SettingsModal({
     if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) cleanCourseColors[courseId] = color;
   }
 
-  const buildPreferences = (clearForcePin = false): UserPreferences => ({
+  const buildPreferences = useCallback((): UserPreferences => ({
     darkMode,
     themeMode,
     accentColor,
@@ -132,15 +145,70 @@ export default function SettingsModal({
     courseColors: cleanCourseColors,
     vpBlockMode,
     vpShowTimes,
-    forcePinChange: clearForcePin ? false : forcePinChange,
-  });
+    forcePinChange: forcePinChange ? true : false,
+  }), [darkMode, themeMode, accentColor, colorKlausur, colorHausaufgabe, colorSonstiges, colorFerien, categoryColors, courseColors, vpBlockMode, vpShowTimes, forcePinChange]);
 
-  const requestClose = () => {
-    if (forcePinChange) {
-      setPinModalOpen(true);
+  const prefsSnapshot = JSON.stringify(buildPreferences());
+  const coursesSnapshot = Array.from(selectedCourses).sort().join(',');
+  const snapshot = `${prefsSnapshot}|${coursesSnapshot}`;
+
+  // Live preview of theme and accent color while editing.
+  useEffect(() => { onThemeModeChange?.(themeMode); }, [themeMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onAccentColorChange?.(accentColor); }, [accentColor]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-save after every change (debounced), show a retry bar only on failure.
+  useEffect(() => {
+    if (lastSavedRef.current === null) {
+      lastSavedRef.current = snapshot;
       return;
     }
-    onClose();
+    if (snapshot === lastSavedRef.current) return;
+    if (forcePinChange) return;
+    if (!vpOnly && selectedCourses.size === 0) {
+      setSaveState('error');
+      setSaveError('Bitte wähle Kurse aus.');
+      return;
+    }
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    setSaveState('saving');
+    setSaveError('');
+    const target = snapshot;
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      void Promise.resolve(onSave(buildPreferences(), undefined, Array.from(selectedCourses), undefined))
+        .then(() => {
+          lastSavedRef.current = target;
+          setSaveState('idle');
+          setSaveError('');
+        })
+        .catch((reason: unknown) => {
+          setSaveState('error');
+          setSaveError(reason instanceof Error ? reason.message : 'Speichern fehlgeschlagen.');
+        });
+    }, 450);
+    return () => {
+      if (saveTimer.current !== null) {
+        window.clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+    };
+  }, [snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const retrySave = async () => {
+    if (!vpOnly && selectedCourses.size === 0) {
+      setSaveError('Bitte wähle Kurse aus.');
+      return;
+    }
+    setSaveState('saving');
+    setSaveError('');
+    try {
+      await onSave(buildPreferences(), undefined, Array.from(selectedCourses), undefined);
+      lastSavedRef.current = snapshot;
+      setSaveState('idle');
+    } catch (reason) {
+      setSaveState('error');
+      setSaveError(reason instanceof Error ? reason.message : 'Speichern fehlgeschlagen.');
+    }
   };
 
   const openPinModal = () => {
@@ -195,33 +263,16 @@ export default function SettingsModal({
 
   const resetAllCourseColors = () => setCourseColors({});
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (forcePinChange) {
-      setPinModalOpen(true);
-      return;
-    }
-    if (!vpOnly && selectedCourses.size === 0) {
-      setSaveError('Bitte wähle Kurse aus.');
-      return;
-    }
-    setSaving(true);
-    setSaveError('');
-    try {
-      await onSave(
-        buildPreferences(),
-        undefined,
-        Array.from(selectedCourses),
-        undefined
-      );
-      onThemeModeChange?.(themeMode);
-      onAccentColorChange?.(accentColor);
-      if (!isPage) onClose();
-    } catch (reason) {
-      setSaveError(reason instanceof Error ? reason.message : 'Einstellungen konnten nicht gespeichert werden.');
-    } finally {
-      setSaving(false);
-    }
+  const resetCategoryColor = (catId: string) => {
+    setCategoryColors(prev => {
+      const next = { ...prev };
+      delete next[catId];
+      return next;
+    });
+    if (catId === 'KLAUSUR') setColorKlausur('#e65176');
+    if (catId === 'HAUSAUFGABE') setColorHausaufgabe('#59b3cb');
+    if (catId === 'SONSTIGES') setColorSonstiges('#3d60c7');
+    if (catId === 'FERIEN') setColorFerien('#f1c40f');
   };
 
   const handlePinSubmit = async (e: FormEvent) => {
@@ -280,6 +331,8 @@ export default function SettingsModal({
     }
   };
 
+  if (!isOpen) return null;
+
   const courseSearch = courseQuery.trim().toLowerCase();
   const matchesCourseQuery = (course: Course) => !courseSearch || `${course.name} ${course.teacher}`.toLowerCase().includes(courseSearch);
   const lks = allCourses.filter(c => c.type === 'LK');
@@ -290,64 +343,91 @@ export default function SettingsModal({
   const visibleAgs = ags.filter(matchesCourseQuery);
   const hasVisibleCourses = visibleLks.length + visibleGks.length + visibleAgs.length > 0;
   const customCourseColorCount = Object.keys(cleanCourseColors).length;
+  const classLabel = className?.trim() ? `Klasse ${className.trim()}` : 'Konto';
+  const themeIndex = Math.max(0, THEME_MODES.indexOf(themeMode));
 
   const renderCourseSection = (title: string, courses: Course[]) => {
     if (!courses.length) return null;
     return (
-      <div className="calle-course-group">
-        <div className="calle-course-group-head">
-          <h5>{title}</h5>
-          <span>{courses.length}</span>
-        </div>
-        <div className="calle-course-grid">
+      <div key={title}>
+        <h2 className="opt-group-title">{title}</h2>
+        <div className="opt-chips">
           {courses.map(course => {
             const isSelected = selectedCourses.has(course.id);
             const customColor = courseColors[course.id];
             const currentColor = customColor || accentColor;
             return (
-              <div
-                key={course.id}
-                className={`calle-course-chip ${isSelected ? 'is-on' : ''}`}
-              >
+              <div key={course.id} className="opt-chip-wrap">
                 <button
                   type="button"
                   onClick={() => toggleCourse(course.id)}
-                  className="calle-course-chip-select"
+                  className={`opt-chip${isSelected ? ' on' : ''}`}
                   aria-pressed={isSelected}
                   aria-label={`${course.name} bei ${course.teacher}${isSelected ? ' abwählen' : ' auswählen'}`}
                 >
-                  <span className="calle-course-chip-title">
-                    {isSelected && (
-                      <span className="calle-course-chip-check" aria-hidden="true">
-                        <Check />
-                      </span>
-                    )}
-                    <strong>{course.name}</strong>
-                  </span>
-                  <span className="calle-course-chip-teacher">{course.teacher}</span>
+                  <b>{course.name}</b>
+                  <small>{course.teacher}</small>
                 </button>
                 {isSelected && (
-                  <>
-                    <input
-                      type="color"
-                      value={currentColor}
-                      onChange={e => handleCourseColorChange(course.id, e.target.value)}
-                      className="calle-course-color-input"
-                      title={`Farbe für ${course.name} wählen`}
-                      aria-label={`Farbe für ${course.name} wählen`}
-                    />
-                    {customColor && (
-                      <button
-                        type="button"
-                        className="calle-course-chip-reset"
-                        onClick={() => resetCourseColor(course.id)}
-                        title="Standardfarbe"
-                        aria-label={`Farbe für ${course.name} zurücksetzen`}
-                      >
-                        <RotateCcw aria-hidden="true" />
-                      </button>
-                    )}
-                  </>
+                  <input
+                    type="color"
+                    value={currentColor}
+                    onChange={e => handleCourseColorChange(course.id, e.target.value)}
+                    className="opt-chip-color"
+                    title={`Farbe für ${course.name} wählen`}
+                    aria-label={`Farbe für ${course.name} wählen`}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const renderDesktopCourseSection = (title: string, courses: Course[]) => {
+    if (!courses.length) return null;
+    return (
+      <div className="opt-desk-course-group" key={title}>
+        <h3>{title}</h3>
+        <div className="opt-desk-tiles">
+          {courses.map(course => {
+            const isSelected = selectedCourses.has(course.id);
+            const customColor = courseColors[course.id];
+            const currentColor = customColor || accentColor;
+            return (
+              <div key={course.id} className={`opt-desk-tile${isSelected ? ' on' : ''}`}>
+                <button
+                  type="button"
+                  onClick={() => toggleCourse(course.id)}
+                  className="opt-desk-tile-btn"
+                  aria-pressed={isSelected}
+                  aria-label={`${course.name} bei ${course.teacher}${isSelected ? ' abwählen' : ' auswählen'}`}
+                >
+                  <b>{course.name}</b>
+                  <small>{course.teacher}</small>
+                </button>
+                {isSelected && (
+                  <input
+                    type="color"
+                    value={currentColor}
+                    onChange={e => handleCourseColorChange(course.id, e.target.value)}
+                    className="opt-desk-tile-color"
+                    title={`Farbe für ${course.name} wählen`}
+                    aria-label={`Farbe für ${course.name} wählen`}
+                  />
+                )}
+                {isSelected && customColor && (
+                  <button
+                    type="button"
+                    className="opt-desk-tile-reset"
+                    onClick={() => resetCourseColor(course.id)}
+                    title="Standardfarbe"
+                    aria-label={`Farbe für ${course.name} zurücksetzen`}
+                  >
+                    <RotateCcw aria-hidden="true" />
+                  </button>
                 )}
               </div>
             );
@@ -359,263 +439,454 @@ export default function SettingsModal({
 
   return (
     <div
-      className={isPage ? 'calle-settings-page' : 'cal-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4'}
+      className={`calle-settings-page opt-page${isPage ? '' : ' is-modal'}`}
       data-theme={isDark ? 'dark' : 'light'}
-      style={{ '--cal-pink': accentColor, '--cal-edge': accentColor } as CSSProperties}
+      style={{ '--cal-pink': accentColor, '--cal-edge': accentColor, '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)' } as CSSProperties}
     >
-      <div className={isPage ? 'calle-settings-wrap' : 'cal-modal-panel calle-settings-modal'}>
-        <header className="calle-set-head">
-          <div>
-            <h2>Einstellungen</h2>
-            {isPage && !vpOnly && <p className="calle-set-subtitle">Kurse, Kategorien und Darstellung für deinen Kalender.</p>}
+      <div className="opt-wrap opt-mobile">
+        <section className="opt-me" aria-label="Profil">
+          <span className="opt-av" aria-hidden="true"><CalleIcon name="user" /></span>
+          <div className="opt-me-text">
+            <b>{username}</b>
+            <small>{classLabel}</small>
           </div>
-          {!isPage && (
-            <button type="button" onClick={requestClose} className="calle-set-close" aria-label="Schließen">
-              <X className="w-5 h-5" />
-            </button>
-          )}
-        </header>
+          <div className="opt-acts">
+            <button type="button" onClick={openPinModal}>{hasPin ? 'PIN ändern' : 'PIN festlegen'}</button>
+            {onLogout && <button type="button" className="out" onClick={() => onLogout()}>Abmelden</button>}
+          </div>
+          {profileNotice && <p className="opt-notice" role="status">{profileNotice}</p>}
+        </section>
 
-        <SettingsProfileCard
-          username={username}
-          className={className}
-          pinLabel={hasPin ? 'PIN ändern' : 'PIN festlegen'}
-          onPinChange={openPinModal}
-          onLogout={onLogout ? () => onLogout() : undefined}
-          notice={profileNotice}
-        />
-
-        <form onSubmit={handleSubmit} className="calle-set-form">
-          <div className="calle-set-scroll">
-            <div className={`calle-set-layout${vpOnly ? ' is-simple' : ''}`}>
-              {!vpOnly && (
-                <SettingsAccordion
-                  eyebrow="Kalender"
-                  title="Kurse &amp; Kategorien"
-                  open={openSections.kurse}
-                  onToggle={() => toggleSection('kurse')}
-                >
-                    {selectedCourses.size === 0 && (
-                      <p className="calle-course-required" role="status">Bitte wähle Kurse aus.</p>
-                    )}
-                    <div className="calle-set-group calle-courses-picker">
-                      <div className="calle-set-group-head">
-                        <div className="calle-course-tools">
-                          <label className="calle-course-search">
-                            <Search aria-hidden="true" />
-                            <input
-                              type="search"
-                              value={courseQuery}
-                              onChange={e => setCourseQuery(e.target.value)}
-                              placeholder="Kurs oder Lehrkraft suchen"
-                              aria-label="Kurse durchsuchen"
-                            />
-                          </label>
-                          <span className="calle-set-count calle-set-count-pill" aria-live="polite">{selectedCourses.size} gewählt</span>
-                          {customCourseColorCount > 0 && (
-                            <button type="button" className="calle-course-colors-reset" onClick={resetAllCourseColors}>
-                              Alle zurücksetzen
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {hasVisibleCourses ? (
-                        <div className="calle-course-groups">
-                          {renderCourseSection('Leistungskurse (LK)', visibleLks)}
-                          {renderCourseSection('Grundkurse (GK)', visibleGks)}
-                          {renderCourseSection('Arbeitsgemeinschaften (AG)', visibleAgs)}
-                        </div>
-                      ) : (
-                        <p className="calle-empty-note">Keine Kurse für „{courseQuery.trim()}“ gefunden.</p>
-                      )}
-                    </div>
-
-                    <div className="calle-cat-grid">
-                      <div className="calle-set-group calle-private-cats">
-                        <div className="calle-set-group-head">
-                          <div>
-                            <h4>Private Kategorien</h4>
-                          </div>
-                          <span className="calle-set-count calle-set-count-pill">{privateCategories.length}/5</span>
-                        </div>
-                        {categoryError && <div className="calle-err" role="alert">{categoryError}</div>}
-
-                        <div className="calle-cat-add">
-                          <input
-                            maxLength={64}
-                            placeholder="Neue Kategorie…"
-                            value={categoryName}
-                            onChange={e => setCategoryName(e.target.value)}
-                            aria-label="Name der neuen Kategorie"
-                          />
-                          <input
-                            type="color"
-                            value={categoryColor}
-                            onChange={e => setCategoryColor(e.target.value)}
-                            className="calle-color-input"
-                            title="Farbe wählen"
-                            aria-label="Farbe der neuen Kategorie"
-                          />
-                          <button
-                            type="button"
-                            className="calle-primary-pill"
-                            disabled={!categoryName.trim() || privateCategories.length >= 5}
-                            onClick={handleCreatePrivateCategory}
-                            aria-label="Kategorie hinzufügen"
-                          >
-                            <Plus aria-hidden="true" />
-                            <span>Hinzufügen</span>
-                          </button>
-                        </div>
-
-                        <div className="calle-cat-list">
-                          {privateCategories.length === 0 ? (
-                            <p className="calle-empty-note">Noch keine eigenen Kategorien.</p>
-                          ) : privateCategories.map(cat => (
-                            <div key={cat.id} className="calle-cat-item">
-                              <i className="calle-cat-item-color" style={{ backgroundColor: cat.color }} aria-hidden="true" />
-                              <span className="calle-cat-item-name">{cat.name}</span>
-                              <button type="button" onClick={() => handleDeletePrivateCategory(cat)} aria-label={`${cat.name} löschen`} title={`${cat.name} löschen`}>
-                                <Trash2 aria-hidden="true" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      {categories.length > 0 && (
-                        <div className="calle-set-group calle-category-colors">
-                          <div className="calle-set-group-head">
-                            <div>
-                              <h4>Kategoriefarben</h4>
-                            </div>
-                          </div>
-                          <div className="calle-cat-colors">
-                            {categories.map(cat => {
-                              const isOverridden = !!categoryColors[cat.id];
-                              const currentColor = categoryColors[cat.id] || cat.color || '#3d60c7';
-                              return (
-                                <div key={cat.id} className={`calle-cat-color-item${isOverridden ? ' is-custom' : ''}`}>
-                                  <span className="calle-cat-color-label">{cat.name}</span>
-                                  <div className="calle-cat-color-control">
-                                    {isOverridden && (
-                                      <button
-                                        type="button"
-                                        className="calle-reset-link"
-                                        onClick={() => {
-                                          const next = { ...categoryColors };
-                                          delete next[cat.id];
-                                          setCategoryColors(next);
-                                        }}
-                                      >
-                                        Standard
-                                      </button>
-                                    )}
-                                    <input
-                                      type="color"
-                                      value={currentColor}
-                                      onChange={e => handleCategoryColorChange(cat.id, e.target.value)}
-                                      className="calle-color-input"
-                                      title={`Farbe für ${cat.name}`}
-                                      aria-label={`Farbe für ${cat.name}`}
-                                    />
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                </SettingsAccordion>
-              )}
-
-              <div className="calle-set-side">
-                <SettingsAccordion
-                  eyebrow="Unterricht"
-                  title="Stundenplan"
-                  open={openSections.stundenplan}
-                  onToggle={() => toggleSection('stundenplan')}
-                >
-                  <div className="calle-switch-list">
-                    <button type="button" className={`calle-settings-switch-row${vpBlockMode ? ' is-on' : ''}`} aria-pressed={vpBlockMode} onClick={() => setVpBlockMode(value => !value)}>
-                      <span><strong>Blöcke zusammenfassen</strong></span><i aria-hidden="true"><b /></i>
-                    </button>
-                    <button type="button" className={`calle-settings-switch-row${vpShowTimes ? ' is-on' : ''}`} aria-pressed={vpShowTimes} onClick={() => setVpShowTimes(value => !value)}>
-                      <span><strong>Uhrzeiten anzeigen</strong></span><i aria-hidden="true"><b /></i>
-                    </button>
-                  </div>
-                </SettingsAccordion>
-
-                <SettingsAccordion
-                  eyebrow="Darstellung"
-                  title="Aussehen"
-                  open={openSections.aussehen}
-                  onToggle={() => toggleSection('aussehen')}
-                >
-                  <div className="calle-set-row">
-                    <div>
-                      <strong>Erscheinungsbild</strong>
-                    </div>
-                    <div className="calle-seg">
-                      {(['system', 'light', 'dark'] as const).map(m => (
-                        <button
-                          key={m}
-                          type="button"
-                          className={themeMode === m ? 'is-on' : ''}
-                          onClick={() => {
-                            setThemeMode(m);
-                            setDarkMode(m === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark');
-                          }}
-                        >
-                          {m === 'system' ? 'Auto' : m === 'light' ? 'Hell' : 'Dunkel'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="calle-set-row">
-                    <div>
-                      <strong>Akzentfarbe</strong>
-                    </div>
-                    <div className="calle-swatches">
-                      {ACCENT_PRESETS.map(hex => (
-                        <button
-                          key={hex}
-                          type="button"
-                          className={`calle-swatch ${accentColor.toLowerCase() === hex ? 'is-on' : ''}`}
-                          style={{ backgroundColor: hex }}
-                          onClick={() => setAccentColor(hex)}
-                          aria-label={`Akzent ${hex}`}
-                        />
-                      ))}
-                      <input
-                        type="color"
-                        value={accentColor}
-                        onChange={e => setAccentColor(e.target.value)}
-                        className="calle-color-input"
-                        title="Eigene Farbe"
-                        aria-label="Eigene Akzentfarbe"
-                      />
-                    </div>
-                  </div>
-                </SettingsAccordion>
-              </div>
-            </div>
-
-            <div className="calle-set-actions">
-              {saveError ? <p className="calle-err" role="alert">{saveError}</p> : <p className="calle-set-save-hint">Änderungen gelten nach dem Speichern für dein Konto.</p>}
-              <button type="submit" disabled={saving} className="calle-primary-pill">
-                {saving ? 'Speichert…' : 'Änderungen speichern'}
+        {!vpOnly && (
+          <>
+            <h2 className="opt-heading">Kalender</h2>
+            <div className="opt-group">
+              <button type="button" className="opt-row opt-chev" onClick={() => setSheet('courses')}>
+                Meine Kurse
+                <small>{selectedCourses.size} gewählt</small>
+              </button>
+              <button type="button" className="opt-row opt-chev" onClick={() => setSheet('colors')}>
+                Kategorien und Farben
               </button>
             </div>
+          </>
+        )}
 
-            <footer className="calle-set-foot">
-              <LegalLinks themeMode={isDark ? 'dark' : 'light'} />
-            </footer>
+        <h2 className="opt-heading">Stundenplan</h2>
+        <div className="opt-group">
+          <label className="opt-row">
+            Blöcke zusammenfassen
+            <input
+              type="checkbox"
+              className="opt-sw"
+              checked={vpBlockMode}
+              onChange={e => setVpBlockMode(e.target.checked)}
+            />
+          </label>
+          <label className="opt-row">
+            Uhrzeiten anzeigen
+            <input
+              type="checkbox"
+              className="opt-sw"
+              checked={vpShowTimes}
+              onChange={e => setVpShowTimes(e.target.checked)}
+            />
+          </label>
+        </div>
+
+        <h2 className="opt-heading">Aussehen</h2>
+        <div className="opt-group">
+          <div className="opt-block">
+            <div className="opt-seg" style={{ '--i': themeIndex } as CSSProperties}>
+              {THEME_MODES.map(m => (
+                <button
+                  key={m}
+                  type="button"
+                  className={themeMode === m ? 'on' : ''}
+                  onClick={() => {
+                    setThemeMode(m);
+                    setDarkMode(m === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark');
+                  }}
+                >
+                  {THEME_LABELS[m]}
+                </button>
+              ))}
+            </div>
           </div>
-        </form>
+          <div className="opt-block">
+            <div className="opt-dots" role="group" aria-label="Akzentfarbe">
+              {ACCENT_PRESETS.map(hex => (
+                <button
+                  key={hex}
+                  type="button"
+                  className={accentColor.toLowerCase() === hex ? 'on' : ''}
+                  style={{ backgroundColor: hex }}
+                  onClick={() => setAccentColor(hex)}
+                  aria-label={`Akzentfarbe ${hex}`}
+                />
+              ))}
+              <label className="opt-color-custom" title="Eigene Farbe">
+                <input
+                  type="color"
+                  value={accentColor}
+                  onChange={e => setAccentColor(e.target.value)}
+                  className="opt-color"
+                  aria-label="Eigene Akzentfarbe"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <footer className="calle-set-foot">
+          <LegalLinks themeMode={isDark ? 'dark' : 'light'} />
+        </footer>
       </div>
+
+      <div className="opt-desktop">
+        <div className="opt-desk-main">
+          <header className="opt-desk-header">
+            <h1>Optionen</h1>
+            <span className="opt-desk-avatar" aria-hidden="true"><CalleIcon name="user" /></span>
+            <div className="opt-desk-who">
+              <b>{username}</b>
+              <small>{classLabel}</small>
+            </div>
+            <button type="button" className="opt-desk-btn" onClick={openPinModal}>
+              {hasPin ? 'PIN ändern' : 'PIN festlegen'}
+            </button>
+            {onLogout && (
+              <button type="button" className="opt-desk-btn is-acc" onClick={() => onLogout()}>
+                Abmelden
+              </button>
+            )}
+          </header>
+          {profileNotice && <p className="opt-desk-notice" role="status">{profileNotice}</p>}
+
+          <div className="opt-desk-layout">
+            {!vpOnly && (
+              <section className="opt-desk-card opt-desk-courses">
+                <header className="opt-desk-card-head">
+                  <h2>Meine Kurse</h2>
+                  <small aria-live="polite">{selectedCourses.size} gewählt</small>
+                  {customCourseColorCount > 0 && (
+                    <button type="button" className="opt-desk-link" onClick={resetAllCourseColors}>
+                      Farben zurücksetzen
+                    </button>
+                  )}
+                  <label className="opt-desk-search">
+                    <Search aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={courseQuery}
+                      onChange={e => setCourseQuery(e.target.value)}
+                      placeholder="Kurs oder Lehrkraft suchen"
+                      aria-label="Kurse durchsuchen"
+                    />
+                  </label>
+                </header>
+                {selectedCourses.size === 0 && (
+                  <p className="opt-desk-hint" role="status">Bitte wähle Kurse aus.</p>
+                )}
+                {hasVisibleCourses ? (
+                  <div className="opt-desk-course-groups">
+                    {renderDesktopCourseSection('Leistungskurse (LK)', visibleLks)}
+                    {renderDesktopCourseSection('Grundkurse (GK)', visibleGks)}
+                    {renderDesktopCourseSection('Arbeitsgemeinschaften (AG)', visibleAgs)}
+                  </div>
+                ) : (
+                  <p className="opt-desk-empty">Keine Kurse für „{courseQuery.trim()}“ gefunden.</p>
+                )}
+              </section>
+            )}
+
+            <div className="opt-desk-side">
+              {!vpOnly && (
+                <section className="opt-desk-card">
+                  <h2>Kategorien</h2>
+                  <div className="opt-desk-cats">
+                    {categories.filter(cat => !cat.isPrivate).map(cat => {
+                      const isOverridden = !!categoryColors[cat.id];
+                      const currentColor = categoryColors[cat.id] || cat.color || '#3d60c7';
+                      return (
+                        <div key={cat.id} className="opt-desk-cat">
+                          <span className="opt-desk-cat-name">{cat.name}</span>
+                          <div className="opt-desk-cat-ctl">
+                            {isOverridden && (
+                              <button
+                                type="button"
+                                className="opt-desk-reset"
+                                onClick={() => resetCategoryColor(cat.id)}
+                              >
+                                Standard
+                              </button>
+                            )}
+                            <input
+                              type="color"
+                              value={currentColor}
+                              onChange={e => handleCategoryColorChange(cat.id, e.target.value)}
+                              title={`Farbe für ${cat.name}`}
+                              aria-label={`Farbe für ${cat.name}`}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="opt-desk-cats-head">
+                    <h3>Eigene Kategorien</h3>
+                    <span className="opt-desk-count">{privateCategories.length}/5</span>
+                  </div>
+                  {categoryError && <p className="opt-desk-error" role="alert">{categoryError}</p>}
+                  {privateCategories.length === 0 ? (
+                    <p className="opt-desk-empty">Noch keine eigenen Kategorien.</p>
+                  ) : (
+                    <div className="opt-desk-cats">
+                      {privateCategories.map(cat => (
+                        <div key={cat.id} className="opt-desk-cat-item">
+                          <i style={{ backgroundColor: cat.color }} aria-hidden="true" />
+                          <span>{cat.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeletePrivateCategory(cat)}
+                            aria-label={`${cat.name} löschen`}
+                            title={`${cat.name} löschen`}
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="opt-desk-new">
+                    <input
+                      type="text"
+                      maxLength={64}
+                      placeholder={privateCategories.length >= 5 ? 'Maximal 5 eigene Kategorien' : 'Neue Kategorie'}
+                      value={categoryName}
+                      disabled={privateCategories.length >= 5}
+                      onChange={e => setCategoryName(e.target.value)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          void handleCreatePrivateCategory();
+                        }
+                      }}
+                      aria-label="Name der neuen Kategorie"
+                    />
+                    <input
+                      type="color"
+                      value={categoryColor}
+                      onChange={e => setCategoryColor(e.target.value)}
+                      title="Farbe wählen"
+                      aria-label="Farbe der neuen Kategorie"
+                    />
+                    <button
+                      type="button"
+                      className="opt-desk-btn is-acc"
+                      disabled={!categoryName.trim() || privateCategories.length >= 5}
+                      onClick={() => void handleCreatePrivateCategory()}
+                      aria-label="Kategorie hinzufügen"
+                    >
+                      <Plus aria-hidden="true" />
+                      <span>Hinzufügen</span>
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              <section className="opt-desk-card">
+                <h2>Stundenplan</h2>
+                <label className="opt-desk-row">
+                  Blöcke zusammenfassen
+                  <input
+                    type="checkbox"
+                    className="opt-desk-sw"
+                    checked={vpBlockMode}
+                    onChange={e => setVpBlockMode(e.target.checked)}
+                  />
+                </label>
+                <label className="opt-desk-row">
+                  Uhrzeiten anzeigen
+                  <input
+                    type="checkbox"
+                    className="opt-desk-sw"
+                    checked={vpShowTimes}
+                    onChange={e => setVpShowTimes(e.target.checked)}
+                  />
+                </label>
+              </section>
+
+              <section className="opt-desk-card">
+                <h2>Aussehen</h2>
+                <div className="opt-desk-seg" role="group" aria-label="Erscheinungsbild">
+                  {THEME_MODES.map(m => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={themeMode === m ? 'on' : ''}
+                      onClick={() => {
+                        setThemeMode(m);
+                        setDarkMode(m === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : m === 'dark');
+                      }}
+                    >
+                      {THEME_LABELS[m]}
+                    </button>
+                  ))}
+                </div>
+                <div className="opt-desk-dots" role="group" aria-label="Akzentfarbe">
+                  {ACCENT_PRESETS.map(hex => (
+                    <button
+                      key={hex}
+                      type="button"
+                      className={accentColor.toLowerCase() === hex ? 'on' : ''}
+                      style={{ backgroundColor: hex }}
+                      onClick={() => setAccentColor(hex)}
+                      aria-label={`Akzentfarbe ${hex}`}
+                    />
+                  ))}
+                  <label className="opt-color-custom" title="Eigene Farbe">
+                    <input
+                      type="color"
+                      value={accentColor}
+                      onChange={e => setAccentColor(e.target.value)}
+                      className="opt-color"
+                      aria-label="Eigene Akzentfarbe"
+                    />
+                  </label>
+                </div>
+              </section>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+      {sheet && (
+        <section className="opt-sheet" role="dialog" aria-modal="true" aria-label={sheet === 'courses' ? 'Meine Kurse' : 'Kategorien und Farben'}>
+          <div className="opt-sheet-top">
+            <h1>{sheet === 'courses' ? 'Meine Kurse' : 'Kategorien und Farben'}</h1>
+            <button type="button" onClick={() => setSheet(null)}>Fertig</button>
+          </div>
+
+          {sheet === 'courses' && (
+            <>
+              <label className="opt-search">
+                <input
+                  type="search"
+                  value={courseQuery}
+                  onChange={e => setCourseQuery(e.target.value)}
+                  placeholder="Kurs oder Lehrkraft suchen"
+                  aria-label="Kurse durchsuchen"
+                />
+              </label>
+              {selectedCourses.size === 0 && (
+                <p className="opt-err" role="status">Bitte wähle Kurse aus.</p>
+              )}
+              {customCourseColorCount > 0 && (
+                <button type="button" className="opt-reset-link" onClick={resetAllCourseColors}>
+                  Alle Kursfarben zurücksetzen
+                </button>
+              )}
+              {hasVisibleCourses ? (
+                <div className="opt-course-groups">
+                  {renderCourseSection('Leistungskurse', visibleLks)}
+                  {renderCourseSection('Grundkurse', visibleGks)}
+                  {renderCourseSection('Arbeitsgemeinschaften', visibleAgs)}
+                </div>
+              ) : (
+                <p className="opt-empty">Kein Kurs gefunden.</p>
+              )}
+            </>
+          )}
+
+          {sheet === 'colors' && (
+            <>
+              <div className="opt-group">
+                {categories.map(cat => {
+                  const currentColor = categoryColors[cat.id] || cat.color || '#3d60c7';
+                  return (
+                    <label className="opt-color-row" key={cat.id}>
+                      {cat.name}
+                      <input
+                        type="color"
+                        value={currentColor}
+                        onChange={e => handleCategoryColorChange(cat.id, e.target.value)}
+                        title={`Farbe für ${cat.name}`}
+                        aria-label={`Farbe für ${cat.name}`}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="opt-group-head">
+                <h2 className="opt-group-title">Eigene Kategorien</h2>
+                <span className="opt-count-pill">{privateCategories.length}/5</span>
+              </div>
+              {categoryError && <p className="opt-err" role="alert">{categoryError}</p>}
+              {privateCategories.length > 0 && (
+                <div className="opt-group">
+                  {privateCategories.map(cat => (
+                    <div className="opt-row" key={cat.id}>
+                      <span className="opt-cat-dot" style={{ backgroundColor: cat.color }} aria-hidden="true" />
+                      <span className="opt-cat-name">{cat.name}</span>
+                      <button
+                        type="button"
+                        className="opt-cat-del"
+                        onClick={() => void handleDeletePrivateCategory(cat)}
+                        aria-label={`${cat.name} löschen`}
+                        title={`${cat.name} löschen`}
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="opt-cat-add">
+                <input
+                  type="text"
+                  maxLength={64}
+                  placeholder="Eigene Kategorie hinzufügen (max. 5)"
+                  value={categoryName}
+                  onChange={e => setCategoryName(e.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void handleCreatePrivateCategory();
+                    }
+                  }}
+                  aria-label="Name der neuen Kategorie"
+                />
+                <input
+                  type="color"
+                  value={categoryColor}
+                  onChange={e => setCategoryColor(e.target.value)}
+                  title="Farbe wählen"
+                  aria-label="Farbe der neuen Kategorie"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleCreatePrivateCategory()}
+                  disabled={!categoryName.trim() || privateCategories.length >= 5}
+                  aria-label="Kategorie hinzufügen"
+                  title="Kategorie hinzufügen"
+                >
+                  <Plus aria-hidden="true" />
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {saveState === 'error' && saveError && (
+        <button type="button" className="opt-save-bar" onClick={() => void retrySave()} role="alert">
+          {saveError === 'Bitte wähle Kurse aus.' ? saveError : 'Nicht gespeichert. Erneut versuchen'}
+        </button>
+      )}
 
       {pinModalOpen && (
         <div

@@ -323,9 +323,7 @@ function parseWeek(value?: string): Date {
 }
 
 function defaultScheduleWeek(): Date {
-  const today = new Date();
-  const defaultDay = today.getDay() === 6 ? addDays(today, 2) : today.getDay() === 0 ? addDays(today, 1) : today;
-  return startOfISOWeek(defaultDay);
+  return startOfISOWeek(new Date());
 }
 
 function dateKeys(week: Record<string, VpPlan | null> | undefined): string[] {
@@ -946,7 +944,9 @@ function WeekControls({
         </button>
         <button type="button" className="vp-week-arrow" onClick={() => onChange(1)} aria-label="Nächste Woche"><ChevronRight /></button>
       </div>
-      <button type="button" className={`vp-today-button vp-week-today${formatWeek(date) === formatWeek(new Date()) ? ' is-current-week' : ' is-other-week'}`} onClick={() => onChange(0)}>Diese Woche</button>
+      {formatWeek(date) !== formatWeek(new Date()) && (
+        <button type="button" className="vp-today-button vp-week-today is-other-week" onClick={() => onChange(0)}>Diese Woche</button>
+      )}
       {children}
     </div>
   );
@@ -977,11 +977,7 @@ export default function VpApp() {
   const [sessionChecked, setSessionChecked] = useState(false);
   const [payload, setPayload] = useState<JsonRecord | null>(null);
   const [payloadPage, setPayloadPage] = useState<string | null>(null);
-  const [filterViewOverride, setFilterViewOverride] = useState<{ adminMode: boolean; filtersActive: boolean } | null>(null);
-  const planAdminMode = typeof payload?.adminMode === 'boolean' ? payload.adminMode : null;
-  useEffect(() => {
-    if (planAdminMode !== null) setFilterViewOverride(null);
-  }, [planAdminMode]);
+
   const payloadCache = useRef(new Map<string, JsonRecord>());
   const payloadFetchedAt = useRef(new Map<string, number>());
   const payloadRef = useRef<JsonRecord | null>(null);
@@ -1467,12 +1463,12 @@ export default function VpApp() {
     setInfoAcknowledged(true);
   };
 
-  const persistPlanFilters = (subjects: string[]) => {
+  const persistPlanFilters = (subjects: string[], asStandard = false) => {
     if (!session || !planData?.selectedClass) return;
     const mutationId = ++filterMutationId.current;
     const payloadKey = activePayloadKey.current;
     const previousSubjects = planData.selectedSubjects;
-    const activePreset = planData.activePresetName ?? null;
+    const activePreset = asStandard ? null : planData.activePresetName ?? null;
     setPageError('');
     setPayload(current => {
       if (!current) return current;
@@ -1495,6 +1491,7 @@ export default function VpApp() {
       class_name: planData.selectedClass,
     });
     if (activePreset) body.set('preset_name', activePreset);
+    if (asStandard) body.set('keep_preset', '1');
     const selectedKeys = planData.subjectOptions
       .filter(option => subjects.includes(option.label))
       .map(option => option.key);
@@ -1544,7 +1541,8 @@ export default function VpApp() {
       if (targetClass) next.selectedClass = targetClass;
       if (selectedSubjects) next.selectedSubjects = selectedSubjects;
       if (savedFilters) next.savedFilters = savedFilters;
-      next.activePresetName = activePresetName;
+      if (typeof result.filtersActive === 'boolean') next.filtersActive = result.filtersActive;
+      if (Object.hasOwn(result, 'activePresetName')) next.activePresetName = activePresetName;
       return next;
     });
     return { targetClass, activePresetName };
@@ -1564,9 +1562,6 @@ export default function VpApp() {
       const result = await postApi('filter-preset', body);
       invalidatePlanPayloadCache();
       const { targetClass } = applyPresetResult(result, className);
-      if (name && planData.adminMode !== true) {
-        setFilterViewOverride({ adminMode: false, filtersActive: true });
-      }
       const params = new URLSearchParams(location.search);
       const hadFilterQuery = params.has('fach') || params.has('fach_clear') || params.has('show_all');
       params.delete('fach');
@@ -1588,7 +1583,7 @@ export default function VpApp() {
     }
   };
 
-  const createPlanPreset = async (rawName: string) => {
+  const createPlanPreset = async (rawName: string, subjectLabels: string[]) => {
     if (!session || !planData?.selectedClass) throw new Error('Keine Klasse ausgewählt.');
     const name = rawName.trim();
     if (!name || name.length > 32) throw new Error('Der Preset-Name muss zwischen 1 und 32 Zeichen lang sein.');
@@ -1601,14 +1596,11 @@ export default function VpApp() {
       class_name: className,
     });
     planData.subjectOptions
-      .filter(option => planData.selectedSubjects.includes(option.label))
+      .filter(option => subjectLabels.includes(option.label))
       .forEach(option => body.append('subject_key', option.key));
     const result = await postApi('filter-preset', body);
     invalidatePlanPayloadCache();
     applyPresetResult(result, className);
-    if (planData.adminMode !== true) {
-      setFilterViewOverride({ adminMode: false, filtersActive: true });
-    }
     const params = new URLSearchParams(location.search);
     if (params.has('fach') || params.has('fach_clear') || params.has('show_all')) {
       params.delete('fach');
@@ -1618,6 +1610,32 @@ export default function VpApp() {
     } else {
       setReloadKey(value => value + 1);
     }
+  };
+
+  const updatePlanPreset = async (name: string, originalName: string, subjectLabels: string[]) => {
+    if (!session || !planData?.selectedClass) throw new Error('Keine Klasse ausgewählt.');
+    const className = planData.selectedClass;
+    const body = new URLSearchParams({
+      csrf_token: session.csrfToken,
+      intent: 'update',
+      preset_name: name,
+      original_name: originalName,
+      class_name: className,
+    });
+    planData.subjectOptions
+      .filter(option => subjectLabels.includes(option.label))
+      .forEach(option => body.append('subject_key', option.key));
+    const result = await postApi('filter-preset', body);
+    invalidatePlanPayloadCache();
+    const savedFilters = Array.isArray(result.savedFilters) ? result.savedFilters as PlanFilterPreset[] : null;
+    if (savedFilters) {
+      setPayload(current => current && payloadPage === 'plan' ? { ...current, savedFilters } : current);
+    }
+    setReloadKey(value => value + 1);
+  };
+
+  const savePlanStandard = (subjectLabels: string[]) => {
+    persistPlanFilters(subjectLabels, true);
   };
 
   const deletePlanPreset = async (name: string) => {
@@ -1679,19 +1697,12 @@ export default function VpApp() {
   const pagePayload = payloadPage === page ? payload : null;
   const switchingPage = payload !== null && pagePayload === null;
   const rawPlanData = pagePayload as PlanPayload | null;
-  const rawAdminMode = rawPlanData?.adminMode === true;
-  const planData = rawPlanData ? {
-    ...rawPlanData,
-    filtersActive: filterViewOverride?.adminMode === rawAdminMode
-      ? filterViewOverride.filtersActive
-      : rawPlanData.filtersActive,
-  } : null;
+  const planData = rawPlanData;
   const teacherData = pagePayload as TeacherPayload | null;
   const roomData = pagePayload as RoomsPayload | null;
   const subscriptionData = pagePayload as SubscriptionPayload | null;
   const weekDate = parseWeek(
-    new URLSearchParams(location.search).get('woche')
-      ?? planData?.selectedDate ?? teacherData?.date ?? roomData?.date,
+    new URLSearchParams(location.search).get('woche') ?? undefined,
   );
   const roomSchedule = page === 'rooms' && !new URLSearchParams(location.search).has('frei') && !new URLSearchParams(location.search).has('datum');
   const currentQuery = new URLSearchParams(location.search);
@@ -1750,8 +1761,9 @@ export default function VpApp() {
             onFilter={persistPlanFilters}
             onPresetSelect={selectPlanPreset}
             onPresetCreate={createPlanPreset}
+            onPresetUpdate={updatePlanPreset}
             onPresetDelete={deletePlanPreset}
-            onToggleFilters={() => setFilterViewOverride({ adminMode: planData.adminMode === true, filtersActive: !planData.filtersActive })}
+            onStandardSave={savePlanStandard}
           />
         )}
         {pagePayload && page === 'teacher' && teacherData && (
@@ -1820,13 +1832,12 @@ function PlanView({
   blockMode,
   showLessonTimes,
   onWeek,
-  onQuery,
   onClassChange,
-  onFilter,
   onPresetSelect,
   onPresetCreate,
+  onPresetUpdate,
   onPresetDelete,
-  onToggleFilters,
+  onStandardSave,
 }: {
   data: PlanPayload;
   pickerClass?: string | null;
@@ -1838,67 +1849,160 @@ function PlanView({
   onClassChange: (className: string) => void;
   onFilter: (values: string[]) => void;
   onPresetSelect: (name: string | null) => void | Promise<void>;
-  onPresetCreate: (name: string) => Promise<void>;
+  onPresetCreate: (name: string, subjects: string[]) => Promise<void>;
+  onPresetUpdate: (name: string, originalName: string, subjects: string[]) => Promise<void>;
   onPresetDelete: (name: string) => void | Promise<void>;
-  onToggleFilters: () => void;
+  onStandardSave: (subjects: string[]) => void;
 }) {
-  const [filterValues, setFilterValues] = useState<string[]>(data.selectedSubjects);
-  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const [presetDialogOpen, setPresetDialogOpen] = useState(false);
-  const [presetDeleteOpen, setPresetDeleteOpen] = useState(false);
-  const [presetDeleteBusy, setPresetDeleteBusy] = useState(false);
-  const [presetName, setPresetName] = useState('');
+  const ALL_PRESET = '__all__';
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [presetEditor, setPresetEditor] = useState<
+    | { mode: 'standard' }
+    | { mode: 'edit'; name: string; originalName: string }
+    | null
+  >(null);
+  const [presetDraftName, setPresetDraftName] = useState('');
+  const [presetDraftSubjects, setPresetDraftSubjects] = useState<string[]>([]);
   const [presetError, setPresetError] = useState('');
   const [presetBusy, setPresetBusy] = useState(false);
-  useEffect(() => setFilterValues(data.selectedSubjects), [data.selectedSubjects]);
+  const [deletePending, setDeletePending] = useState('');
+  const presetMenuRef = useRef<HTMLDivElement>(null);
+  const renamePromiseRef = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
+
   const savedPresets = Array.isArray(data.savedFilters) ? data.savedFilters : [];
-  const activePreset = data.activePresetName && savedPresets.some(filter => filter.name === data.activePresetName)
+  const classPresets = savedPresets.filter(filter => filter.class_name === data.selectedClass);
+  const allPresetActive = data.activePresetName === ALL_PRESET;
+  const activePreset = data.activePresetName && data.activePresetName !== ALL_PRESET && classPresets.some(filter => filter.name === data.activePresetName)
     ? data.activePresetName
     : '';
-  const closeFilterSheet = () => setFilterSheetOpen(false);
-  const changePreset = (value: string) => {
-    if (value === '__new__') {
-      setPresetName('');
-      setPresetError('');
-      setPresetDialogOpen(true);
-      return;
+  const activePresetLabel = allPresetActive ? 'Alle' : activePreset || 'Standard';
+
+  useEffect(() => {
+    if (!presetMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!presetMenuRef.current?.contains(event.target as Node)) setPresetMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPresetMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [presetMenuOpen]);
+
+  const closePresetEditor = async () => {
+    if (presetEditor?.mode === 'edit') {
+      const saved = await savePresetRename();
+      if (!saved) return;
     }
-    void onPresetSelect(value || null);
-  };
-  const submitPreset = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const name = presetName.trim();
-    if (!name) { setPresetError('Bitte gib einen Namen ein.'); return; }
-    if (name.toLocaleLowerCase('de') === 'standard') { setPresetError('Der Name „Standard“ ist reserviert.'); return; }
-    setPresetBusy(true);
+    setPresetEditor(null);
     setPresetError('');
+  };
+  const choosePreset = (value: string | null) => {
+    setPresetMenuOpen(false);
+    void Promise.resolve(onPresetSelect(value));
+  };
+  const subjectLabelParts = (label: string): [string, string] => {
+    const match = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(label);
+    return match ? [match[1], match[2]] : [label, ''];
+  };
+  const openStandardEditor = () => {
+    setPresetMenuOpen(false);
+    setManageOpen(false);
+    setPresetDraftName('Standard');
+    setPresetDraftSubjects(data.selectedSubjects);
+    setPresetError('');
+    setPresetEditor({ mode: 'standard' });
+  };
+  const openPresetEditor = (filter: PlanFilterPreset) => {
+    setManageOpen(false);
+    const labels = new Map(data.subjectOptions.map(option => [option.key, option.label]));
+    setPresetDraftName(filter.name);
+    setPresetDraftSubjects(filter.subject_keys.flatMap(key => labels.has(key) ? [labels.get(key)!] : []));
+    setPresetError('');
+    setPresetEditor({ mode: 'edit', name: filter.name, originalName: filter.name });
+  };
+  const openNewPresetEditor = async () => {
+    setPresetError('');
+    let index = classPresets.length + 1;
+    let suggested = `Preset ${index}`;
+    while (classPresets.some(filter => filter.name.toLocaleLowerCase('de') === suggested.toLocaleLowerCase('de'))) {
+      index += 1;
+      suggested = `Preset ${index}`;
+    }
+    setPresetBusy(true);
     try {
-      await onPresetCreate(name);
-      setPresetDialogOpen(false);
+      await onPresetCreate(suggested, []);
+      setManageOpen(false);
+      setPresetDraftName(suggested);
+      setPresetDraftSubjects([]);
+      setPresetEditor({ mode: 'edit', name: suggested, originalName: suggested });
     } catch (reason) {
-      setPresetError(reason instanceof Error ? reason.message : 'Das Filter-Preset konnte nicht gespeichert werden.');
+      setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht erstellt werden.');
     } finally {
       setPresetBusy(false);
     }
   };
-  const confirmDeletePreset = async () => {
-    if (!activePreset) return;
-    setPresetDeleteBusy(true);
-    try {
-      await onPresetDelete(activePreset);
-    } finally {
-      setPresetDeleteBusy(false);
-      setPresetDeleteOpen(false);
+  const toggleDraftSubject = (label: string) => {
+    if (!presetEditor) return;
+    const next = presetDraftSubjects.includes(label)
+      ? presetDraftSubjects.filter(item => item !== label)
+      : [...presetDraftSubjects, label];
+    setPresetDraftSubjects(next);
+    setPresetError('');
+    if (presetEditor.mode === 'standard') {
+      onStandardSave(next);
+    } else if (presetEditor.mode === 'edit') {
+      void onPresetUpdate(presetEditor.name, presetEditor.originalName, next).catch(reason => {
+        setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gespeichert werden.');
+      });
     }
   };
-  const submitFilters = () => {
-    onFilter(filterValues);
-    closeFilterSheet();
+  const savePresetRename = (): Promise<boolean> => {
+    if (!presetEditor || presetEditor.mode !== 'edit') return Promise.resolve(true);
+    const name = presetDraftName.trim();
+    if (!name) {
+      setPresetError('Bitte gib einen Namen für das Preset ein.');
+      return Promise.resolve(false);
+    }
+    if (name === presetEditor.name) return Promise.resolve(true);
+    if (name.toLocaleLowerCase('de') === 'standard' || name === ALL_PRESET) {
+      setPresetError('Der Name „Standard“ ist reserviert.');
+      return Promise.resolve(false);
+    }
+    const originalName = presetEditor.originalName;
+    const key = `${originalName}→${name}`;
+    if (renamePromiseRef.current?.key === key) return renamePromiseRef.current.promise;
+    setPresetBusy(true);
+    setPresetError('');
+    const promise = (async () => {
+      try {
+        await onPresetUpdate(name, originalName, presetDraftSubjects);
+        setPresetEditor({ mode: 'edit', name, originalName: name });
+        setPresetDraftName(name);
+        return true;
+      } catch (reason) {
+        setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gespeichert werden.');
+        return false;
+      } finally {
+        setPresetBusy(false);
+        if (renamePromiseRef.current?.key === key) renamePromiseRef.current = null;
+      }
+    })();
+    renamePromiseRef.current = { key, promise };
+    return promise;
   };
-  const clearFilters = () => {
-    setFilterValues([]);
-    onFilter([]);
-    closeFilterSheet();
+  const deletePreset = async (filter: PlanFilterPreset) => {
+    if (deletePending !== filter.name) {
+      setDeletePending(filter.name);
+      return;
+    }
+    setDeletePending('');
+    await Promise.resolve(onPresetDelete(filter.name));
   };
   const changeClass = (className: string) => onClassChange(className);
   const pickerClasses = data.selectedClass && !data.availableClasses.includes(data.selectedClass)
@@ -1908,14 +2012,65 @@ function PlanView({
   return (
     <div className="vp-page-content">
       <section className="vp-vp-toolbar">
-        <VpEntitySelect
-          kind="class"
-          current={pickerClass ?? data.selectedClass}
-          options={pickerClasses}
-          onSelect={changeClass}
-        />
         <div className="vp-vp-week">
           <WeekControls date={date} onChange={onWeek} />
+        </div>
+        <div className="vp-vp-controls">
+          <VpEntitySelect
+            kind="class"
+            current={pickerClass ?? data.selectedClass}
+            options={pickerClasses}
+            onSelect={changeClass}
+          />
+          {data.selectedClass && (
+            <div className="vp-preset-control" ref={presetMenuRef}>
+              <button
+                type="button"
+                className="vp-preset-button"
+                aria-haspopup="menu"
+                aria-expanded={presetMenuOpen}
+                aria-label={`Preset: ${activePresetLabel}`}
+                onClick={() => setPresetMenuOpen(open => !open)}
+              >
+                <span>{activePresetLabel}</span>
+                <ChevronDown aria-hidden="true" />
+              </button>
+              {presetMenuOpen && (
+                <div className="vp-preset-menu" role="menu" aria-label="Preset auswählen">
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={!allPresetActive && !activePreset}
+                    className={!allPresetActive && !activePreset ? 'is-active' : ''}
+                    onClick={() => choosePreset(null)}
+                  >Standard</button>
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={allPresetActive}
+                    className={allPresetActive ? 'is-active' : ''}
+                    onClick={() => choosePreset(ALL_PRESET)}
+                  >Alle</button>
+                  {classPresets.map(filter => (
+                    <button
+                      key={filter.name}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={activePreset === filter.name}
+                      className={activePreset === filter.name ? 'is-active' : ''}
+                      onClick={() => choosePreset(filter.name)}
+                    >{filter.name}</button>
+                  ))}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="vp-preset-manage"
+                    onClick={() => { setPresetMenuOpen(false); setDeletePending(''); setManageOpen(true); }}
+                  >Presets verwalten</button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </section>
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
@@ -1923,63 +2078,6 @@ function PlanView({
         <section className="vp-card vp-class-picker"><h2>Klasse auswählen</h2><div className="vp-choice-grid vp-plan-class-grid">{data.availableClasses.map(name => <button key={name} type="button" onClick={() => changeClass(name)}>{name}</button>)}</div></section>
       ) : (
         <>
-          {data.subjectOptions.length > 0 && (
-            <section className="vp-filter-bar">
-              <div className="vp-filter-switch" role="group" aria-label="Fächeranzeige">
-                <button
-                  type="button"
-                  className={data.filtersActive ? 'is-active' : ''}
-                  aria-pressed={data.filtersActive}
-                  onClick={() => { if (!data.filtersActive) onToggleFilters(); }}
-                >Meine Kurse</button>
-                <button
-                  type="button"
-                  className={!data.filtersActive ? 'is-active' : ''}
-                  aria-pressed={!data.filtersActive}
-                  onClick={() => { if (data.filtersActive) onToggleFilters(); }}
-                >Alle Kurse</button>
-              </div>
-              <div className="vp-filter-tools">
-                {data.adminMode !== true && (
-                  <div className={`vp-preset-control${activePreset ? ' has-delete' : ''}`}>
-                    {activePreset && (
-                      <button
-                        type="button"
-                        className="vp-preset-delete-button"
-                        onClick={() => setPresetDeleteOpen(true)}
-                        aria-label={`Preset „${activePreset}“ löschen`}
-                        title="Preset löschen"
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </button>
-                    )}
-                    <label className="vp-preset-select">
-                      <select
-                        value={activePreset}
-                        onChange={event => changePreset(event.target.value)}
-                        aria-label="Filter-Preset auswählen"
-                        title="Filter-Preset"
-                      >
-                        <option value="">Standard</option>
-                        {savedPresets.map(filter => <option key={filter.name} value={filter.name}>{filter.name}</option>)}
-                        <option value="__new__">+ Neues Preset …</option>
-                      </select>
-                      <ChevronDown aria-hidden="true" />
-                    </label>
-                  </div>
-                )}
-                <button
-                  type="button"
-                  className="vp-filter-settings"
-                  onClick={() => setFilterSheetOpen(true)}
-                  aria-label="Eigene Fächer auswählen"
-                  title="Eigene Fächer auswählen"
-                >
-                  <Settings aria-hidden="true" />
-                </button>
-              </div>
-            </section>
-          )}
           <ScheduleTable
             plans={data.weekPlans}
             selected={data.selectedClass}
@@ -1989,109 +2087,97 @@ function PlanView({
             blockMode={blockMode}
             showTimes={showLessonTimes}
           />
-          {filterSheetOpen && (
-            <div className="vp-sheet-backdrop" role="presentation" onClick={closeFilterSheet}>
-              <section
-                className="vp-sheet"
-                role="dialog"
-                aria-modal="true"
-                aria-label="Eigene Fächer auswählen"
-                onClick={event => event.stopPropagation()}
-              >
-                <header className="vp-sheet-head">
-                  <div>
-                    <strong>Eigene Fächer</strong>
-                    <small>Wähle die Fächer für „Meine Kurse“.</small>
-                  </div>
-                  <button type="button" className="vp-sheet-close" aria-label="Schließen" onClick={closeFilterSheet}>
-                    <X aria-hidden="true" />
-                  </button>
-                </header>
-                {activePreset && (
-                  <div className="vp-preset-active-note">
-                    <span>Preset „<strong>{activePreset}</strong>“ ist aktiv. Änderungen werden im Preset gespeichert.</span>
-                    <button
-                      type="button"
-                      className="vp-text-button vp-preset-delete"
-                      onClick={() => { closeFilterSheet(); setPresetDeleteOpen(true); }}
-                    >
-                      Preset löschen
-                    </button>
-                  </div>
-                )}
-                <div className="vp-subject-list">
-                  {data.subjectOptions.map(option => (
-                    <label key={option.key}>
-                      <input
-                        type="checkbox"
-                        checked={filterValues.includes(option.label)}
-                        onChange={event => setFilterValues(current => event.target.checked ? [...current, option.label] : current.filter(item => item !== option.label))}
-                      />
-                      <span>{option.label}</span>
-                    </label>
-                  ))}
-                </div>
-                <div className="vp-actions">
-                  <button type="button" onClick={submitFilters}>Filter speichern</button>
-                  <button type="button" className="secondary" onClick={clearFilters}>Filter löschen</button>
-                </div>
-              </section>
-            </div>
-          )}
         </>
       )}
-      {presetDialogOpen && (
-        <div className="vp-preset-dialog-backdrop" role="presentation" onClick={() => { if (!presetBusy) setPresetDialogOpen(false); }}>
+      {manageOpen && (
+        <div className="vp-sheet-backdrop vp-preset-backdrop" role="presentation" onClick={() => setManageOpen(false)}>
           <section
-            className="vp-preset-dialog"
+            className="vp-sheet vp-preset-sheet"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="vp-preset-dialog-title"
+            aria-label={`Presets ${data.selectedClass ?? ''}`}
             onClick={event => event.stopPropagation()}
-            onKeyDown={event => { if (event.key === 'Escape' && !presetBusy) setPresetDialogOpen(false); }}
           >
-            <h2 id="vp-preset-dialog-title">Neues Filter-Preset</h2>
-            <p>Gib einen Namen für das Preset ein. Die aktuell gewählten Fächer werden übernommen.</p>
-            <form onSubmit={event => void submitPreset(event)}>
-              <label>
-                Name des Presets
-                <input
-                  type="text"
-                  value={presetName}
-                  maxLength={32}
-                  autoComplete="off"
-                  autoFocus
-                  placeholder="z. B. Mathe LK"
-                  onChange={event => { setPresetName(event.target.value); setPresetError(''); }}
-                />
-              </label>
-              {presetError && <p className="vp-preset-dialog-error" role="alert">{presetError}</p>}
-              <div className="vp-preset-dialog-actions">
-                <button type="button" onClick={() => setPresetDialogOpen(false)} disabled={presetBusy}>Abbrechen</button>
-                <button type="submit" disabled={presetBusy || !presetName.trim()}>{presetBusy ? 'Speichert …' : 'Preset erstellen'}</button>
+            <div className="vp-preset-sheet-top">
+              <h1>Presets {data.selectedClass}</h1>
+              <button type="button" onClick={() => setManageOpen(false)}>Fertig</button>
+            </div>
+            {presetError && <p className="vp-preset-dialog-error" role="alert">{presetError}</p>}
+            <div className="vp-preset-manage-list">
+              <div className="vp-preset-manage-row">
+                <button type="button" className="vp-preset-row-name" onClick={openStandardEditor}>
+                  <b>Standard</b>
+                  <small>{data.selectedSubjects.length} Fächer</small>
+                </button>
               </div>
-            </form>
+              {classPresets.map(filter => (
+                <div className="vp-preset-manage-row" key={filter.name}>
+                  <button type="button" className="vp-preset-row-name" onClick={() => openPresetEditor(filter)}>
+                    <b>{filter.name}</b>
+                    <small>{filter.subject_keys.length} Fächer</small>
+                  </button>
+                  <button
+                    type="button"
+                    className={`vp-preset-row-delete${deletePending === filter.name ? ' is-confirm' : ''}`}
+                    onClick={() => void deletePreset(filter)}
+                  >{deletePending === filter.name ? 'Sicher?' : 'Löschen'}</button>
+                </div>
+              ))}
+            </div>
+            <button type="button" className="vp-preset-new" disabled={presetBusy} onClick={() => void openNewPresetEditor()}>Neues Preset</button>
           </section>
         </div>
       )}
-      {presetDeleteOpen && activePreset && (
-        <div className="vp-preset-dialog-backdrop" role="presentation" onClick={() => { if (!presetDeleteBusy) setPresetDeleteOpen(false); }}>
+      {presetEditor && (
+        <div className="vp-sheet-backdrop vp-preset-backdrop" role="presentation" onClick={() => void closePresetEditor()}>
           <section
-            className="vp-preset-dialog"
-            role="alertdialog"
+            className="vp-sheet vp-preset-sheet"
+            role="dialog"
             aria-modal="true"
-            aria-labelledby="vp-preset-delete-title"
-            aria-describedby="vp-preset-delete-desc"
+            aria-label={presetEditor.mode === 'standard' ? 'Standard' : 'Preset bearbeiten'}
             onClick={event => event.stopPropagation()}
-            onKeyDown={event => { if (event.key === 'Escape' && !presetDeleteBusy) setPresetDeleteOpen(false); }}
           >
-            <h2 id="vp-preset-delete-title">Preset löschen?</h2>
-            <p id="vp-preset-delete-desc">Das Preset „<strong>{activePreset}</strong>“ wird dauerhaft gelöscht.</p>
-            <div className="vp-preset-dialog-actions">
-              <button type="button" autoFocus onClick={() => setPresetDeleteOpen(false)} disabled={presetDeleteBusy}>Abbrechen</button>
-              <button type="button" className="is-danger" onClick={() => void confirmDeletePreset()} disabled={presetDeleteBusy}>
-                {presetDeleteBusy ? 'Löscht …' : 'Bitte löschen'}
-              </button>
+            <div className="vp-preset-sheet-top">
+              <h1>{presetEditor.mode === 'standard' ? 'Standard' : 'Preset bearbeiten'}</h1>
+              <button type="button" onClick={() => void closePresetEditor()}>Fertig</button>
+            </div>
+            {presetEditor.mode !== 'standard' && (
+              <input
+                type="text"
+                className="vp-preset-name-input"
+                aria-label="Name des Presets"
+                placeholder="Name des Presets"
+                maxLength={32}
+                autoComplete="off"
+                value={presetDraftName}
+                onChange={event => { setPresetDraftName(event.target.value); setPresetError(''); }}
+                onBlur={() => { if (presetEditor.mode === 'edit') void savePresetRename(); }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    if (presetEditor.mode === 'edit') void savePresetRename();
+                  }
+                }}
+              />
+            )}
+            {presetError && <p className="vp-preset-dialog-error" role="alert">{presetError}</p>}
+            <div className="vp-preset-chips">
+              {data.subjectOptions.map(option => {
+                const [courseName, teacherName] = subjectLabelParts(option.label);
+                const on = presetDraftSubjects.includes(option.label);
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    className={`vp-preset-chip${on ? ' is-on' : ''}`}
+                    aria-pressed={on}
+                    onClick={() => toggleDraftSubject(option.label)}
+                  >
+                    <b>{courseName}</b>
+                    {teacherName && <small>{teacherName}</small>}
+                  </button>
+                );
+              })}
             </div>
           </section>
         </div>
@@ -2369,6 +2455,15 @@ function SubscriptionsView({
   const [busy, setBusy] = useState(false);
   const [copiedTopic, setCopiedTopic] = useState(false);
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({ stunden: true, faecher: false, kalender: false, ntfy: false });
+  const [mobileSheet, setMobileSheet] = useState<'subjects' | 'ntfy' | null>(null);
+  const [copiedField, setCopiedField] = useState('');
+  const [mobileLessonEnabled, setMobileLessonEnabled] = useState(data.settings.lesson_notifications_enabled);
+  const [mobileCalendarEnabled, setMobileCalendarEnabled] = useState(data.settings.calendar_notifications_enabled);
+  const [mobileCalendarTypes, setMobileCalendarTypes] = useState<string[]>(() => [...data.settings.calendar_notification_types]);
+  const [mobileSubjectSelections, setMobileSubjectSelections] = useState<Record<string, string[]>>(() => Object.fromEntries(data.classOptions.map(name => [name, [...(data.selectedSubjectsByClass[name] ?? [])]])));
+  const [mobileTeacherSelections, setMobileTeacherSelections] = useState<string[]>(() => [...data.selectedTeachers]);
+  const mobileFormRef = useRef<HTMLFormElement>(null);
+  const mobileSaveTimer = useRef<number | null>(null);
   const [selectedClassesForPanel, setSelectedClassesForPanel] = useState(data.selectedClasses);
   const [activeNotifyTarget, setActiveNotifyTarget] = useState(data.selectedClasses[0] ?? '__teachers__');
   const toggleSection = (key: string) => setOpenSections(prev => ({ ...prev, [key]: !prev[key] }));
@@ -2376,6 +2471,33 @@ function SubscriptionsView({
     setSelectedClassesForPanel(data.selectedClasses);
     setActiveNotifyTarget(current => data.selectedClasses.includes(current) || current === '__teachers__' ? current : data.selectedClasses[0] ?? '__teachers__');
   }, [data.selectedClasses]);
+  useEffect(() => {
+    setMobileLessonEnabled(data.settings.lesson_notifications_enabled);
+    setMobileCalendarEnabled(data.settings.calendar_notifications_enabled);
+    setMobileCalendarTypes([...data.settings.calendar_notification_types]);
+    setMobileSubjectSelections(Object.fromEntries(data.classOptions.map(name => [name, [...(data.selectedSubjectsByClass[name] ?? [])]])));
+    setMobileTeacherSelections([...data.selectedTeachers]);
+  }, [data.settings, data.classOptions, data.selectedSubjectsByClass, data.selectedTeachers]);
+  useEffect(() => () => {
+    if (mobileSaveTimer.current !== null) window.clearTimeout(mobileSaveTimer.current);
+  }, []);
+  const scheduleMobileSave = () => {
+    if (mobileSaveTimer.current !== null) window.clearTimeout(mobileSaveTimer.current);
+    mobileSaveTimer.current = window.setTimeout(() => {
+      mobileSaveTimer.current = null;
+      mobileFormRef.current?.requestSubmit();
+    }, 500);
+  };
+  const copyField = async (label: string, value: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('keine Zwischenablage');
+      await navigator.clipboard.writeText(value);
+      setCopiedField(label);
+      window.setTimeout(() => setCopiedField(current => current === label ? '' : current), 1800);
+    } catch {
+      setMessage('Konnte nicht kopiert werden.');
+    }
+  };
 
   const toggleNotifyClass = (name: string, checked: boolean) => {
     const next = checked
@@ -2386,15 +2508,15 @@ function SubscriptionsView({
     if (checked && activeNotifyTarget === '__teachers__' && !data.selectedClasses.includes(name)) setActiveNotifyTarget(name);
   };
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>, silent = false) => {
     event.preventDefault();
     setBusy(true);
-    setMessage('');
+    if (!silent) setMessage('');
     try {
       const body = formBody(event.currentTarget);
       body.set('csrf_token', csrfToken);
       await onSave(body);
-      setMessage('Deine Auswahl wurde gespeichert.');
+      if (!silent) setMessage('Deine Auswahl wurde gespeichert.');
     } catch (reason) {
       setMessage(reason instanceof Error ? reason.message : 'Einstellungen konnten nicht gespeichert werden.');
     } finally {
@@ -2428,10 +2550,10 @@ function SubscriptionsView({
   };
 
   return (
-    <div className="vp-page-content">
+    <div className="vp-page-content vp-msg-page">
       {message && <p className={message.includes('gespeichert') || message.includes('gesendet') ? 'vp-success' : 'vp-error'} role="status">{message}</p>}
       {data.error && <p className="vp-error" role="alert">{data.error}</p>}
-      <form className="vp-settings-form" onSubmit={event => void submit(event)}>
+      <form className="vp-settings-form vp-desk-form" onSubmit={event => void submit(event)}>
         <input type="hidden" name="csrf_token" value={csrfToken} />
         <div className="vp-settings-top">
           <section className={`vp-card vp-settings-card ${openSections.stunden ? 'is-open' : ''}`}>
@@ -2548,6 +2670,197 @@ function SubscriptionsView({
           </div>
         </section>
         <div className="vp-save-row"><button type="submit" disabled={busy}>{busy ? 'Wird gespeichert …' : 'Änderungen speichern'}</button></div>
+      </form>
+
+      <form ref={mobileFormRef} className="vp-mobile-msg" onSubmit={event => void submit(event, true)} onChange={scheduleMobileSave}>
+        <input type="hidden" name="csrf_token" value={csrfToken} />
+        {selectedClassesForPanel.map(name => <input key={`mclass-${name}`} type="hidden" name="class_name" value={name} />)}
+        {selectedClassesForPanel.flatMap(name => (mobileSubjectSelections[name] ?? []).map(key => (
+          <input key={`msubject-${name}-${key}`} type="hidden" name={`subject__${encodeURIComponent(name)}`} value={key} />
+        )))}
+        {mobileTeacherSelections.map(name => <input key={`mteacher-${name}`} type="hidden" name="teacher_name" value={name} />)}
+        <h2 className="vmsg-heading">Stunden</h2>
+        <div className="vmsg-group">
+          <label className="vmsg-row">
+            Stundenbenachrichtigungen
+            <input type="checkbox" className="vmsg-sw" name="lesson_notifications_enabled" checked={mobileLessonEnabled} onChange={event => setMobileLessonEnabled(event.target.checked)} />
+          </label>
+          <div className={`vmsg-details${mobileLessonEnabled ? '' : ' is-hidden'}`}>
+            <label className="vmsg-row">
+              Tagesübersicht
+              <input type="time" className="vmsg-field" name="lesson_notification_time" defaultValue={data.settings.lesson_notification_times[0]} required step="60" />
+            </label>
+            <label className="vmsg-row">
+              Am Vortag senden
+              <input type="checkbox" className="vmsg-sw" name="daily_summary_day_before" defaultChecked={data.settings.daily_summary_day_before} />
+            </label>
+            <div className="vmsg-block">
+              Nächste Stunde
+              <div className="vmsg-times">
+                {data.settings.lesson_notification_times.slice(1).map((time, index) => (
+                  <input key={`${index}-${time}`} type="time" className="vmsg-field" name="lesson_notification_time" defaultValue={time} required step="60" aria-label={`Nächste Stunde ${index + 1}`} />
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {!data.user?.vpOnly && (
+          <>
+            <h2 className="vmsg-heading">Kalender</h2>
+            <div className="vmsg-group">
+              <label className="vmsg-row">
+                Erinnerungen
+                <input type="checkbox" className="vmsg-sw" name="calendar_notifications_enabled" checked={mobileCalendarEnabled} onChange={event => setMobileCalendarEnabled(event.target.checked)} />
+              </label>
+              <div className={`vmsg-details${mobileCalendarEnabled ? '' : ' is-hidden'}`}>
+                {data.eventTypeOptions.map(option => {
+                  const typeOn = mobileCalendarTypes.includes(option.id);
+                  return (
+                    <div className="vmsg-cat" key={option.id}>
+                      <label className="vmsg-row">
+                        {option.label}
+                        <input
+                          type="checkbox"
+                          className="vmsg-sw"
+                          name="calendar_event_type"
+                          value={option.id}
+                          checked={typeOn}
+                          onChange={event => setMobileCalendarTypes(current => event.target.checked ? [...current.filter(id => id !== option.id), option.id] : current.filter(id => id !== option.id))}
+                        />
+                      </label>
+                      <div className={`vmsg-when${typeOn ? '' : ' is-hidden'}`}>
+                        <input
+                          type="number"
+                          className="vmsg-field"
+                          min="0"
+                          max="30"
+                          name={`calendar_notification_days_before__${encodeURIComponent(option.id)}`}
+                          defaultValue={data.settings.calendar_notification_days_before_by_type?.[option.id] ?? data.settings.calendar_notification_days_before}
+                          required
+                          aria-label={`Tage vorher für ${option.label}`}
+                        />
+                        <span>Tage vorher um</span>
+                        <input
+                          type="time"
+                          className="vmsg-field"
+                          name={`calendar_notification_time__${encodeURIComponent(option.id)}`}
+                          defaultValue={data.settings.calendar_notification_times?.[option.id] ?? data.settings.calendar_notification_time}
+                          required
+                          step="60"
+                          aria-label={`Uhrzeit für ${option.label}`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+
+        <h2 className="vmsg-heading">Einrichtung</h2>
+        <div className="vmsg-group">
+          <button type="button" className="vmsg-row vmsg-chev" onClick={() => setMobileSheet('subjects')}>Klassen und Fächer</button>
+          <button type="button" className="vmsg-row vmsg-chev" onClick={() => setMobileSheet('ntfy')}>ntfy-App verbinden</button>
+        </div>
+
+        {mobileSheet === 'subjects' && (
+          <section className="vmsg-sheet" role="dialog" aria-modal="true" aria-label="Klassen und Fächer">
+            <div className="vmsg-sheet-top">
+              <h1>Klassen und Fächer</h1>
+              <button type="button" onClick={() => setMobileSheet(null)}>Fertig</button>
+            </div>
+            <h2 className="vmsg-heading">Abonnieren (mehrere möglich)</h2>
+            <div className="vmsg-classes">
+              {data.classOptions.map(name => {
+                const selectedClass = selectedClassesForPanel.includes(name);
+                return (
+                  <label key={name} className={`vmsg-class${selectedClass ? ' is-on' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={selectedClass}
+                      onChange={event => toggleNotifyClass(name, event.target.checked)}
+                    />
+                    <span>{name}</span>
+                  </label>
+                );
+              })}
+              <label className={`vmsg-class${activeNotifyTarget === '__teachers__' ? ' is-on' : ''}`} onClick={() => setActiveNotifyTarget('__teachers__')}>
+                <span>Lehrer</span>
+              </label>
+            </div>
+            <div className="vmsg-tabs">
+              {selectedClassesForPanel.map(name => (
+                <button key={name} type="button" className={activeNotifyTarget === name ? 'is-on' : ''} onClick={() => setActiveNotifyTarget(name)}>
+                  {name} ({(mobileSubjectSelections[name] ?? []).length})
+                </button>
+              ))}
+              <button type="button" className={activeNotifyTarget === '__teachers__' ? 'is-on' : ''} onClick={() => setActiveNotifyTarget('__teachers__')}>Lehrer</button>
+            </div>
+            <h2 className="vmsg-heading">
+              {activeNotifyTarget === '__teachers__' ? 'Welche Lehrkräfte?' : `Fächer für ${activeNotifyTarget}`}
+            </h2>
+            {activeNotifyTarget === '__teachers__' ? (
+              <div className="vmsg-chips">
+                {data.teacherOptions.map(name => (
+                  <label key={name} className="vmsg-chip">
+                    <input
+                      type="checkbox"
+                      checked={mobileTeacherSelections.includes(name)}
+                      onChange={event => setMobileTeacherSelections(current => event.target.checked ? [...current.filter(item => item !== name), name] : current.filter(item => item !== name))}
+                    />
+                    <span><b>{name}</b><small>Lehrkraft</small></span>
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <div className="vmsg-chips">
+                {(data.subjectOptionsByClass[activeNotifyTarget] ?? []).map(option => (
+                  <label key={option.key} className="vmsg-chip">
+                    <input
+                      type="checkbox"
+                      checked={(mobileSubjectSelections[activeNotifyTarget] ?? []).includes(option.key)}
+                      onChange={event => setMobileSubjectSelections(current => ({
+                        ...current,
+                        [activeNotifyTarget]: event.target.checked
+                          ? [...(current[activeNotifyTarget] ?? []).filter(key => key !== option.key), option.key]
+                          : (current[activeNotifyTarget] ?? []).filter(key => key !== option.key),
+                      }))}
+                    />
+                    <span><b>{option.label}</b><small>Fach</small></span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {mobileSheet === 'ntfy' && (
+          <section className="vmsg-sheet" role="dialog" aria-modal="true" aria-label="ntfy verbinden">
+            <div className="vmsg-sheet-top">
+              <h1>ntfy verbinden</h1>
+              <button type="button" onClick={() => setMobileSheet(null)}>Fertig</button>
+            </div>
+            <div className="vmsg-group">
+              {([
+                ['Topic', data.ntfy.topic],
+                ['Server', data.ntfy.publicUrl],
+                ['Benutzer', data.ntfy.username],
+                ['Passwort', data.ntfy.password],
+              ] as const).map(([label, value]) => (
+                <div className="vmsg-row vmsg-cred" key={label}>
+                  <div><small>{label}</small><span>{value}</span></div>
+                  <button type="button" onClick={() => void copyField(label, value)}>
+                    {copiedField === label ? 'Kopiert' : 'Kopieren'}
+                  </button>
+                </div>
+              ))}
+            </div>
+            <a className="vmsg-big" href={`${data.ntfy.publicUrl.replace(/\/+$/, '')}/${encodeURIComponent(data.ntfy.topic)}`} target="_blank" rel="noreferrer">In ntfy abonnieren</a>
+            <button type="button" className="vmsg-big alt" disabled={busy} onClick={() => void sendTest()}>Testbenachrichtigung senden</button>
+          </section>
+        )}
       </form>
     </div>
   );

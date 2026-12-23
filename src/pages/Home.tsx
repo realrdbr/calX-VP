@@ -26,25 +26,9 @@ export default function Home() {
   const [clockNow, setClockNow] = useState(Date.now());
   const pinSubmission = useRef(false);
   const vpOnlyRef = useRef(false);
-  const [logoBlinking, setLogoBlinking] = useState(false);
-  const logoBlinkTimer = useRef<number | null>(null);
   const lockSeconds = lockUntil === null ? 0 : Math.max(0, Math.ceil((lockUntil - clockNow) / 1000));
   const [shakePill, setShakePill] = useState(false);
   const [shakePin, setShakePin] = useState(false);
-
-  const triggerLogoBlink = () => {
-    setLogoBlinking(false);
-    if (logoBlinkTimer.current !== null) window.clearTimeout(logoBlinkTimer.current);
-    window.requestAnimationFrame(() => setLogoBlinking(true));
-    logoBlinkTimer.current = window.setTimeout(() => {
-      setLogoBlinking(false);
-      logoBlinkTimer.current = null;
-    }, 320);
-  };
-
-  useEffect(() => () => {
-    if (logoBlinkTimer.current !== null) window.clearTimeout(logoBlinkTimer.current);
-  }, []);
 
   const startLockCountdown = (seconds: number) => {
     setClockNow(Date.now());
@@ -152,9 +136,7 @@ export default function Home() {
         setVpOnly(accountIsVpOnly);
         if (check.requiresPin) {
           setStep(2);
-          triggerLogoBlink();
         } else {
-          triggerLogoBlink();
           await completeLogin(name.trim(), undefined, accountIsVpOnly);
         }
       } else {
@@ -188,7 +170,6 @@ export default function Home() {
   const submitPin = async () => {
     if (pinSubmission.current || pin.length !== 4 || loading || lockSeconds > 0) return;
     pinSubmission.current = true;
-    triggerLogoBlink();
     setError('');
     setLoading(true);
     try {
@@ -217,7 +198,7 @@ export default function Home() {
     <div className="auth-page">
       <main className="login-wrapper">
         <div className="logo-wrap">
-          <CalleLogo className="login-logo" withIntro blinking={logoBlinking} />
+          <CalleLogo className="login-logo" withIntro />
         </div>
 
         <h1>Jahrgangskalender</h1>

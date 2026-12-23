@@ -129,7 +129,7 @@ svg.ico, svg.calle-icon {
   .app-shell > .app-main { display:flex; width:100%; min-width:0; min-height:0; flex:1; flex-direction:column; overflow:hidden; container:account-content / inline-size; }
   .app-shell > .app-main > .vp-react-app, .app-shell > .app-main > .calle-settings-page { min-height:0; flex:1; }
   .app-shell > .side, .app-shell > .rail { display:none !important; }
-  .app-shell > .dock-wrap { position:fixed; z-index:40; right:0; bottom:calc(12px + env(safe-area-inset-bottom)); left:0; display:flex; justify-content:center; padding:0 12px; pointer-events:none; }
+  .app-shell > .dock-wrap { position:relative; z-index:40; flex:none; display:flex; justify-content:center; padding:0 12px calc(12px + env(safe-area-inset-bottom)); pointer-events:none; }
   .app-shell > .dock-wrap > .dock { position:relative; display:flex; width:min(100%,416px); min-width:0; max-width:416px; align-items:stretch; gap:6px; margin:0 auto; padding:7px; border:1px solid var(--line); border-radius:999px; background:var(--surface); box-shadow:0 10px 30px #0004; pointer-events:auto; }
   .app-shell > .dock-wrap > .dock > .dock-btn { display:flex; min-width:0; min-height:54px; flex:1 1 0; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:6px 3px; border:2px solid transparent; border-radius:999px; background:var(--surface); color:var(--muted); font-size:10px; font-weight:600; white-space:nowrap; box-shadow: none; cursor:pointer; touch-action:manipulation; }
   .app-shell > .dock-wrap > .dock > .dock-btn > .calle-icon { width:19px; height:19px; flex:none; }
@@ -140,11 +140,9 @@ svg.ico, svg.calle-icon {
   .app-shell > .dock-wrap:has(.dock.has-plan-subnav) { bottom:calc(12px + env(safe-area-inset-bottom)); }
   .app-shell > .dock-wrap .dock-plan-submenu { bottom:calc(100% + 8px); }
   .app-shell > .dock-wrap .dock.has-admin .dock-admin-slot { position:absolute; right:5px; bottom:calc(100% + 8px); width:150px; min-width:0; flex:none; }
-  .app-shell > .dock-wrap .dock-admin-btn { display:flex !important; height:36px; min-height:36px !important; flex-direction:row !important; justify-content:flex-start !important; gap:8px !important; padding:0 12px !important; border:2px solid transparent !important; border-radius:999px !important; background:var(--surface) !important; color:var(--muted) !important; box-shadow: none; }
-  .app-shell > .dock-wrap .dock-admin-btn:hover, .app-shell > .dock-wrap .dock-admin-btn.is-current { border-color:var(--accent) !important; background:var(--accent) !important; color:#fff !important; }
-  .app-shell > .app-main > .vp-react-app > .vp-main { padding-bottom:calc(92px + env(safe-area-inset-bottom)); }
-  .app-shell > .app-main > .calle-settings-page { overflow:auto; padding-bottom:calc(92px + env(safe-area-inset-bottom)); }
-  .app-shell > .app-main .calendar-content { padding-bottom:calc(88px + env(safe-area-inset-bottom)); }
+  .app-shell > .app-main > .vp-react-app > .vp-main { padding-bottom:12px; }
+  .app-shell > .app-main > .calle-settings-page { overflow:auto; padding-bottom:12px; }
+  .app-shell > .app-main .calendar-content { padding-bottom:12px; }
   /* The rules below are legacy AppShell defaults; AccountShell uses the scoped layout above. */
   html, body, #root { width:100%; min-width:0; height:100%; overflow:hidden; }
   body { max-width:100%; margin:0; min-height:0; padding:0; }
@@ -204,13 +202,7 @@ aside.side {
 .admin-subnav-row { display: flex; width: 100%; min-width: 0; align-items: stretch; gap: 4px; }
 .sub-nav .admin-subnav-link {
   display: flex; width: auto; min-width: 0; flex: 1 1 0; align-items: center; gap: 6px;
-  padding: 5px 7px 5px 8px; border: 1px solid var(--line); border-radius: 999px;
-  background: var(--surface); color: var(--muted); font-size: 11.5px;
-  box-shadow: none;
 }
-.sub-nav .admin-subnav-link:hover { transform: none; border-color: var(--accent); background: var(--surface); color: var(--text); }
-.sub-nav .admin-subnav-link.on { border-color: var(--accent); background: var(--accent); color: #fff; }
-.admin-subnav-link svg { width: 13px; height: 13px; flex: none; }
 .admin-subnav-link span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-subnav-link small {
   flex: none; margin-left: auto; padding: 2px 5px; border-radius: 999px;
@@ -403,8 +395,9 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
 .rail.collapsed .rail-head { padding: 18px 6px 8px; justify-content: center; }
 .rail-title { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--accent); white-space: nowrap; overflow: hidden; transition: opacity .2s; }
 .rail.collapsed .rail-title { opacity: 0; width: 0; }
-.rail-toggle { width: 30px; height: 30px; border-radius: 50%; background: var(--surface); border: 1px solid var(--line); color: var(--muted); display: grid; place-items: center; flex: none; }
-.rail-toggle:hover { color: var(--text); }
+.rail-toggle { width: 30px; height: 30px; border-radius: 50%; background: var(--surface); border: 1px solid var(--line); color: var(--muted); display: grid; place-items: center; flex: none; cursor: pointer; }
+.rail-toggle:hover { color: var(--text); background: var(--field); }
+.rail-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .rail.collapsed .rail-toggle svg { transform: rotate(180deg); }
 .rail-body { width: 316px; padding: 0 18px 20px; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; flex: 1; transition: opacity .2s, transform .35s var(--ease); }
 .rail.collapsed .rail-body { opacity: 0; transform: translateX(16px); pointer-events: none; }
@@ -444,7 +437,7 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
 /* ===== MOBILE STYLES ===== */
 @media (max-width: 900px) {
   .side, .rail { display: none !important; }
-  .dock-wrap { position: fixed; bottom: calc(12px + env(safe-area-inset-bottom)); left: 0; right: 0; display: flex; justify-content: center; padding: 0 12px; pointer-events: none; z-index: 40; }
+  .dock-wrap { position: relative; display: flex; justify-content: center; padding: 0 12px calc(12px + env(safe-area-inset-bottom)); pointer-events: none; z-index: 40; }
   .dock { pointer-events: auto; width: 100%; max-width: 416px; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 5px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; box-shadow: 0 12px 30px rgba(0,0,0,.22); }
   .dock-btn { border-radius: 999px; padding: 7px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--muted); font-size: 10.5px; font-weight: 600; --cut-c: var(--surface); }
   .dock-btn.on { background: var(--accent); color: #fff; --cut-c: var(--accent); }
@@ -626,18 +619,18 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
 }
 .calle-profile-main { display: flex; min-width: 0; align-items: center; gap: 14px; }
 .calle-profile-avatar {
-  width: 54px;
-  height: 54px;
+  width: 42px;
+  height: 42px;
   flex: none;
   display: grid;
   place-items: center;
-  border: 1px solid var(--cal-pink);
-  border-radius: 17px;
-  background: var(--cal-pink);
-  color: #fff;
+  border: 1.5px solid var(--cal-border);
+  border-radius: 50%;
+  background: var(--cal-surface);
+  color: var(--cal-muted);
 }
-.calle-profile-avatar .calle-icon { width: 27px; height: 27px; }
-.calle-profile-avatar .calle-icon .ink { stroke: #fff; }
+.calle-profile-avatar .calle-icon { width: 21px; height: 21px; }
+.calle-profile-avatar .calle-icon .ink { stroke: var(--cal-muted); stroke-width: 1.8; }
 .calle-profile-text { display: grid; min-width: 0; gap: 2px; }
 .calle-profile-text strong { overflow-wrap: anywhere; font-size: 20px; font-weight: 750; letter-spacing: -.02em; }
 .calle-profile-text span { color: var(--cal-muted); font-size: 13px; font-weight: 600; }
@@ -831,4 +824,18 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
   .calle-acc-trigger { padding: 14px 15px; }
   .calle-acc-body { padding: 14px 15px 16px; }
   .calle-pin-modal { padding: 18px; border-radius: 20px; }
+}
+
+/* ===== Einheitlicher mobiler Kopf auf allen Seiten (wie calle-einstellungen.html) ===== */
+@media (max-width: 900px) {
+  .app-shell > .mobile-top {
+    min-height: 0;
+    padding: calc(16px + env(safe-area-inset-top)) 22px 14px;
+  }
+  .app-shell > .mobile-top .mobile-page-title {
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+  }
+  .app-shell > .mobile-top .calle-logo { height: 38px; width: auto; }
 }

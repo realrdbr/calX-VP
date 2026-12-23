@@ -240,7 +240,17 @@ export default function AccountShell() {
   const setThemeMode = useCallback((next: ThemeMode) => {
     setThemeModeState(next);
     localStorage.setItem(`calle-theme:${username}`, next);
+    localStorage.setItem('calle-theme', next);
   }, [username]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`calle-theme:${username}`, themeMode);
+      localStorage.setItem('calle-theme', themeMode);
+      localStorage.setItem(`calle-accent:${username}`, accentColor);
+      localStorage.setItem('calle-accent', accentColor);
+    } catch { /* localStorage nicht verfügbar */ }
+  }, [accentColor, themeMode, username]);
 
   const setVPDisplayPreferences = useCallback((blockMode: boolean, showTimes: boolean) => {
     setVpBlockMode(blockMode);
@@ -285,11 +295,13 @@ export default function AccountShell() {
   };
 
   const mobilePageTitle = accountSettingsRoute
-    ? 'Einstellungen'
+    ? 'Optionen'
     : location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'Admin'
       : location.pathname.startsWith(`${vpUrl}abos`) ? 'Mitteilungen'
         : location.pathname.startsWith(`${vpUrl}pin-aendern`) ? 'PIN ändern'
-          : vpRoute ? ''
+          : vpRoute
+            ? (location.pathname.endsWith('/lehrer') ? 'Lehrerplan'
+              : location.pathname.endsWith('/raeume') ? 'Räume' : 'Stundenplan')
             : 'Kalender';
 
   return (
@@ -344,15 +356,15 @@ export default function AccountShell() {
               </Link>
             </div>
           )}
-          <div className="nav-group"
-            onMouseEnter={() => { if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current); setHoverTimer.current = window.setTimeout(() => setSettingsHoverOpen(true), 170); }}
-            onMouseLeave={() => { if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current); setHoverTimer.current = null; setSettingsHoverOpen(false); }}>
-            <Link to={settingsUrl} className={`nav-btn ${setActive ? 'on' : ''}`}>
-              <CalleIcon name="settings" />Einstellungen
-            </Link>
-            <div className={`sub-nav ${setActive || settingsHoverOpen || (adminModeActive && isAdmin && !vpOnly) ? 'open' : ''}`}>
-              <Link to={settingsUrl} className={!location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'on' : ''}>Allgemein</Link>
-              {isAdmin && !vpOnly && (
+          {isAdmin && !vpOnly ? (
+            <div className="nav-group"
+              onMouseEnter={() => { if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current); setHoverTimer.current = window.setTimeout(() => setSettingsHoverOpen(true), 170); }}
+              onMouseLeave={() => { if (setHoverTimer.current !== null) window.clearTimeout(setHoverTimer.current); setHoverTimer.current = null; setSettingsHoverOpen(false); }}>
+              <Link to={settingsUrl} className={`nav-btn ${setActive ? 'on' : ''}`}>
+                <CalleIcon name="settings" />Optionen
+              </Link>
+              <div className={`sub-nav ${setActive || settingsHoverOpen || adminModeActive ? 'open' : ''}`}>
+                <Link to={settingsUrl} className={!location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'on' : ''}>Allgemein</Link>
                 <div className="admin-subnav-row">
                   <Link to={`/${encodedUsername}/admin`} className={`admin-subnav-link${location.pathname.startsWith(`/${encodedUsername}/admin`) ? ' on' : ''}`} title="Admin-Menü">
                     <span>Admin-Menü</span>
@@ -360,9 +372,15 @@ export default function AccountShell() {
                   </Link>
                   {adminModeActive && <button type="button" className="admin-subnav-exit" onClick={() => void leaveAdminMode()} aria-label="Admin-Modus beenden" title="Admin-Modus beenden"><LogOut aria-hidden="true" /></button>}
                 </div>
-              )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="nav-group">
+              <Link to={settingsUrl} className={`nav-btn ${setActive ? 'on' : ''}`}>
+                <CalleIcon name="settings" />Optionen
+              </Link>
+            </div>
+          )}
         </nav>
         <div className="side-bottom">
           <div className="user-bar">

@@ -610,18 +610,38 @@ export class AccountStore {
   private async initializeMysql(connection: DbConnection): Promise<void> {
     const statements = [
       `CREATE TABLE IF NOT EXISTS vp_users(id BIGINT AUTO_INCREMENT PRIMARY KEY,username VARCHAR(64) NOT NULL UNIQUE,pin_hash VARCHAR(255) NOT NULL DEFAULT '',class_name VARCHAR(64) NOT NULL,active TINYINT(1) NOT NULL DEFAULT 1,ntfy_topic VARCHAR(255) NOT NULL UNIQUE,ntfy_username VARCHAR(255) NOT NULL UNIQUE,ntfy_password_encrypted LONGBLOB NOT NULL,info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,created_at VARCHAR(40) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-      `CREATE TABLE IF NOT EXISTS vp_user_selected_classes(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,class_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_user_subject_selections(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,subject_key VARCHAR(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,PRIMARY KEY(user_id,class_name,subject_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_user_named_plan_filters(user_id BIGINT NOT NULL,name VARCHAR(32) NOT NULL,class_name VARCHAR(64) NOT NULL,subject_keys_json LONGTEXT NOT NULL,PRIMARY KEY(user_id,name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_user_teacher_selections(user_id BIGINT NOT NULL,teacher_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,teacher_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_user_notification_settings(user_id BIGINT PRIMARY KEY,settings_json LONGTEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS app_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_app_sessions_user(username),INDEX idx_app_sessions_expiry(expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_only_users(username VARCHAR(64) PRIMARY KEY,user_id BIGINT NOT NULL UNIQUE,pin_hash VARCHAR(255) NOT NULL,active TINYINT(1) NOT NULL DEFAULT 1,must_change_pin TINYINT(1) NOT NULL DEFAULT 1,info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,display_preferences LONGTEXT NOT NULL DEFAULT '{}',created_by VARCHAR(64) NOT NULL,created_at VARCHAR(40) NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_only_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_vp_only_sessions_user(username),FOREIGN KEY(username) REFERENCES vp_only_users(username) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_login_attempts(id BIGINT AUTO_INCREMENT PRIMARY KEY,username VARCHAR(64) NOT NULL,ip_address VARCHAR(64) NOT NULL,attempted_at VARCHAR(40) NOT NULL,successful TINYINT(1) NOT NULL,INDEX idx_vp_login_attempts_lookup(username,ip_address,attempted_at),INDEX idx_vp_login_attempts_expiry(attempted_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-      `CREATE TABLE IF NOT EXISTS vp_notification_deliveries(user_id BIGINT NOT NULL,event_key VARCHAR(255) NOT NULL,delivered_at VARCHAR(40) NOT NULL,applies_at VARCHAR(40) DEFAULT NULL,deleted_at VARCHAR(40) DEFAULT NULL,PRIMARY KEY(user_id,event_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      `CREATE TABLE IF NOT EXISTS vp_user_selected_classes(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,class_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_user_subject_selections(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,subject_key VARCHAR(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,PRIMARY KEY(user_id,class_name,subject_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_user_named_plan_filters(user_id BIGINT NOT NULL,name VARCHAR(32) NOT NULL,class_name VARCHAR(64) NOT NULL,subject_keys_json LONGTEXT NOT NULL,PRIMARY KEY(user_id,name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_user_teacher_selections(user_id BIGINT NOT NULL,teacher_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,teacher_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_user_notification_settings(user_id BIGINT PRIMARY KEY,settings_json LONGTEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS app_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_app_sessions_user(username),INDEX idx_app_sessions_expiry(expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_only_users(username VARCHAR(64) PRIMARY KEY,user_id BIGINT NOT NULL UNIQUE,pin_hash VARCHAR(255) NOT NULL,active TINYINT(1) NOT NULL DEFAULT 1,must_change_pin TINYINT(1) NOT NULL DEFAULT 1,info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,display_preferences LONGTEXT NOT NULL DEFAULT '{}',created_by VARCHAR(64) NOT NULL,created_at VARCHAR(40) NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_only_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_vp_only_sessions_user(username),FOREIGN KEY(username) REFERENCES vp_only_users(username) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_login_attempts(id BIGINT AUTO_INCREMENT PRIMARY KEY,username VARCHAR(64) NOT NULL,ip_address VARCHAR(64) NOT NULL,attempted_at VARCHAR(40) NOT NULL,successful TINYINT(1) NOT NULL,INDEX idx_vp_login_attempts_lookup(username,ip_address,attempted_at),INDEX idx_vp_login_attempts_expiry(attempted_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_notification_deliveries(user_id BIGINT NOT NULL,event_key VARCHAR(255) NOT NULL,delivered_at VARCHAR(40) NOT NULL,applies_at VARCHAR(40) DEFAULT NULL,deleted_at VARCHAR(40) DEFAULT NULL,PRIMARY KEY(user_id,event_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ];
     for (const statement of statements) await connection.exec(statement);
+    // MariaDB 10.10+ uses utf8mb4_uca1400_ai_ci as default for bare "utf8mb4" tables, which
+    // breaks joins like LOWER(s.username)=LOWER(u.username) against utf8mb4_unicode_ci columns.
+    // vp_only_users and vp_only_sessions stay as they are because their username columns are
+    // linked by a foreign key; the session query compares them with an explicit COLLATE.
+    const collationRows = await connection.query(
+      "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('app_sessions','vp_user_selected_classes','vp_user_subject_selections','vp_user_named_plan_filters','vp_user_teacher_selections','vp_user_notification_settings','vp_login_attempts','vp_notification_deliveries','user_event_completions') AND TABLE_COLLATION<>'utf8mb4_unicode_ci'",
+    );
+    if (collationRows.rows.length) {
+      await connection.query('SET FOREIGN_KEY_CHECKS=0');
+      try {
+        for (const row of collationRows.rows) {
+          const table = asString(row.TABLE_NAME);
+          if (/^[a-z_]+$/.test(table)) {
+            await connection.query(`ALTER TABLE \`${table}\` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+          }
+        }
+      } finally {
+        await connection.query('SET FOREIGN_KEY_CHECKS=1');
+      }
+    }
     const oldFilterSlots = await connection.query("SHOW TABLES LIKE 'vp_user_saved_plan_filters'");
     if (oldFilterSlots.rows.length) {
       await connection.query(`INSERT IGNORE INTO vp_user_named_plan_filters(user_id,name,class_name,subject_keys_json)
@@ -647,7 +667,7 @@ export class AccountStore {
     await ignoreMissingOrDuplicateMysqlCalendarColumn(connection.query("ALTER TABLE users ADD COLUMN class_name VARCHAR(64) NOT NULL DEFAULT '11'"));
     await ignoreMissingMysqlCalendarTables(connection.query("INSERT IGNORE INTO vp_only_users(username,user_id,pin_hash,active,must_change_pin,info_acknowledged,created_by,created_at) SELECT LOWER(v.username),v.id,v.pin_hash,v.active,0,0,'migration',v.created_at FROM vp_users v LEFT JOIN users u ON LOWER(u.username)=LOWER(v.username) WHERE u.username IS NULL AND v.pin_hash<>''"));
     await ignoreMissingMysqlCalendarTables(connection.query("UPDATE vp_users v INNER JOIN users u ON LOWER(u.username)=LOWER(v.username) SET v.pin_hash='' WHERE v.pin_hash<>''"));
-    await connection.query("CREATE TABLE IF NOT EXISTS user_event_completions(username VARCHAR(64) NOT NULL,event_id VARCHAR(255) NOT NULL,PRIMARY KEY(username,event_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    await connection.query("CREATE TABLE IF NOT EXISTS user_event_completions(username VARCHAR(64) NOT NULL,event_id VARCHAR(255) NOT NULL,PRIMARY KEY(username,event_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     const oldSubjects = await connection.query("SHOW TABLES LIKE 'vp_user_subjects'");
     if (oldSubjects.rows.length) {
       await connection.query(`INSERT IGNORE INTO vp_user_subject_selections(user_id,class_name,subject_key)
@@ -1261,7 +1281,7 @@ export class AccountStore {
           FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN calendar_users c ON c.username=u.username COLLATE NOCASE
           WHERE s.token_hash=? AND s.expires_at>? AND u.active=1`, [hash, now])).rows[0];
       } else {
-        const shared = (await db.query('SELECT s.username,s.csrf_token,u.status,u.pin,u.preferences,u.info_acknowledged,u.class_name FROM app_sessions s JOIN users u ON LOWER(u.username)=LOWER(s.username) WHERE s.token_hash=? AND s.expires_at>?', [hash, now])).rows[0];
+        const shared = (await db.query('SELECT s.username,s.csrf_token,u.status,u.pin,u.preferences,u.info_acknowledged,u.class_name FROM app_sessions s JOIN users u ON LOWER(u.username) COLLATE utf8mb4_unicode_ci=LOWER(s.username) COLLATE utf8mb4_unicode_ci WHERE s.token_hash=? AND s.expires_at>?', [hash, now])).rows[0];
         if (shared && shared.status !== 'BLOCKED') {
           const calendarUsername = asString(shared.username);
           const existingProfile = await db.query('SELECT id FROM vp_users WHERE LOWER(username)=LOWER(?)', [calendarUsername]);
@@ -1278,13 +1298,13 @@ export class AccountStore {
               dbTime(),
             ]);
           }
-          result = (await db.query('SELECT p.*,s.csrf_token,0 AS vp_only,0 AS must_change_pin,u.info_acknowledged,u.preferences AS calendar_preferences FROM vp_users p JOIN app_sessions s ON LOWER(s.username)=LOWER(p.username) LEFT JOIN users u ON LOWER(u.username)=LOWER(p.username) WHERE s.token_hash=? AND p.active=1', [hash])).rows[0];
+          result = (await db.query('SELECT p.*,s.csrf_token,0 AS vp_only,0 AS must_change_pin,u.info_acknowledged,u.preferences AS calendar_preferences FROM vp_users p JOIN app_sessions s ON LOWER(s.username) COLLATE utf8mb4_unicode_ci=LOWER(p.username) COLLATE utf8mb4_unicode_ci LEFT JOIN users u ON LOWER(u.username) COLLATE utf8mb4_unicode_ci=LOWER(p.username) COLLATE utf8mb4_unicode_ci WHERE s.token_hash=? AND p.active=1', [hash])).rows[0];
           if (result) result.must_change_pin = !shared.pin || parseJsonObject(shared.preferences).forcePinChange === true;
         }
       }
       if (!result) {
         result = (await db.query(`SELECT p.*,s.csrf_token,1 AS vp_only,o.must_change_pin,o.info_acknowledged,o.display_preferences
-          FROM vp_only_sessions s JOIN vp_only_users o ON LOWER(o.username)=LOWER(s.username)
+          FROM vp_only_sessions s JOIN vp_only_users o ON LOWER(o.username) COLLATE utf8mb4_unicode_ci=LOWER(s.username) COLLATE utf8mb4_unicode_ci
           JOIN ${this.table('users')} p ON p.id=o.user_id
           WHERE s.token_hash=? AND s.expires_at>? AND p.active=1 AND o.active=1`, [hash, now])).rows[0];
       }

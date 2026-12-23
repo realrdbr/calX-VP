@@ -18,7 +18,6 @@ import {
 import type { EventCategory, UserPreferences, Course } from '../types';
 import {
   X,
-  ShieldCheck,
   Search,
   KeyRound,
   Check,
@@ -707,10 +706,10 @@ export default function AdminModal({
     }
   };
 
-  const tabs: Array<{ id: AdminTab; label: string; count: number; icon: React.ReactNode }> = [
-    { id: 'users', label: 'Benutzer', count: users.length, icon: <User /> },
-    { id: 'categories', label: 'Kategorien', count: categories.length, icon: <Palette /> },
-    { id: 'courses', label: 'Kurse', count: courses.length, icon: <Layers /> },
+  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id: 'users', label: 'Benutzer', icon: <User /> },
+    { id: 'categories', label: 'Kategorien', icon: <Palette /> },
+    { id: 'courses', label: 'Kurse', icon: <Layers /> },
   ];
   const statusFilters: Array<{ id: UserStatusFilter; label: string; count: number }> = [
     { id: 'all', label: 'Alle', count: users.length },
@@ -729,13 +728,9 @@ export default function AdminModal({
       <div className={`calle-admin-wrap${isPage ? '' : ' is-modal-panel'}`}>
         <header className="calle-admin-topbar">
           <div className="calle-admin-brand">
-            <span className="calle-admin-brand-icon" aria-hidden="true"><ShieldCheck /></span>
             <h1>Admin-Menü</h1>
           </div>
           <div className="calle-admin-topbar-actions">
-            {isAdminMode && (
-              <span className="calle-admin-mode-pill"><i aria-hidden="true" />Admin-Modus</span>
-            )}
             {isAdminMode && onAdminModeExit && (
               <button type="button" className="calle-admin-btn is-danger-soft" onClick={() => void onAdminModeExit()} title="Admin-Modus beenden" aria-label="Admin-Modus beenden">
                 <LogOut aria-hidden="true" />
@@ -768,7 +763,6 @@ export default function AdminModal({
                   <span className="calle-admin-tab-text">
                     <strong>{tab.label}</strong>
                   </span>
-                  <span className="calle-admin-tab-count">{tab.count}</span>
                 </button>
               ))}
             </div>
@@ -809,7 +803,6 @@ export default function AdminModal({
                   onSubmit={event => { event.preventDefault(); void handleAddUser(); }}
                 >
                   <div className="calle-admin-add-head">
-                    <span className="calle-admin-add-icon" aria-hidden="true"><User /></span>
                     <h3>Neuer Benutzer</h3>
                   </div>
                   <div className="calle-admin-form-grid">
@@ -903,7 +896,6 @@ export default function AdminModal({
                       <button type="button" className="calle-admin-mini-btn is-active" onClick={() => void handleBulkUpdateStatus('ACTIVE')}>Aktiv</button>
                       <button type="button" className="calle-admin-mini-btn is-readonly" onClick={() => void handleBulkUpdateStatus('READ_ONLY')}>Nur Lesen</button>
                       <button type="button" className="calle-admin-mini-btn is-blocked" onClick={() => void handleBulkUpdateStatus('BLOCKED')}>Sperren</button>
-                      <button type="button" className="calle-admin-mini-btn" onClick={() => setSelectedUsers([])}>Auswahl aufheben</button>
                     </div>
                   )}
                   <div className="calle-admin-user-list">
@@ -927,7 +919,6 @@ export default function AdminModal({
                               disabled={isUserAdmin || isVpOnly}
                               aria-label={`${u.username} auswählen`}
                             />
-                            <span className="calle-admin-avatar" aria-hidden="true">{u.username.slice(0, 1)}</span>
                             <div className="calle-admin-user-info">
                               <span className="calle-admin-user-name">{u.username}</span>
                               <span className={`calle-admin-badge is-${statusKey.toLowerCase()}`}>{statusLabel(statusKey)}</span>
@@ -1101,7 +1092,6 @@ export default function AdminModal({
                   onSubmit={event => { event.preventDefault(); void handleAddCourse(); }}
                 >
                   <div className="calle-admin-add-head">
-                    <span className="calle-admin-add-icon" aria-hidden="true"><Layers /></span>
                     <h3>Neuer Kurs</h3>
                   </div>
                   <div className="calle-admin-form-grid is-course">

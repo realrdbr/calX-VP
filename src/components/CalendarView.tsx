@@ -691,85 +691,101 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
         {/* Calendar Grid */}
         <div className={`calendar-content relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>
           <section className="mobile-calendar md:hidden" aria-label="Wochenübersicht">
-            <div className="mobile-calendar-title">
-              <span className="mobile-month-name">{format(currentDate, 'MMMM yyyy', { locale: de })}</span>
-              <div className="mobile-top-actions">
-                {!isReadOnly && (
-                  <button type="button" className="mobile-new-event" onClick={() => openNewEventModal(currentDate)}>
-                    <Plus aria-hidden="true" />
-                    Neu
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="mobile-week-nav">
-              <div className="mobile-week-pills">
-                <button type="button" onClick={() => setCurrentDate(subWeeks(currentDate, 1))} aria-label="Vorherige Woche"><ChevronLeft /></button>
-                <button type="button" className="mobile-week-current" onClick={navigateToday}>
-                  KW {getISOWeek(currentDate)} <span>·</span> {isSameWeek(currentDate, new Date(), { weekStartsOn: 1 }) ? 'Heute' : format(mobileWeekDays[0], 'd. MMM', { locale: de })}
+            <div className="mcal-card">
+              <div className="mcal-step">
+                <button type="button" onClick={navigatePrev} aria-label="Zurück">
+                  <ChevronLeft aria-hidden="true" />
                 </button>
-                <button type="button" onClick={() => setCurrentDate(addWeeks(currentDate, 1))} aria-label="Nächste Woche"><ChevronRight /></button>
-              </div>
-              <button
-                type="button"
-                className={`mobile-month-toggle ${isMobileMonthOpen ? 'is-open' : ''}`}
-                onClick={() => setIsMobileMonthOpen(open => !open)}
-                aria-expanded={isMobileMonthOpen}
-              >
-                {isMobileMonthOpen ? 'Woche' : 'Monat'}
-              </button>
-            </div>
-
-            <div className="mobile-calendar-legend" aria-label="Kategorien einblenden oder ausblenden">
-              {displayCategories.map(category => (
                 <button
                   type="button"
-                  key={category.id}
-                  className={hiddenCategories.has(category.id) ? 'is-off' : ''}
-                  aria-pressed={!hiddenCategories.has(category.id)}
-                  onClick={() => toggleCategory(category.id)}
+                  className={`mcal-month-btn${isMobileMonthOpen ? ' is-open' : ''}`}
+                  aria-expanded={isMobileMonthOpen}
+                  onClick={() => setIsMobileMonthOpen(open => !open)}
                 >
-                  <i style={{ backgroundColor: getEventTypeStyle(category.id).backgroundColor }} />
-                  {category.name}
+                  {format(currentDate, 'MMMM yyyy', { locale: de })}
                 </button>
-              ))}
-            </div>
-
-            {isMobileMonthOpen && (
-              <div className="mini-month">
-                <div className="mini-month-grid">
-                  {['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(day => <span className="mini-weekday" key={day}>{day}</span>)}
-                  {miniMonthDays.map(day => {
-                    const dayKey = format(day, 'yyyy-MM-dd');
-                    const dayEvents = calendarEvents.filter(event => event.date <= dayKey && (event.endDate || event.date) >= dayKey);
+                <button type="button" onClick={navigateNext} aria-label="Weiter">
+                  <ChevronRight aria-hidden="true" />
+                </button>
+              </div>
+              {!isSameWeek(currentDate, new Date(), { weekStartsOn: 1 }) && (
+                <button type="button" className="mcal-today" onClick={navigateToday}>Zurück zu heute</button>
+              )}
+              {isMobileMonthOpen && (
+                <div className="mcal-month">
+                  <div className="mcal-wk mcal-wk-head">
+                    {['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(day => <span key={day}>{day}</span>)}
+                  </div>
+                  {Array.from({ length: 6 }, (_, weekIndex) => {
+                    const week = miniMonthDays.slice(weekIndex * 7, weekIndex * 7 + 7);
+                    const selectedWeek = week.some(day => isSameWeek(day, currentDate, { weekStartsOn: 1 }));
                     return (
-                      <button
-                        key={dayKey}
-                        type="button"
-                        className={[
-                          'mini-day',
-                          !isSameMonth(day, currentDate) ? 'is-outside' : '',
-                          isSameWeek(day, currentDate, { weekStartsOn: 1 }) ? 'is-selected-week' : '',
-                          isSameDay(day, new Date()) ? 'is-today' : ''
-                        ].filter(Boolean).join(' ')}
-                        onClick={() => setCurrentDate(day)}
-                        aria-label={format(day, 'EEEE, d. MMMM', { locale: de })}
-                      >
-                        <span>{format(day, 'd')}</span>
-                        <span className="mini-event-dots">
-                          {dayEvents.slice(0, 3).map(event => (
-                            <i key={event.id} style={{ backgroundColor: getEventTypeStyle(event.type, event.courseId).backgroundColor }} />
-                          ))}
-                        </span>
-                      </button>
+                      <div key={weekIndex} className={`mcal-wk${selectedWeek ? ' is-sel' : ''}`}>
+                        {week.map(day => {
+                          const dayKey = format(day, 'yyyy-MM-dd');
+                          const dayEvents = calendarEvents
+                            .filter(event => event.date <= dayKey && (event.endDate || event.date) >= dayKey)
+                            .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+                          const isToday = isSameDay(day, new Date());
+                          const longEvent = dayEvents.find(event => event.endDate && event.endDate > event.date);
+                          const singleEvents = dayEvents.filter(event => !(event.endDate && event.endDate > event.date));
+                          return (
+                            <button
+                              key={dayKey}
+                              type="button"
+                              className={[
+                                !isSameMonth(day, currentDate) ? 'is-dim' : '',
+                                isToday ? 'is-today' : '',
+                              ].filter(Boolean).join(' ')}
+                              onClick={() => setCurrentDate(day)}
+                              aria-label={format(day, 'EEEE, d. MMMM', { locale: de })}
+                            >
+                              <b>{format(day, 'd')}</b>
+                              <span className="mcal-dots">
+                                {singleEvents.slice(0, 3).map(event => (
+                                  <i key={event.id} style={{ backgroundColor: getEventTypeStyle(event.type, event.courseId).backgroundColor }} />
+                                ))}
+                              </span>
+                              {longEvent && (
+                                <u
+                                  className={`${dayKey === longEvent.date ? 'is-first' : ''}${dayKey === (longEvent.endDate || longEvent.date) ? ' is-last' : ''}`}
+                                  style={{ backgroundColor: getEventTypeStyle(longEvent.type, longEvent.courseId).backgroundColor }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
                     );
                   })}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
-            <div className="mobile-week-feed">
+            <div className="mcal-toolbar">
+              <div className="mcal-filters" aria-label="Kategorien einblenden oder ausblenden">
+                {displayCategories.map(category => (
+                  <button
+                    type="button"
+                    key={category.id}
+                    className={hiddenCategories.has(category.id) ? 'is-off' : ''}
+                    aria-pressed={!hiddenCategories.has(category.id)}
+                    onClick={() => toggleCategory(category.id)}
+                  >
+                    <i style={{ backgroundColor: getEventTypeStyle(category.id).backgroundColor }} />
+                    {category.name}
+                  </button>
+                ))}
+              </div>
+              {!isReadOnly && (
+                <button type="button" className="mcal-new" onClick={() => openNewEventModal(currentDate)}>
+                  <Plus aria-hidden="true" /> Neu
+                </button>
+              )}
+            </div>
+
+            <div className="mcal-agenda">
               {mobileWeekDays.map(day => {
                 const dayKey = format(day, 'yyyy-MM-dd');
                 const dayEvents = calendarEvents
@@ -777,41 +793,47 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                   .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
                 const isToday = isSameDay(day, new Date());
                 return (
-                  <article key={dayKey} className={`mobile-day-card ${isToday ? 'is-today' : ''} ${dayEvents.length ? '' : 'is-empty'}`}>
-                    <button type="button" className="mobile-day-heading" disabled={isReadOnly} onClick={() => openNewEventModal(day)}>
-                      <div className="mobile-day-label">
-                        <strong>{format(day, 'EEEE', { locale: de })}</strong>
-                        <span>{format(day, 'd. MMM', { locale: de })}</span>
-                      </div>
-                      {isToday ? <span className="today-badge">Heute</span> : null}
-                      {!dayEvents.length && <span className="empty-day-label">Keine Einträge</span>}
+                  <div key={dayKey} className={`mcal-ag${isToday ? ' is-today' : ''}`}>
+                    <button
+                      type="button"
+                      className="mcal-date"
+                      disabled={isReadOnly}
+                      onClick={() => openNewEventModal(day)}
+                      aria-label={`Neuer Termin am ${format(day, 'EEEE, d. MMMM', { locale: de })}`}
+                    >
+                      <small>{format(day, 'EE', { locale: de }).replace('.', '')}</small>
+                      <span>{format(day, 'd')}</span>
                     </button>
-                    {dayEvents.length > 0 && (
-                      <div className="mobile-event-list">
-                        {dayEvents.map(event => {
-                          const typeStyle = getEventCardStyle(event);
-                          return (
-                            <button
-                              key={event.id}
-                              type="button"
-                              className={`mobile-event ${event.completed ? 'is-completed' : ''}`}
-                              style={{ backgroundColor: typeStyle.backgroundColor, color: typeStyle.color }}
-                              onClick={e => openEditEventModal(event, e)}
-                            >
-                              <span className="mobile-event-details">
-                                <strong>{event.title}</strong>
-                                <small>
-                                  {event.startTime ? `${event.startTime}${event.endTime ? `–${event.endTime}` : ''} · ` : ''}
-                                  {getEventCourseName(event)}
-                                </small>
-                              </span>
-                              <span className="mobile-event-type">{categories.find(category => category.id === event.type)?.name || event.type}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </article>
+                    <div className="mcal-entries">
+                      {dayEvents.length === 0 && <small className="mcal-empty">Keine Einträge</small>}
+                      {dayEvents.map(event => {
+                        const typeStyle = getEventCardStyle(event);
+                        const isMulti = Boolean(event.endDate && event.endDate > event.date);
+                        let info = event.startTime
+                          ? `${event.startTime}${event.endTime ? ` – ${event.endTime}` : ''}`
+                          : 'Ganztägig';
+                        if (isMulti) {
+                          const from = new Date(`${event.date}T12:00:00`).getTime();
+                          const to = new Date(`${event.endDate}T12:00:00`).getTime();
+                          const total = Math.round((to - from) / 864e5) + 1;
+                          const current = Math.round((new Date(`${dayKey}T12:00:00`).getTime() - from) / 864e5) + 1;
+                          info = `Tag ${current}/${total}`;
+                        }
+                        return (
+                          <button
+                            key={event.id}
+                            type="button"
+                            className={`mcal-evt${event.completed ? ' is-completed' : ''}`}
+                            style={{ backgroundColor: typeStyle.backgroundColor, color: typeStyle.color }}
+                            onClick={e => openEditEventModal(event, e)}
+                          >
+                            <b>{event.title}</b>
+                            <small>{info}</small>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
               })}
             </div>

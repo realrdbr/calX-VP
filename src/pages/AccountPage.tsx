@@ -227,6 +227,7 @@ export default function AccountPage() {
     const saveAccent = (color: string) => {
       setAccentColor(color);
       localStorage.setItem(`calle-accent:${username}`, color);
+      localStorage.setItem('calle-accent', color);
     };
     const saveVpSettings = async () => {
       setVpSettingsSaving(true);
@@ -293,7 +294,7 @@ export default function AccountPage() {
     return (
       <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor, '--cal-edge': accentColor } as CSSProperties}>
         <div className="calle-settings-wrap">
-          <header className="calle-set-head"><div><h2>Einstellungen</h2><p className="calle-set-subtitle">Einstellungen für den Vertretungsplan.</p></div></header>
+          <header className="calle-set-head"><div><h2>Optionen</h2><p className="calle-set-subtitle">Optionen für den Vertretungsplan.</p></div></header>
           <SettingsProfileCard
             username={username}
             className={accountClassName}

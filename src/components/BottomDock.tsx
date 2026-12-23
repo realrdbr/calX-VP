@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { LogOut, ShieldCheck } from 'lucide-react';
+import { LogOut } from 'lucide-react';
 import CalleIcon from './CalleIcon';
 
 export default function BottomDock({
@@ -29,7 +29,8 @@ export default function BottomDock({
   const hoverOpenTimer = useRef<number | null>(null);
   const hoverCloseTimer = useRef<number | null>(null);
   const base = `/${encodeURIComponent(username)}`;
-  const showAdminEntry = expandedMenu === 'settings';
+  const canUseSettingsMenu = isAdmin && !vpOnly;
+  const showAdminEntry = canUseSettingsMenu && expandedMenu === 'settings';
   const showPlanSubnav = expandedMenu === 'plan';
   const planSubpages = [
     { path: `${base}/vp/`, label: 'Klassen' },
@@ -43,8 +44,9 @@ export default function BottomDock({
     { path: `${base}/calendar`, label: 'Kalender', icon: 'calendar', match: (p: string) => p.startsWith(`${base}/calendar`), disabled: vpOnly },
     { path: `${base}/vp/`, label: 'Plan', icon: 'plan', match: (p: string) => p.startsWith(`${base}/vp`) && !p.startsWith(`${base}/vp/abos`), disabled: false },
     { path: `${base}/vp/abos`, label: 'Mitteilungen', icon: 'notifications', match: (p: string) => p.startsWith(`${base}/vp/abos`), disabled: false },
-    { path: `${base}/settings`, label: 'Einstellungen', icon: 'settings', match: (p: string) => p.startsWith(`${base}/settings`) || p.startsWith(`${base}/admin`), disabled: false },
+    { path: `${base}/settings`, label: 'Optionen', icon: 'settings', match: (p: string) => p.startsWith(`${base}/settings`) || p.startsWith(`${base}/admin`), disabled: false },
   ], [base, vpOnly]);
+  const activeTabIndex = tabs.findIndex(tab => !tab.disabled && tab.match(location.pathname));
 
   const clearHoldTimer = () => {
     if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
@@ -145,6 +147,14 @@ export default function BottomDock({
       onPointerMove={moveTouchSelection}
       onBlur={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setExpandedMenu(null); }}
     >
+      <span
+        className="dock-pill"
+        aria-hidden="true"
+        style={{
+          '--i': Math.max(0, activeTabIndex),
+          opacity: activeTabIndex < 0 ? 0 : 1,
+        } as CSSProperties}
+      />
       {tabs.map(tab => {
         const isActive = !tab.disabled && tab.match(location.pathname);
         return (
@@ -160,9 +170,9 @@ export default function BottomDock({
             onPointerDown={event => {
               if (tab.disabled) return;
               if (event.pointerType === 'touch') event.currentTarget.classList.add('is-pressed');
-              if (tab.label === 'Plan' || tab.label === 'Einstellungen') startTouchHold(tab.label === 'Plan' ? 'plan' : 'settings', event);
+              if (tab.label === 'Plan' || (tab.label === 'Optionen' && canUseSettingsMenu)) startTouchHold(tab.label === 'Plan' ? 'plan' : 'settings', event);
             }}
-            data-dock-trigger={tab.label === 'Plan' ? 'plan' : tab.label === 'Einstellungen' ? 'settings' : undefined}
+            data-dock-trigger={tab.label === 'Plan' ? 'plan' : tab.label === 'Optionen' ? 'settings' : undefined}
             data-dock-page={tab.label === 'Mitteilungen' ? 'subscriptions' : undefined}
             onPointerEnter={event => {
               if (tab.disabled) return;
@@ -171,9 +181,9 @@ export default function BottomDock({
               if (event.pointerType !== 'mouse') return;
               if (tab.label === 'Plan') {
                 hoverOpenTimer.current = window.setTimeout(() => setExpandedMenu('plan'), 230);
-              } else setExpandedMenu(tab.label === 'Einstellungen' ? 'settings' : null);
+              } else setExpandedMenu(tab.label === 'Optionen' && canUseSettingsMenu ? 'settings' : null);
             }}
-            onFocus={() => { if (!tab.disabled) setExpandedMenu(tab.label === 'Plan' ? 'plan' : tab.label === 'Einstellungen' ? 'settings' : null); }}
+            onFocus={() => { if (!tab.disabled) setExpandedMenu(tab.label === 'Plan' ? 'plan' : tab.label === 'Optionen' && canUseSettingsMenu ? 'settings' : null); }}
             onClick={event => {
               if (tab.disabled) { event.preventDefault(); return; }
               if (suppressClick.current) { event.preventDefault(); return; }
@@ -181,8 +191,8 @@ export default function BottomDock({
                 setExpandedMenu(current => current === 'plan' ? null : 'plan');
                 return;
               }
-              if (tab.label === 'Einstellungen' && isActive) {
-                setExpandedMenu(current => current === 'settings' ? null : 'settings');
+              if (tab.label === 'Optionen' && isActive) {
+                if (canUseSettingsMenu) setExpandedMenu(current => current === 'settings' ? null : 'settings');
                 return;
               }
               setExpandedMenu(null);
@@ -223,8 +233,7 @@ export default function BottomDock({
             aria-label="Admin-Menü öffnen"
             title="Admin-Menü öffnen"
           >
-            <ShieldCheck aria-hidden="true" />
-            <span>Admin</span>
+            <span>Admin-Menü</span>
             {adminModeActive && adminCountdownLabel && <small>{adminCountdownLabel}</small>}
           </button>
           {adminModeActive && (
