@@ -90,6 +90,11 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
   const vpDayLoadedKeyRef = useRef<string | null>(null);
 
   const selectedKey = format(selectedDate, 'yyyy-MM-dd');
+  const selectedDayTitle = dayLabel(selectedDate, today);
+  const selectedWeekday = format(selectedDate, 'EEEE', { locale: de });
+  const selectedDateLine = selectedDayTitle === selectedWeekday
+    ? format(selectedDate, 'd. MMMM', { locale: de })
+    : format(selectedDate, 'EEEE, d. MMMM', { locale: de });
 
   useEffect(() => {
     const refresh = () => {
@@ -265,8 +270,8 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
     <aside className="calendar-today-panel rail-overview" aria-label="Tagesübersicht">
       <header className="calendar-today-heading">
         <div className="calendar-today-heading-text">
-          <span className="calendar-today-daylabel">{dayLabel(selectedDate, today)}</span>
-          <strong className="calendar-today-date">{format(selectedDate, 'EEEE, d. MMMM', { locale: de })}</strong>
+          <span className="calendar-today-daylabel">{selectedDayTitle}</span>
+          <strong className="calendar-today-date">{selectedDateLine}</strong>
         </div>
         <div className="calendar-today-nav">
           <button
@@ -362,28 +367,25 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
                       return (
                         <div
                           key={`${period}-${index}-${lesson.subject}`}
-                          className={`calendar-today-lesson${lesson.cancelled ? ' is-cancelled' : ''}`}
+                          className={`calendar-today-lesson${lesson.cancelled ? ' is-cancelled-lesson' : ''}`}
                         >
-                          <strong
-                            className={subjectClass}
-                            style={courseColor ? ({ '--course-color': courseColor, '--course-color-ink': courseColorInk(courseColor) } as CSSProperties) : undefined}
-                          >
-                            {lesson.subject}
-                          </strong>
-                          {(lesson.teacher || lesson.room) && (
-                            <span className="calendar-today-lesson-meta">
-                              {lesson.teacher && (
+                          <div className="calendar-today-lesson-main">
+                            <strong
+                              className={subjectClass}
+                              style={courseColor ? ({ '--course-color': courseColor, '--course-color-ink': courseColorInk(courseColor) } as CSSProperties) : undefined}
+                            >
+                              {lesson.subject}
+                            </strong>
+                            {lesson.teacher && (
+                              <span className="calendar-today-lesson-meta">
                                 <span className={teacherChanged ? 'is-changed' : undefined}>{lesson.teacher}</span>
-                              )}
-                              {lesson.teacher && lesson.room && (
-                                <span className="calendar-today-lesson-sep" aria-hidden="true">·</span>
-                              )}
-                              {lesson.room && (
-                                <span className={roomChanged ? 'is-changed' : undefined}>{lesson.room}</span>
-                              )}
-                            </span>
+                              </span>
+                            )}
+                            {lesson.info && <span className="calendar-today-lesson-info">{lesson.info}</span>}
+                          </div>
+                          {lesson.room && (
+                            <span className={`calendar-today-lesson-room${roomChanged ? ' is-changed' : ''}`}>{lesson.room}</span>
                           )}
-                          {lesson.info && <span className="calendar-today-lesson-info">{lesson.info}</span>}
                         </div>
                       );
                     })}

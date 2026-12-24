@@ -129,7 +129,8 @@ svg.ico, svg.calle-icon {
   .app-shell > .app-main { display:flex; width:100%; min-width:0; min-height:0; flex:1; flex-direction:column; overflow:hidden; container:account-content / inline-size; }
   .app-shell > .app-main > .vp-react-app, .app-shell > .app-main > .calle-settings-page { min-height:0; flex:1; }
   .app-shell > .side, .app-shell > .rail { display:none !important; }
-  .app-shell > .dock-wrap { position:relative; z-index:40; flex:none; display:flex; justify-content:center; padding:0 12px calc(12px + env(safe-area-inset-bottom)); pointer-events:none; }
+  .app-shell { position: relative; }
+  .app-shell > .dock-wrap { position:absolute; left:0; right:0; bottom:0; z-index:40; flex:none; display:flex; justify-content:center; padding:0 12px calc(12px + env(safe-area-inset-bottom)); pointer-events:none; background:transparent; }
   .app-shell > .dock-wrap > .dock { position:relative; display:flex; width:min(100%,416px); min-width:0; max-width:416px; align-items:stretch; gap:6px; margin:0 auto; padding:7px; border:1px solid var(--line); border-radius:999px; background:var(--surface); box-shadow:0 10px 30px #0004; pointer-events:auto; }
   .app-shell > .dock-wrap > .dock > .dock-btn { display:flex; min-width:0; min-height:54px; flex:1 1 0; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:6px 3px; border:2px solid transparent; border-radius:999px; background:var(--surface); color:var(--muted); font-size:10px; font-weight:600; white-space:nowrap; box-shadow: none; cursor:pointer; touch-action:manipulation; }
   .app-shell > .dock-wrap > .dock > .dock-btn > .calle-icon { width:19px; height:19px; flex:none; }
@@ -137,12 +138,11 @@ svg.ico, svg.calle-icon {
   .app-shell > .dock-wrap > .dock > .dock-btn:active { transform:scale(.94); }
   .app-shell > .dock-wrap > .dock > .dock-btn.on .ac, .app-shell > .dock-wrap > .dock > .dock-btn.on .ac-f,
   .app-shell > .dock-wrap > .dock > .dock-btn:hover .ac, .app-shell > .dock-wrap > .dock > .dock-btn:hover .ac-f { stroke:#fff; fill:#fff; }
-  .app-shell > .dock-wrap:has(.dock.has-plan-subnav) { bottom:calc(12px + env(safe-area-inset-bottom)); }
   .app-shell > .dock-wrap .dock-plan-submenu { bottom:calc(100% + 8px); }
   .app-shell > .dock-wrap .dock.has-admin .dock-admin-slot { position:absolute; right:5px; bottom:calc(100% + 8px); width:150px; min-width:0; flex:none; }
-  .app-shell > .app-main > .vp-react-app > .vp-main { padding-bottom:12px; }
-  .app-shell > .app-main > .calle-settings-page { overflow:auto; padding-bottom:12px; }
-  .app-shell > .app-main .calendar-content { padding-bottom:12px; }
+  .app-shell > .app-main > .vp-react-app > .vp-main { padding-bottom:calc(104px + env(safe-area-inset-bottom)); }
+  .app-shell > .app-main > .calle-settings-page { overflow:auto; padding-bottom:calc(104px + env(safe-area-inset-bottom)); }
+  .app-shell > .app-main .calendar-content { padding-bottom:calc(104px + env(safe-area-inset-bottom)); }
   /* The rules below are legacy AppShell defaults; AccountShell uses the scoped layout above. */
   html, body, #root { width:100%; min-width:0; height:100%; overflow:hidden; }
   body { max-width:100%; margin:0; min-height:0; padding:0; }

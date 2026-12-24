@@ -50,6 +50,7 @@ function CompletionMark({ completed }: { completed?: boolean }) {
 const SCROLL_EDGE_EPSILON = 2;
 const EDGE_SWIPE_THRESHOLD = 96;
 const EDGE_SWIPE_MAX_PULL = 132;
+const MAX_MONTH_EVENT_LANES = 3;
 
 export default function CalendarView({ user, onUpdatePreferences, page = 'calendar', isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout }: Props) {
   const navigate = useNavigate();
@@ -647,6 +648,47 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   }));
   const allDayHeight = Math.max(48, ...allDayBars.map(bar => (bar.lane + 1) * 44 + 8));
 
+  const monthWeekLayouts = view === 'month'
+    ? Array.from({ length: Math.ceil(calendarDays.length / 7) }, (_, weekIndex) => {
+        const week = calendarDays.slice(weekIndex * 7, weekIndex * 7 + 7);
+        const weekStartKey = format(week[0]!, 'yyyy-MM-dd');
+        const weekEndKey = format(week[6]!, 'yyyy-MM-dd');
+        const segments = calendarEvents.flatMap(event => {
+          const eventEnd = event.endDate || event.date;
+          if (event.date > weekEndKey || eventEnd < weekStartKey) return [];
+          let startIndex = -1;
+          let endIndex = -1;
+          week.forEach((day, index) => {
+            const dayKey = format(day, 'yyyy-MM-dd');
+            if (dayKey >= event.date && dayKey <= eventEnd) {
+              if (startIndex < 0) startIndex = index;
+              endIndex = index;
+            }
+          });
+          if (startIndex < 0 || endIndex < startIndex) return [];
+          return [{
+            event,
+            start: startIndex,
+            end: endIndex + 1,
+            continuesBefore: event.date < weekStartKey,
+            continuesAfter: eventEnd > weekEndKey,
+          }];
+        }).sort((a, b) => {
+          const timeA = a.event.startTime || '';
+          const timeB = b.event.startTime || '';
+          return timeA.localeCompare(timeB) || (b.end - b.start) - (a.end - a.start) || a.event.title.localeCompare(b.event.title);
+        });
+        const allBars = intervalLanes(segments);
+        const bars = allBars.filter(bar => bar.lane < MAX_MONTH_EVENT_LANES);
+        const hiddenByDay = Array<number>(7).fill(0);
+        for (const bar of allBars) {
+          if (bar.lane < MAX_MONTH_EVENT_LANES) continue;
+          for (let index = bar.start; index < bar.end; index += 1) hiddenByDay[index] += 1;
+        }
+        return { week, bars, hiddenByDay };
+      })
+    : [];
+
   return (
     <div ref={calendarRootRef} className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Main Content */}
@@ -656,23 +698,22 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
         </header>
         {/* Header toolbar (Desktop) */}
         <header className={`cal-toolbar flex items-center px-3 py-2 border-b ${theme.border} ${theme.bgToolbar} gap-2 md:gap-3 flex-wrap`}>
-          <div className={`calendar-nav flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-sm`}>
-            <button onClick={navigatePrev} aria-label="Zurück" className={`px-2 md:px-3 py-1 hover:opacity-80 border-r ${theme.border}`}><ChevronLeft /></button>
-            <button onClick={navigateToday} className={`px-3 md:px-4 py-1 hover:opacity-80 border-r ${theme.border}`}>Heute</button>
-            <button onClick={navigateNext} aria-label="Weiter" className={`px-2 md:px-3 py-1 hover:opacity-80`}><ChevronRight /></button>
+          <div className="calendar-nav cal-month-nav flex items-center">
+            <button type="button" onClick={navigatePrev} aria-label="Zurück" className="cal-month-arrow"><ChevronLeft /></button>
+            <button type="button" onClick={navigateToday} className="cal-month-label" title="Heute anzeigen" aria-label="Heute anzeigen">
+              {view === 'month'
+                ? format(currentDate, 'MMMM yyyy', { locale: de })
+                : <span>KW {getISOWeek(currentDate)} &bull; {abWeek}</span>}
+            </button>
+            <button type="button" onClick={navigateNext} aria-label="Weiter" className="cal-month-arrow"><ChevronRight /></button>
           </div>
+          {(view === 'month' ? !isSameMonth(currentDate, new Date()) : !isSameWeek(currentDate, new Date(), { weekStartsOn: 1 })) && (
+            <button type="button" className="cal-today-button" onClick={navigateToday}>Heute</button>
+          )}
 
           <div className="cal-view-switch hidden md:flex" role="group" aria-label="Kalenderansicht">
             <button type="button" className={view === 'week' ? 'is-active' : ''} aria-pressed={view === 'week'} onClick={() => setView('week')}>Woche</button>
             <button type="button" className={view === 'month' ? 'is-active' : ''} aria-pressed={view === 'month'} onClick={() => setView('month')}>Monat</button>
-          </div>
-
-          <div className="calendar-period-title font-bold text-sm md:text-lg flex items-center gap-1 md:gap-2">
-            {view === 'month' ? (
-              format(currentDate, 'MMMM yyyy', { locale: de })
-            ) : (
-              <span>KW {getISOWeek(currentDate)} &bull; {abWeek}</span>
-            )}
           </div>
 
           <div className="ml-auto flex items-center gap-2">
@@ -793,12 +834,16 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                   .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
                 const isToday = isSameDay(day, new Date());
                 return (
-                  <div key={dayKey} className={`mcal-ag${isToday ? ' is-today' : ''}`}>
+                  <div
+                    key={dayKey}
+                    className={`mcal-ag${isToday ? ' is-today' : ''}`}
+                    onClick={() => { if (!isReadOnly) openNewEventModal(day); }}
+                  >
                     <button
                       type="button"
                       className="mcal-date"
                       disabled={isReadOnly}
-                      onClick={() => openNewEventModal(day)}
+                      onClick={e => { e.stopPropagation(); openNewEventModal(day); }}
                       aria-label={`Neuer Termin am ${format(day, 'EEEE, d. MMMM', { locale: de })}`}
                     >
                       <small>{format(day, 'EE', { locale: de }).replace('.', '')}</small>
@@ -972,18 +1017,14 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                     <span key={day} className={index >= 5 ? theme.textFaint : theme.textMain}>{day}</span>
                   ))}
                 </div>
-                {Array.from({ length: Math.ceil(calendarDays.length / 7) }, (_, weekIndex) => {
-                  const week = calendarDays.slice(weekIndex * 7, weekIndex * 7 + 7);
-                  return (
-                    <div className="calendar-month-week" key={week[0]?.toISOString()}>
-                      <span className={`calendar-month-weeknumber ${theme.bgSidebar} ${theme.textFaint}`}>
-                        {getISOWeek(week[0]!)}
-                      </span>
+                {monthWeekLayouts.map(({ week, bars, hiddenByDay }) => (
+                  <div className="calendar-month-week" key={week[0]?.toISOString()}>
+                    <span className={`calendar-month-weeknumber ${theme.bgSidebar} ${theme.textFaint}`}>
+                      {getISOWeek(week[0]!)}
+                    </span>
+                    <div className="calendar-month-week-days">
                       {week.map((day, dayIndex) => {
                         const dayKey = format(day, 'yyyy-MM-dd');
-                        const dayEvents = calendarEvents
-                          .filter(event => event.date <= dayKey && (event.endDate || event.date) >= dayKey)
-                          .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
                         const isToday = isSameDay(day, todayDate);
                         const dayClass = [
                           'calendar-month-day',
@@ -1000,33 +1041,48 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                             <span className={`calendar-month-day-number ${isToday ? 'is-today' : ''}`}>
                               {format(day, 'd')}
                             </span>
-                            <div className="calendar-month-events">
-                              {dayEvents.slice(0, 3).map(event => (
-                                <button
-                                  type="button"
-                                  key={event.id}
-                                  className="calendar-month-event"
-                                  style={getEventCardStyle(event)}
-                                  onClick={eventClick => openEditEventModal(event, eventClick)}
-                                  title={`${event.title} · ${getEventCourseName(event)}`}
-                                >
-                                  <strong>{event.title}</strong>
-                                  <small>
-                                    {event.startTime ? `${event.startTime} · ` : ''}
-                                    {getEventCourseName(event)}
-                                  </small>
-                                </button>
-                              ))}
-                              {dayEvents.length > 3 && (
-                                <span className="calendar-month-more">+{dayEvents.length - 3} weitere</span>
-                              )}
-                            </div>
                           </div>
                         );
                       })}
                     </div>
-                  );
-                })}
+                    <div className="calendar-month-week-events">
+                      {bars.map(bar => (
+                        <button
+                          type="button"
+                          key={bar.event.id}
+                          className={[
+                            'calendar-month-event',
+                            bar.end - bar.start > 1 ? 'is-multiday' : '',
+                            bar.continuesBefore ? 'is-continued-before' : '',
+                            bar.continuesAfter ? 'is-continued-after' : '',
+                          ].filter(Boolean).join(' ')}
+                          style={{
+                            ...getEventCardStyle(bar.event),
+                            gridColumn: `${bar.start + 1} / ${bar.end + 1}`,
+                            gridRow: bar.lane + 1,
+                          }}
+                          onClick={eventClick => openEditEventModal(bar.event, eventClick)}
+                          title={`${bar.event.title} · ${getEventCourseName(bar.event)}`}
+                        >
+                          <strong>{bar.event.title}</strong>
+                          <small>
+                            {bar.event.startTime ? `${bar.event.startTime} · ` : ''}
+                            {getEventCourseName(bar.event)}
+                          </small>
+                        </button>
+                      ))}
+                      {hiddenByDay.map((count, dayIndex) => count > 0 ? (
+                        <span
+                          key={`more-${dayIndex}`}
+                          className="calendar-month-more calendar-month-more-cell"
+                          style={{ gridColumn: dayIndex + 1, gridRow: MAX_MONTH_EVENT_LANES + 1 }}
+                        >
+                          +{count} weitere
+                        </span>
+                      ) : null)}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

@@ -2531,7 +2531,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
       return;
     }
-    if (session.user.must_change_pin) {
+    if (session.user.must_change_pin && pathname !== '/info/gelesen') {
       if (reactApi) {
         jsonResponse(response, { error: 'Bitte ändere zuerst deine PIN.', mustChangePin: true }, 428);
         return;

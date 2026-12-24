@@ -3,12 +3,13 @@ import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { X } from 'lucide-react';
 import RequiredPin from '../components/RequiredPin';
 import CalendarView from '../components/CalendarView';
+import Onboarding from '../components/Onboarding';
 import LegalLinks from '../components/LegalLinks';
 import PageLegalFooter from '../components/PageLegalFooter';
 import SettingsProfileCard from '../components/SettingsProfileCard';
 import SettingsAccordion from '../components/SettingsAccordion';
 import { useAccountShell } from '../components/AccountShell';
-import { checkUser, fetchCurrentSession, hasActiveSession, invalidateCurrentSessionCache, loginUser, saveUserSettings } from '../lib/api';
+import { acknowledgeInfo, checkUser, fetchCurrentSession, getApiUrl, hasActiveSession, invalidateCurrentSessionCache, loginUser, saveUserSettings } from '../lib/api';
 import { notifyCourseColorsChange, notifyOverviewRefresh } from '../lib/overviewRefresh';
 import { clearStoredSession, saveStoredSession } from '../lib/auth';
 import { User, UserPreferences } from '../types';
@@ -52,6 +53,11 @@ export default function AccountPage() {
   const [vpPinError, setVpPinError] = useState('');
   const [vpProfileNotice, setVpProfileNotice] = useState('');
   const [openSettingsSections, setOpenSettingsSections] = useState<Record<string, boolean>>({ stundenplan: true, aussehen: false });
+  const [keepOnboardingOpen, setKeepOnboardingOpen] = useState(false);
+  const needsOnboarding = Boolean(user) && (!user!.infoAcknowledged || !user!.hasPin || !!user!.preferences.forcePinChange || user!.courses.length === 0);
+  useEffect(() => {
+    if (needsOnboarding) setKeepOnboardingOpen(true);
+  }, [needsOnboarding]);
   const requestedPath = useMemo(() => `${location.pathname}${location.search}`, [location.pathname, location.search]);
 
   useEffect(() => { setVpBlockSetting(vpBlockMode); }, [vpBlockMode]);
@@ -170,14 +176,7 @@ export default function AccountPage() {
   useEffect(() => {
     if (!user) return;
     setThemeMode(user.preferences.themeMode || 'system');
-    if (
-      user.courses.length === 0
-      && !user.preferences.forcePinChange
-      && location.pathname === `/${encodeURIComponent(username)}/calendar`
-    ) {
-      navigate(`/${encodeURIComponent(username)}/settings`, { replace: true });
-    }
-  }, [location.pathname, navigate, setThemeMode, user, username]);
+  }, [setThemeMode, user]);
 
   const updatePreferences = async (
     preferences: UserPreferences,
@@ -294,7 +293,7 @@ export default function AccountPage() {
     return (
       <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor, '--cal-edge': accentColor } as CSSProperties}>
         <div className="calle-settings-wrap">
-          <header className="calle-set-head"><div><h2>Optionen</h2><p className="calle-set-subtitle">Optionen für den Vertretungsplan.</p></div></header>
+          <header className="page-header cal-page-header"><h1>Optionen</h1></header>
           <SettingsProfileCard
             username={username}
             className={accountClassName}
@@ -434,6 +433,45 @@ export default function AccountPage() {
     );
   }
   if (!user) return null;
+  if (needsOnboarding || keepOnboardingOpen) {
+    return (
+      <Onboarding
+        variant="calendar"
+        username={username}
+        infoAcknowledged={!!user.infoAcknowledged}
+        hasPin={!!user.hasPin}
+        forcePinChange={!!user.preferences.forcePinChange}
+        initialCourses={user.courses}
+        onAcknowledgeInfo={async () => {
+          await acknowledgeInfo();
+          invalidateCurrentSessionCache();
+          setUser(prev => prev ? { ...prev, infoAcknowledged: true } : prev);
+        }}
+        onSavePin={async (newPin, oldPin) => {
+          if (!user.hasPin || user.preferences.forcePinChange) {
+            const response = await fetch(`${getApiUrl()}/api/pin`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin: newPin, pinConfirm: newPin }),
+            });
+            const data = await response.json().catch(() => ({})) as { user?: User; error?: string };
+            if (!response.ok) throw new Error(data.error || 'PIN konnte nicht gespeichert werden.');
+            invalidateCurrentSessionCache();
+            if (data.user) setUser(data.user);
+            else setUser(prev => prev ? { ...prev, hasPin: true, preferences: { ...prev.preferences, forcePinChange: false } } : prev);
+            return;
+          }
+          await updatePreferences(user.preferences, newPin, undefined, oldPin);
+        }}
+        onSaveCourses={async courses => {
+          await updatePreferences(user.preferences, undefined, courses);
+        }}
+        onOpenNtfy={() => navigate(`/${encodeURIComponent(username)}/vp/abos`)}
+        onFinish={() => setKeepOnboardingOpen(false)}
+      />
+    );
+  }
   if (!user.hasPin || user.preferences.forcePinChange) return <RequiredPin preferences={user.preferences} />;
 
   const page = location.pathname.endsWith('/settings') ? 'settings'

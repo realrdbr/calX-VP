@@ -7,6 +7,7 @@ import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import FreeRoomsPicker from '../components/FreeRoomsPicker';
 import InfoModal from '../components/InfoModal';
+import Onboarding from '../components/Onboarding';
 import LegalLinks from '../components/LegalLinks';
 import PageLegalFooter from '../components/PageLegalFooter';
 import { useAccountShell } from '../components/AccountShell';
@@ -528,6 +529,7 @@ function ScheduleTable({
   blockMode = false,
   showTimes = false,
   teacherLessons,
+  desktopView = 'week',
 }: {
   plans: Record<string, VpPlan | null>;
   selected: string;
@@ -537,6 +539,7 @@ function ScheduleTable({
   blockMode?: boolean;
   showTimes?: boolean;
   teacherLessons?: Record<string, Record<string, VpLesson[]>>;
+  desktopView?: 'week' | 'day';
 }) {
   const { courseColors } = useAccountShell();
   const days = dateKeys(plans);
@@ -707,12 +710,6 @@ function ScheduleTable({
 
         {!showWeekOnMobile && activeMobileDay && (
           <div className="vp-mobile-day-body" key={activeMobileDay}>
-            <div className="vp-mobile-meta">
-              <strong>{dateLabel(activeMobileDay)}</strong>
-              {formatTimestamp(plans[activeMobileDay]?.zeitstempel) && (
-                <span>Planstand {formatTimestamp(plans[activeMobileDay]?.zeitstempel)}</span>
-              )}
-            </div>
             {plans[activeMobileDay]?.unterrichtsfrei && (
               <p className="vp-mobile-note">An diesem Tag ist unterrichtsfrei.</p>
             )}
@@ -818,13 +815,106 @@ function ScheduleTable({
                 );
               })}
             </div>
+            {formatTimestamp(plans[activeMobileDay]?.zeitstempel) && (
+              <div className="vp-mobile-planstand">Planstand {formatTimestamp(plans[activeMobileDay]?.zeitstempel)}</div>
+            )}
           </div>
         )}
       </section>
 
-      <div
-        className={`vp-table-wrap vp-week-schedule${showWeekOnMobile ? ' is-mobile-visible' : ''}`}
-        onClick={event => {
+      <div className={`vp-plan-card${desktopView === 'day' ? ' is-day' : ''}`}>
+        {desktopView === 'day' && (
+          <section className="vp-plan-day" aria-label="Tagesplan">
+            <div className="vp-plan-days" role="tablist">
+              {days.map(day => {
+                const date = new Date(`${day}T12:00:00`);
+                const active = day === activeMobileDay;
+                return (
+                  <button
+                    type="button"
+                    key={day}
+                    role="tab"
+                    aria-selected={active}
+                    className={`vp-plan-day-btn${active ? ' is-active' : ''}${day === todayKey ? ' is-today' : ''}`}
+                    onClick={() => setMobileDay(day)}
+                  >
+                    <small>{format(date, 'EE', { locale: de }).replace('.', '')}</small>
+                    <b>{format(date, 'd.')}</b>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="vp-plan-day-body">
+              {activeMobileDay && (
+                <>
+                  <div className="vp-plan-day-meta">
+                    <strong>{dateLabel(activeMobileDay)}</strong>
+                    {formatTimestamp(plans[activeMobileDay]?.zeitstempel) && (
+                      <span>Planstand {formatTimestamp(plans[activeMobileDay]?.zeitstempel)}</span>
+                    )}
+                  </div>
+                  {plans[activeMobileDay]?.unterrichtsfrei && <p className="vp-plan-day-note">An diesem Tag ist unterrichtsfrei.</p>}
+                  {plans[activeMobileDay]?.zusatzinfo && <p className="vp-plan-day-note">{plans[activeMobileDay]?.zusatzinfo}</p>}
+                  <div className="vp-plan-les-list">
+                    {periods.map(period => {
+                      const items = lessonsForPeriod(activeMobileDay, period);
+                      const labelNum = blockMode ? (period + 1) / 2 : period;
+                      if (!items.length) {
+                        return (
+                          <div className="vp-plan-les is-free" key={period}>
+                            <span className="vp-plan-les-nr">{labelNum}</span>
+                            <div className="vp-plan-les-main"><span className="vp-plan-les-free">Frei</span></div>
+                            {mode === 'class' && <span className="vp-plan-les-tag">Freie Räume ›</span>}
+                          </div>
+                        );
+                      }
+                      return items.map(({ item, lesson }, index) => {
+                        const status = lessonStatus(lesson);
+                        const cancelled = status === 'Ausfall';
+                        const subject = lessonDisplaySubject(item, lesson);
+                        const courseColor = findCourseColor(courseColors, lessonCourseColorCandidates(item, lesson));
+                        const { teacherText, teacherCancelled } = mode === 'teacher'
+                          ? { teacherText: '', teacherCancelled: false }
+                          : getLessonTeacher(item, lesson, cancelled);
+                        const classText = mode === 'teacher' && lesson.klassen?.length ? lesson.klassen.join(', ') : '';
+                        const timeText = showTimes && (lesson.beginn || lesson.ende) ? `${lesson.beginn ?? ''}–${lesson.ende ?? ''}` : '';
+                        const fallbackChange = Boolean(lesson.änderung && !lesson.fachänderung && !lesson.lehreränderung && !lesson.raumänderung && !lesson.klassenänderung);
+                        const subjectChanged = !cancelled && Boolean(lesson.fachänderung || fallbackChange);
+                        const teacherChanged = !cancelled && !teacherCancelled && Boolean(lesson.lehreränderung);
+                        const roomChanged = !cancelled && Boolean(lesson.raumänderung);
+                        const classChanged = !cancelled && Boolean(lesson.klassenänderung);
+                        const roomText = (lesson.räume ?? []).join(', ');
+                        return (
+                          <div className={`vp-plan-les ${status.toLowerCase()}${index > 0 ? ' is-continuation' : ''}`} key={`${period}-${index}-${subject}`}>
+                            <span className="vp-plan-les-nr">{index === 0 ? labelNum : ''}</span>
+                            <div className="vp-plan-les-main">
+                              <b className={lessonSubjectClass(cancelled, subjectChanged, courseColor)} style={courseMarkStyle(courseColor)}>{subject}</b>
+                              {(teacherText || classText || timeText) && (
+                                <small>
+                                  {teacherText && <span className={teacherCancelled ? 'is-teacher-cancelled' : teacherChanged ? 'is-changed' : undefined}>{teacherText}</span>}
+                                  {classText && <span className={classChanged ? 'is-changed' : undefined}>{classText}</span>}
+                                  {timeText && <span>{timeText}</span>}
+                                </small>
+                              )}
+                              {lesson.info?.trim() && <p className="vp-plan-les-info">{lesson.info}</p>}
+                            </div>
+                            {roomText
+                              ? <span className={`vp-plan-les-room${roomChanged ? ' is-changed' : ''}`}>{roomText}</span>
+                              : cancelled ? <span className="vp-plan-les-tag">Fällt aus</span> : null}
+                          </div>
+                        );
+                      });
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+        )}
+
+        <div
+          className={`vp-table-wrap vp-week-schedule${showWeekOnMobile ? ' is-mobile-visible' : ''}`}
+          onClick={event => {
           const target = event.target as HTMLElement;
       if (!target.closest('.vp-lesson, .vp-day-info')) { setOpenInfoKey(null); setLessonPopupPosition(null); }
         }}
@@ -859,7 +949,7 @@ function ScheduleTable({
             {periods.map(period => {
               const timeRange = showTimes ? days.map(day => periodTimeRange(day, period)).find(Boolean) : null;
               return <tr key={period}>
-                <th><span className="vp-period-num">{blockMode ? `Bl. ${(period + 1) / 2}` : period}</span>{timeRange && <small className="vp-period-time">{timeRange}</small>}</th>
+                <th><span className="vp-period-num">{blockMode ? (period + 1) / 2 : period}</span>{timeRange && <small className="vp-period-time">{timeRange}</small>}</th>
                 {days.map(day => {
                   const combined = lessonsForPeriod(day, period);
                   const freeBlock = combined.every(({ lesson }) => lessonStatus(lesson) === 'Ausfall');
@@ -916,6 +1006,7 @@ function ScheduleTable({
           </tbody>
         </table>
       </div>
+      </div>
     </>
   );
 }
@@ -932,8 +1023,9 @@ function WeekControls({
   const shortDate = (value: Date) => format(value, 'dd. MMM yy', { locale: de }).replace(/(\p{L})\. /u, '$1 ');
   const compactDate = (value: Date) => format(value, 'd. MMM', { locale: de });
   const abWeek = vpAbWeek(date);
+  const compactAbWeek = abWeek.charAt(0);
   const label = `${shortDate(date)} – ${shortDate(addDays(date, 4))} · ${abWeek}`;
-  const compactLabel = `${compactDate(date)} – ${compactDate(addDays(date, 4))} · ${abWeek}`;
+  const compactLabel = `${compactDate(date)} – ${compactDate(addDays(date, 4))} · ${compactAbWeek}`;
   return (
     <div className="vp-week-toolbar">
       <div className="vp-week-selector">
@@ -1662,9 +1754,87 @@ export default function VpApp() {
 
   const selectedPage = page === 'teacher' ? 'teacher' : page === 'rooms' ? 'rooms' : page === 'subscriptions' ? 'subscriptions' : 'plan';
 
+  const [vpOnboardingDismissed, setVpOnboardingDismissed] = useState(false);
+  const [vpOnboardingStarted, setVpOnboardingStarted] = useState(false);
+  const onboardingPlan = payloadPage === 'plan' && payload && typeof payload === 'object'
+    ? payload as unknown as PlanPayload : null;
+  const vpOnboardingMissingSubjects = Boolean(
+    onboardingPlan
+    && Array.isArray(onboardingPlan.subjectOptions)
+    && onboardingPlan.subjectOptions.length > 0
+    && (onboardingPlan.selectedSubjectKeys?.length ?? onboardingPlan.selectedSubjects?.length ?? 0) === 0,
+  );
+  useEffect(() => {
+    if (!session?.user.vpOnly || vpOnboardingDismissed) return;
+    if (!infoAcknowledged || session.user.mustChangePin || vpOnboardingMissingSubjects) setVpOnboardingStarted(true);
+  }, [infoAcknowledged, session, vpOnboardingDismissed, vpOnboardingMissingSubjects]);
+  const saveOnboardingPin = async (pin: string) => {
+    if (!session) throw new Error('Anmeldung erforderlich.');
+    await postApi('pin', new URLSearchParams({ csrf_token: session.csrfToken, pin, pin_confirm: pin }));
+    cacheEpoch.current += 1;
+    payloadCache.current.clear();
+    payloadFetchedAt.current.clear();
+    earlyPages.current.clear();
+    prefetchingPages.current.clear();
+    clearStoredPayloads();
+    activePayloadKey.current = null;
+    try {
+      const fresh = await requestJson<JsonRecord>(`${API_PATH}/session`);
+      setSessionFromPayload(fresh);
+    } catch {
+      setSession(current => current ? { ...current, user: { ...current.user, mustChangePin: false } } : current);
+    }
+    setReloadKey(value => value + 1);
+  };
+  const saveOnboardingSubjects = async (className: string, keys: string[]) => {
+    if (!session) throw new Error('Anmeldung erforderlich.');
+    const body = new URLSearchParams({ csrf_token: session.csrfToken, class_name: className, keep_preset: '1' });
+    keys.forEach(key => body.append('subject_key', key));
+    await postApi('plan-filters', body);
+    cacheEpoch.current += 1;
+    payloadCache.current.clear();
+    payloadFetchedAt.current.clear();
+    earlyPages.current.clear();
+    prefetchingPages.current.clear();
+    activePayloadKey.current = null;
+    setReloadKey(value => value + 1);
+    notifyOverviewRefresh();
+  };
+
   if (page === 'login') return <Navigate to={loginPageUrl} replace />;
   if (!sessionChecked) {
     return <div className="calle-loading is-page" role="status">calle lädt …</div>;
+  }
+  if (session && session.user.vpOnly && vpOnboardingStarted && !vpOnboardingDismissed) {
+    return (
+      <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
+        <Onboarding
+          variant="vp"
+          username={session.user.username}
+          infoAcknowledged={infoAcknowledged}
+          hasPin={!session.user.mustChangePin}
+          forcePinChange={Boolean(session.user.mustChangePin)}
+          onAcknowledgeInfo={async () => { await acknowledgeInfo(); }}
+          onSavePin={async pin => { await saveOnboardingPin(pin); }}
+          onLoadSubjects={async () => {
+            const plan = await requestJson<PlanPayload>(`${API_PATH}/plan`);
+            const options = Array.isArray(plan.subjectOptions) ? plan.subjectOptions : [];
+            if (!options.length) return null;
+            return {
+              className: typeof plan.selectedClass === 'string' && plan.selectedClass ? plan.selectedClass : session.user.className,
+              options,
+              selectedKeys: Array.isArray(plan.selectedSubjectKeys) ? plan.selectedSubjectKeys : [],
+            };
+          }}
+          onSaveSubjects={async (className, keys) => { await saveOnboardingSubjects(className, keys); }}
+          onOpenNtfy={() => navigate(`${APP_PATH}/abos`)}
+          onFinish={() => {
+            setVpOnboardingDismissed(true);
+            if (page === 'pin') navigate(`${APP_PATH}/`, { replace: true });
+          }}
+        />
+      </div>
+    );
   }
   if (page === 'pin') {
     return (
@@ -1728,16 +1898,17 @@ export default function VpApp() {
       navigate(`${APP_PATH}/raeume?${params.toString()}`);
     }
   };
+  const pageHeading = page === 'subscriptions' ? 'Mitteilungen'
+    : page === 'teacher' ? 'Lehrkräfte'
+      : page === 'rooms' ? 'Räume' : 'Vertretungsplan';
 
   return (
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
       <main className="vp-main" aria-busy={loading}>
         <div className={`vp-refresh-bar${loading && Boolean(pagePayload) ? ' is-active' : ''}`} aria-hidden="true" />
-        {page === 'subscriptions' && (
-          <header className="page-header vp-page-header">
-            <div><h1>Mitteilungen</h1></div>
-          </header>
-        )}
+        <header className="page-header vp-page-header">
+          <div><h1>{pageHeading}</h1></div>
+        </header>
         {pageError && <p className="vp-error" role="alert">{pageError}</p>}
         {(loading || switchingPage) && !pagePayload && <div className="calle-loading" role="status">calle lädt …</div>}
         {pagePayload && page === 'plan' && planData && (
@@ -1857,6 +2028,7 @@ function PlanView({
   const ALL_PRESET = '__all__';
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const [desktopView, setDesktopView] = useState<'week' | 'day'>('week');
   const [presetEditor, setPresetEditor] = useState<
     | { mode: 'standard' }
     | { mode: 'edit'; name: string; originalName: string }
@@ -2011,11 +2183,11 @@ function PlanView({
 
   return (
     <div className="vp-page-content">
-      <section className="vp-vp-toolbar">
-        <div className="vp-vp-week">
+      <section className="vp-vp-toolbar vp-plan-toolbar-card">
+        <div className="vp-plan-toolbar-row vp-vp-week">
           <WeekControls date={date} onChange={onWeek} />
         </div>
-        <div className="vp-vp-controls">
+        <div className="vp-vp-controls vp-plan-toolbar-controls">
           <VpEntitySelect
             kind="class"
             current={pickerClass ?? data.selectedClass}
@@ -2071,8 +2243,27 @@ function PlanView({
               )}
             </div>
           )}
+          <div className="vp-view-toggle" role="group" aria-label="Ansicht">
+            <button type="button" className={desktopView === 'day' ? 'is-active' : ''} aria-pressed={desktopView === 'day'} onClick={() => setDesktopView('day')}>Tag</button>
+            <button type="button" className={desktopView === 'week' ? 'is-active' : ''} aria-pressed={desktopView === 'week'} onClick={() => setDesktopView('week')}>Woche</button>
+          </div>
         </div>
       </section>
+      {data.selectedClass && (
+        <div className="vp-plan-presets" role="group" aria-label="Presets">
+          <button type="button" className={!allPresetActive && !activePreset ? 'is-active' : ''} onClick={() => choosePreset(null)}>Standard</button>
+          <button type="button" className={allPresetActive ? 'is-active' : ''} onClick={() => choosePreset(ALL_PRESET)}>Alle</button>
+          {classPresets.map(filter => (
+            <button
+              key={filter.name}
+              type="button"
+              className={activePreset === filter.name ? 'is-active' : ''}
+              onClick={() => choosePreset(filter.name)}
+            >{filter.name}</button>
+          ))}
+          <button type="button" className="vp-plan-presets-edit" onClick={() => { setDeletePending(''); setManageOpen(true); }}>Presets bearbeiten</button>
+        </div>
+      )}
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
       {!data.selectedClass ? (
         <section className="vp-card vp-class-picker"><h2>Klasse auswählen</h2><div className="vp-choice-grid vp-plan-class-grid">{data.availableClasses.map(name => <button key={name} type="button" onClick={() => changeClass(name)}>{name}</button>)}</div></section>
@@ -2086,6 +2277,7 @@ function PlanView({
             filtersActive={data.filtersActive}
             blockMode={blockMode}
             showTimes={showLessonTimes}
+            desktopView={desktopView}
           />
         </>
       )}
@@ -2205,26 +2397,33 @@ function TeacherView({
   onQuery: (values: Record<string, string | null>) => void;
   onSelectTarget: (target: VpEntityTarget) => void;
 }) {
+  const [desktopView, setDesktopView] = useState<'week' | 'day'>('week');
   const pickerTeachers = [...new Set([
     ...data.availableTeachers.map(name => name.trim()).filter(name => name && !['lehrkräfte', 'lehrkraft'].includes(name.toLocaleLowerCase('de'))),
     ...collectPlanTeachers(data.weekPlans, data.nextWeekPlans),
   ])].sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
   return (
     <div className="vp-page-content">
-      <section className="vp-vp-toolbar">
-        <VpEntitySelect
-          kind="teacher"
-          current={pickerTeacher ?? data.teacher ?? pickerTeachers[0] ?? null}
-          options={pickerTeachers}
-          onSelect={value => onSelectTarget({ kind: 'teacher', value })}
-        />
-        <div className="vp-vp-week">
+      <section className="vp-vp-toolbar vp-plan-toolbar-card">
+        <div className="vp-plan-toolbar-row vp-vp-week">
           <WeekControls date={date} onChange={onWeek} />
+        </div>
+        <div className="vp-plan-toolbar-controls">
+          <VpEntitySelect
+            kind="teacher"
+            current={pickerTeacher ?? data.teacher ?? pickerTeachers[0] ?? null}
+            options={pickerTeachers}
+            onSelect={value => onSelectTarget({ kind: 'teacher', value })}
+          />
+          <div className="vp-view-toggle" role="group" aria-label="Ansicht">
+            <button type="button" className={desktopView === 'day' ? 'is-active' : ''} aria-pressed={desktopView === 'day'} onClick={() => setDesktopView('day')}>Tag</button>
+            <button type="button" className={desktopView === 'week' ? 'is-active' : ''} aria-pressed={desktopView === 'week'} onClick={() => setDesktopView('week')}>Woche</button>
+          </div>
         </div>
       </section>
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
       {data.teacher
-        ? <ScheduleTable plans={data.weekPlans} selected={data.teacher} mode="teacher" blockMode={blockMode} showTimes={showLessonTimes} teacherLessons={data.teacherLessons} />
+        ? <ScheduleTable plans={data.weekPlans} selected={data.teacher} mode="teacher" blockMode={blockMode} showTimes={showLessonTimes} teacherLessons={data.teacherLessons} desktopView={desktopView} />
         : !data.errorMessage && pickerTeachers.length === 0 && <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>}
     </div>
   );
@@ -2263,6 +2462,7 @@ function RoomsView({
     ...(data.officialWeeklyPlans ?? []),
     data.subjectCatalogPlans,
   ), [data]);
+  const [desktopView, setDesktopView] = useState<'week' | 'day'>('week');
   const [freeDate, setFreeDate] = useState(data.date);
   const [hour, setHour] = useState(data.hour ?? 1);
   useEffect(() => { setFreeDate(data.date); setHour(data.hour ?? 1); }, [data.date, data.hour]);
@@ -2299,28 +2499,46 @@ function RoomsView({
     <div className="vp-page-content">
       {schedule ? (
         <>
-          <section className="vp-vp-toolbar">
-            <VpEntitySelect
-              kind="room"
-              current={pickerRoom ?? data.room ?? rooms[0] ?? null}
-              options={rooms}
-              onSelect={value => onSelectTarget({ kind: 'room', value })}
-            />
-            <div className="vp-vp-week">
+          <section className="vp-vp-toolbar vp-plan-toolbar-card">
+            <div className="vp-plan-toolbar-row vp-vp-week">
               <WeekControls date={date} onChange={onWeek}>
               <button type="button" className="vp-today-button is-current-week vp-free-rooms-link" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
               </WeekControls>
               {data.missingWeekData && <small>Nicht alle Plandaten sind verfügbar.</small>}
             </div>
+            <div className="vp-plan-toolbar-controls">
+              <VpEntitySelect
+                kind="room"
+                current={pickerRoom ?? data.room ?? rooms[0] ?? null}
+                options={rooms}
+                onSelect={value => onSelectTarget({ kind: 'room', value })}
+              />
+              <div className="vp-room-mode-toggle" role="group" aria-label="Raumansicht">
+                <button type="button" className="is-active" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Raumplan</button>
+                <button type="button" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
+              </div>
+              <div className="vp-view-toggle" role="group" aria-label="Ansicht">
+                <button type="button" className={desktopView === 'day' ? 'is-active' : ''} aria-pressed={desktopView === 'day'} onClick={() => setDesktopView('day')}>Tag</button>
+                <button type="button" className={desktopView === 'week' ? 'is-active' : ''} aria-pressed={desktopView === 'week'} onClick={() => setDesktopView('week')}>Woche</button>
+              </div>
+            </div>
           </section>
           {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
           {data.room
-            ? <ScheduleTable plans={data.weekPlans ?? {}} selected={data.room} mode="room" blockMode={blockMode} showTimes={showLessonTimes} />
+            ? <ScheduleTable plans={data.weekPlans ?? {}} selected={data.room} mode="room" blockMode={blockMode} showTimes={showLessonTimes} desktopView={desktopView} />
             : !data.errorMessage && rooms.length === 0 && <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>}
         </>
       ) : (
         <>
-          <section className="vp-card vp-free-room-hero">
+          <section className="vp-card vp-plan-toolbar-card vp-free-room-hero">
+            <div className="vp-plan-toolbar-row">
+              <div className="vp-plan-toolbar-controls">
+                <div className="vp-room-mode-toggle" role="group" aria-label="Raumansicht">
+                  <button type="button" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Raumplan</button>
+                  <button type="button" className="is-active" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
+                </div>
+              </div>
+            </div>
             <div className="vp-free-room-head">
               <div>
                 <p className="vp-eyebrow">Raumplan</p>

@@ -90,7 +90,7 @@
 .vp-account-action:hover { background: var(--vp-bg); }
 .vp-mobile-close { display: none; }
 .vp-main { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: auto; }
-.vp-page-header {
+.vp-react-app .vp-page-header {
   position: sticky;
   z-index: 5;
   top: 0;
@@ -128,6 +128,7 @@
 .vp-vp-toolbar { display: flex; min-height: 46px; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 0; }
 .vp-entity-select { position: relative; display: inline-flex; min-width: 0; max-width: 100%; align-items: center; }
 .vp-entity-select select {
+  min-width: 0;
   max-width: min(100%, 400px);
   appearance: none;
   padding: 2px 30px 2px 0;
@@ -483,7 +484,7 @@
   .vp-mobile-logo { width: 108px; height: 40px; }
   .vp-mobile-account { max-width: 90px; overflow: hidden; color: var(--vp-muted); font-size: 11px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 
-  .vp-page-header {
+  .vp-react-app .vp-page-header {
     position: static;
     min-height: 50px;
     padding: 10px 14px 4px;
@@ -588,6 +589,16 @@
   .vp-mobile-tab.is-all { display: grid; width: 42px; flex: none; place-items: center; }
   .vp-mobile-tab.is-all svg { width: 17px; height: 17px; }
 
+  .vp-mobile-planstand {
+    padding: 10px 16px 12px;
+    border-top: 1px solid var(--vp-border);
+    color: var(--vp-muted);
+    font-size: 11px;
+    font-weight: 550;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    opacity: .85;
+  }
   .vp-mobile-meta {
     display: flex;
     flex-wrap: wrap;
@@ -1353,6 +1364,7 @@
   .vp-react-app .vp-mobile-tab.is-active { background: var(--vp-accent) !important; color: #fff !important; }
   .vp-react-app .vp-mobile-tab.is-active > span,
   .vp-react-app .vp-mobile-tab.is-active > strong { color: #fff; }
+  .vp-react-app .vp-mobile-planstand { padding: 10px 16px 12px; font-size: 11px; }
   .vp-react-app .vp-mobile-meta { padding: 10px 16px 4px; border-bottom: 0; background: transparent; }
   .vp-react-app .vp-mobile-meta strong { font-size: 15px; }
   .vp-react-app .vp-mobile-meta span { font-size: 12px; }
@@ -1721,4 +1733,115 @@
     font-size: 16px;
   }
   .vp-react-app .vp-preset-menu button { font-size: 16px !important; }
+}
+
+/* ===== Desktop: Vertretungsplan nach calle-desktop.html ===== */
+.vp-plan-presets, .vp-view-toggle, .vp-room-mode-toggle, .vp-plan-day { display: none; }
+
+@container account-content (min-width: 943px) {
+  .vp-page-content { gap: 14px; }
+
+  /* Werkzeugkarte */
+  .vp-vp-toolbar.vp-plan-toolbar-card {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
+    min-height: 0; padding: 14px; border: 0; border-radius: 24px;
+    background: var(--vp-surface);
+  }
+  .vp-plan-toolbar-row { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-width: 0; }
+  .vp-plan-toolbar-row.vp-vp-week { width: auto; justify-content: flex-start; margin-left: 0; flex-wrap: nowrap; }
+  .vp-plan-toolbar-card .vp-week-toolbar { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 8px; }
+  .vp-plan-toolbar-card .vp-week-selector { display: flex; align-items: center; gap: 6px; width: auto; min-height: 0; border: 0; border-radius: 0; background: none; }
+  .vp-react-app .vp-plan-toolbar-card .vp-week-selector > button.vp-week-arrow { display: grid; width: 40px !important; height: 40px !important; min-height: 0 !important; place-items: center; padding: 0 !important; border: 0 !important; border-radius: 30px !important; background: var(--vp-field) !important; color: var(--vp-text) !important; box-shadow: none !important; }
+  .vp-react-app .vp-plan-toolbar-card .vp-week-selector > button.vp-week-arrow:hover:not(:disabled) { color: var(--vp-accent) !important; transform: none !important; }
+  .vp-react-app .vp-plan-toolbar-card .vp-week-selector .vp-week-label { min-width: 0; min-height: 40px !important; padding: 0 14px !important; border: 0 !important; border-radius: 30px !important; background: var(--vp-field) !important; color: var(--vp-text) !important; font-size: 14px !important; font-weight: 700 !important; white-space: nowrap; box-shadow: none !important; }
+  .vp-plan-toolbar-card .vp-week-label-compact { display: none; }
+  .vp-plan-toolbar-card .vp-week-label-full { display: inline; }
+  .vp-react-app .vp-plan-toolbar-card .vp-week-today { min-height: 40px !important; padding: 0 14px !important; border: 1px solid var(--vp-accent) !important; border-radius: 30px !important; background: var(--vp-accent) !important; color: #fff !important; font-size: 13px !important; font-weight: 700 !important; box-shadow: none !important; }
+  .vp-plan-toolbar-card .vp-free-rooms-link { display: none !important; }
+
+  .vp-plan-toolbar-controls { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+  .vp-plan-toolbar-controls .vp-entity-select { flex: 0 1 auto; width: clamp(150px, 18vw, 230px); min-width: 0; max-width: 230px; }
+  .vp-plan-toolbar-card .vp-entity-select select { width: 100%; height: 44px; min-width: 0; max-width: 100%; padding: 0 36px 0 14px; border: 0; border-radius: 30px; background: var(--vp-field); color: var(--vp-text); font-size: 14px; font-weight: 700; text-overflow: ellipsis; }
+  .vp-plan-toolbar-card .vp-entity-select select:hover,
+  .vp-plan-toolbar-card .vp-entity-select select:focus-visible { color: var(--vp-text); outline: none; }
+  .vp-plan-toolbar-card .vp-entity-select svg { right: 14px; width: 16px; height: 16px; color: var(--vp-accent); }
+
+  .vp-plan-toolbar-controls .vp-preset-control { display: none; }
+
+  .vp-view-toggle { display: inline-flex; flex: none; gap: 3px; margin-left: auto; padding: 3px; border-radius: 30px; background: var(--vp-field); }
+  .vp-react-app .vp-view-toggle button,
+  .vp-react-app .vp-room-mode-toggle button { min-height: 38px; padding: 0 16px !important; border: 0 !important; border-radius: 30px !important; background: transparent !important; color: var(--vp-muted) !important; font: inherit !important; font-size: 14px !important; font-weight: 700 !important; box-shadow: none !important; cursor: pointer; }
+  .vp-react-app .vp-view-toggle button:hover:not(:disabled),
+  .vp-react-app .vp-room-mode-toggle button:hover:not(:disabled) { background: transparent !important; color: var(--vp-text) !important; transform: none !important; }
+  .vp-react-app .vp-view-toggle button.is-active,
+  .vp-react-app .vp-view-toggle button.is-active:hover:not(:disabled),
+  .vp-react-app .vp-room-mode-toggle button.is-active,
+  .vp-react-app .vp-room-mode-toggle button.is-active:hover:not(:disabled) { background: var(--vp-surface) !important; color: var(--vp-text) !important; box-shadow: 0 1px 4px #0002 !important; }
+
+  .vp-room-mode-toggle { display: inline-flex; flex: none; gap: 3px; padding: 3px; border-radius: 30px; background: var(--vp-field); }
+  .vp-react-app .vp-room-mode-toggle button { min-height: 38px; padding: 0 14px !important; font-size: 13px !important; }
+
+  /* Preset-Leiste */
+  .vp-plan-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: -2px; }
+  .vp-react-app .vp-plan-presets button { min-height: 38px; padding: 0 16px !important; border: 2px solid transparent !important; border-radius: 30px !important; background: var(--vp-surface) !important; color: var(--vp-text) !important; font: inherit !important; font-size: 14px !important; font-weight: 700 !important; box-shadow: none !important; cursor: pointer; }
+  .vp-react-app .vp-plan-presets button:hover:not(:disabled) { border-color: var(--vp-border) !important; transform: none !important; }
+  .vp-react-app .vp-plan-presets button.is-active { border-color: var(--vp-accent) !important; color: var(--vp-accent) !important; }
+  .vp-react-app .vp-plan-presets .vp-plan-presets-edit { margin-left: auto; border-color: transparent !important; background: transparent !important; color: var(--vp-muted) !important; }
+  .vp-react-app .vp-plan-presets .vp-plan-presets-edit:hover:not(:disabled) { border-color: transparent !important; color: var(--vp-text) !important; }
+
+  /* Inhaltskarte */
+  .vp-plan-card { overflow: hidden; border: 0; border-radius: 24px; background: var(--vp-surface); }
+  .vp-plan-card .vp-table-wrap { border: 0; border-radius: 0; background: var(--vp-surface); }
+  .vp-plan-card.is-day > .vp-week-schedule { display: none; }
+  .vp-plan-card.is-day > .vp-plan-day { display: block; }
+
+  /* Kompakte Wochentabelle */
+  .vp-plan-card .vp-week-table { font-size: 14px; text-align: center; }
+  .vp-plan-card .vp-week-table th,
+  .vp-plan-card .vp-week-table td { padding: 6px 8px; text-align: center; }
+  .vp-plan-card .vp-week-table thead th { height: 46px; background: var(--vp-surface); font-size: 12.5px; }
+  .vp-plan-card .vp-week-table tbody td { height: 56px; }
+  .vp-plan-card .vp-week-table tbody th { background: var(--vp-surface); font-size: 12.5px; }
+  .vp-plan-card .vp-period-num { font-size: 13px; }
+  .vp-plan-card .vp-lesson { margin-bottom: 4px; }
+  .vp-plan-card .vp-lesson summary { justify-items: center; gap: 1px; padding: 1px 0; }
+  .vp-plan-card .vp-lesson summary strong { font-size: 13px; }
+  .vp-plan-card .vp-lesson-meta { justify-content: center; font-size: 11px; }
+  .vp-plan-card .vp-lesson-details { text-align: left; }
+  .vp-plan-card .vp-cell-free { display: block; }
+
+  /* Tagesansicht */
+  .vp-plan-days { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--vp-border); }
+  .vp-react-app .vp-plan-day-btn { display: flex; flex: 1; min-width: 0; min-height: 48px; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 6px 0 !important; border: 0 !important; border-radius: 12px !important; background: transparent !important; color: var(--vp-text) !important; font: inherit !important; box-shadow: none !important; cursor: pointer; }
+  .vp-react-app .vp-plan-day-btn:hover:not(:disabled) { background: var(--vp-bg) !important; transform: none !important; }
+  .vp-plan-day-btn small { display: block; color: inherit; font-size: 12px; font-weight: 700; }
+  .vp-plan-day-btn b { display: block; color: var(--vp-text); font-size: 18px; font-weight: 700; line-height: 1.1; }
+  .vp-plan-day-btn.is-today:not(.is-active) b { color: var(--vp-accent); }
+  .vp-react-app .vp-plan-day-btn.is-active,
+  .vp-react-app .vp-plan-day-btn.is-active:hover:not(:disabled) { background: var(--vp-accent) !important; color: #fff !important; }
+  .vp-plan-day-btn.is-active small,
+  .vp-plan-day-btn.is-active b { color: #fff; }
+
+  .vp-plan-day-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 16px 4px; }
+  .vp-plan-day-meta strong { font-size: 14px; text-transform: capitalize; }
+  .vp-plan-day-meta span { color: var(--vp-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .vp-plan-day-note { margin: 0; padding: 8px 16px 0; color: var(--vp-muted); font-size: 13px; }
+  .vp-plan-les-list { display: flex; flex-direction: column; padding-bottom: 6px; }
+  .vp-plan-les { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-bottom: 1px solid var(--vp-border); }
+  .vp-plan-les:last-child { border-bottom: 0; }
+  .vp-plan-les-nr { flex: none; width: 18px; color: var(--vp-muted); font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .vp-plan-les-main { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+  .vp-plan-les-main b { overflow-wrap: anywhere; font-size: 14.5px; font-weight: 700; line-height: 1.25; }
+  .vp-plan-les-main b.course-color-mark { display: inline-block; align-self: flex-start; padding: 2px 8px; border-radius: 7px; }
+  .vp-plan-les-main small { display: flex; flex-wrap: wrap; gap: 2px 6px; color: var(--vp-muted); font-size: 12px; }
+  .vp-plan-les-main small > span + span::before { content: '· '; color: var(--vp-muted); }
+  .vp-plan-les-info { margin: 2px 0 0; color: var(--vp-muted); font-size: 12.5px; }
+  .vp-plan-les-free { color: var(--vp-muted); font-size: 13.5px; }
+  .vp-plan-les-room { flex: none; margin-left: auto; color: var(--vp-text); font-size: 24px; font-weight: 700; line-height: 1.05; text-align: right; font-variant-numeric: tabular-nums; }
+  .vp-plan-les-tag { flex: none; margin-left: auto; padding: 6px 12px; border-radius: 30px; background: var(--vp-field); color: var(--vp-muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .vp-plan-les.status-ausfall .vp-plan-les-main b { color: var(--vp-muted); text-decoration: line-through; text-decoration-color: var(--vp-danger); }
+  .vp-plan-les.is-continuation .vp-plan-les-nr { visibility: hidden; }
+
+  /* Freie Räume: gleiche Werkzeugkarte */
+  .vp-card.vp-plan-toolbar-card { padding: 14px; border: 0; border-radius: 24px; background: var(--vp-surface); box-shadow: none; }
 }

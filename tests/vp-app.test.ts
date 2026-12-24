@@ -511,8 +511,12 @@ test('sensitive endpoints are denied and POST mutations require a matching CSRF 
       },
       body: 'csrf_token=wrong',
     });
+    assert.equal(response.status, 403);
+    assert.match(await response.text(), /Ungültige Sicherheitsprüfung/);
+  });
+});
 
-    test('named VP preset save, apply, and delete actions are authenticated and CSRF protected', async () => {
+test('named VP preset save, apply, and delete actions are authenticated and CSRF protected', async () => {
       const deps = dependencies();
       const presets: Array<{ name: string; class_name: string; subject_keys: string[] }> = [];
       deps.store.getSavedPlanFilters = async () => presets;
@@ -578,10 +582,6 @@ test('sensitive endpoints are denied and POST mutations require a matching CSRF 
         assert.equal(remove.status, 303);
         assert.deepEqual(presets, []);
       });
-    });
-    assert.equal(response.status, 403);
-    assert.match(await response.text(), /Ungültige Sicherheitsprüfung/);
-  });
 });
 
 test('login form validates request content type and returns a session cookie after PIN login', async () => {

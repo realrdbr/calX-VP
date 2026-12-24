@@ -10,8 +10,8 @@ test('missing PIN requires setup; an existing personal PIN remains unaffected', 
   assert.equal(requiresPersonalPin({ pin: 'hash', preferences: { forcePinChange: true } }), true);
 });
 
-test('setup sessions can only inspect themselves, set PIN or log out', () => {
-  for (const [method, path] of [['GET', '/api/session'], ['GET', '/api/users/alice'], ['POST', '/api/pin'], ['POST', '/api/logout']]) {
+test('setup sessions can only inspect themselves, set PIN, acknowledge info or log out', () => {
+  for (const [method, path] of [['GET', '/api/session'], ['GET', '/api/users/alice'], ['POST', '/api/pin'], ['POST', '/api/info/acknowledge'], ['POST', '/api/logout']]) {
     assert.equal(permitsPinSetupRequest(method, path, 'alice'), true);
   }
   for (const [method, path] of [['GET', '/api/events'], ['POST', '/api/events'], ['GET', '/api/admin/users'], ['POST', '/api/users/alice'], ['GET', '/api/users/bob'], ['DELETE', '/api/pin']]) {

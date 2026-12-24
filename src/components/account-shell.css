@@ -150,6 +150,10 @@
   animation: dock-submenu-in .16s ease both;
 }
 .dock-submenu-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   min-height: 36px;
   padding: 0 12px;
   border: 1px solid var(--shell-border);
@@ -166,7 +170,7 @@
   transition: background .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease, transform .12s ease;
 }
 .dock-submenu-label { padding: 3px 8px 1px; color: var(--shell-muted); font-size: 9px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
-.dock-subpage-check { margin-left: auto; font-size: 12px; }
+.dock-subpage-check { margin-left: auto; padding-left: 4px; font-size: 12px; line-height: 1; }
 .dock-submenu-btn:hover, .dock-submenu-btn.is-aimed, .dock-submenu-btn.is-current {  border-color: var(--cal-pink); background: var(--cal-pink); color: #fff; box-shadow: none; }
 .dock-submenu-btn:active { transform: scale(.98); }
 .dock [data-dock-trigger] { touch-action: none; }
@@ -289,7 +293,6 @@
   .account-shell-content { width: 100%; }
 }
 @media (max-width: 900px) {
-  .dock-wrap:has(.dock.has-plan-subnav) { bottom: calc(12px + env(safe-area-inset-bottom)); }
   .dock.has-plan-subnav .dock-plan-submenu { bottom: calc(100% + 8px); }
   .account-plan-subnav { gap: 6px; }
   .account-shell { flex-direction: column; }
@@ -403,7 +406,7 @@
   overscroll-behavior: contain;
 }
 @media (max-width: 900px) {
-  .app-shell > .app-main > .calle-settings-page.opt-page { padding-bottom: 0; }
+  .app-shell > .app-main > .calle-settings-page.opt-page { padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
 }
 .opt-wrap {
   width: 100%;
@@ -777,14 +780,29 @@
     flex-direction: column;
     gap: 20px;
   }
-  .opt-desk-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .opt-desk-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    min-height: 88px;
+    margin: -28px calc(-1 * clamp(20px, 2.4vw, 44px)) 0;
+    padding: 14px clamp(20px, 3vw, 42px);
+    border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    backdrop-filter: blur(16px);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
   .opt-desk-header h1 {
     margin: 0 auto 0 0;
-    font-size: 32px;
+    font-size: 24px;
     font-weight: 700;
-    letter-spacing: -.02em;
+    letter-spacing: -.03em;
     line-height: 1.1;
   }
+  .opt-desk-header button, .opt-desk-header .opt-desk-avatar, .opt-desk-header .opt-desk-who { flex: none; }
   .opt-desk-avatar {
     display: grid;
     width: 34px;

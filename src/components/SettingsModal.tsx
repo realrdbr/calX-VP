@@ -545,7 +545,7 @@ export default function SettingsModal({
 
       <div className="opt-desktop">
         <div className="opt-desk-main">
-          <header className="opt-desk-header">
+          <header className="opt-desk-header page-header">
             <h1>Optionen</h1>
             <span className="opt-desk-avatar" aria-hidden="true"><CalleIcon name="user" /></span>
             <div className="opt-desk-who">
@@ -590,9 +590,9 @@ export default function SettingsModal({
                 )}
                 {hasVisibleCourses ? (
                   <div className="opt-desk-course-groups">
-                    {renderDesktopCourseSection('Leistungskurse (LK)', visibleLks)}
-                    {renderDesktopCourseSection('Grundkurse (GK)', visibleGks)}
-                    {renderDesktopCourseSection('Arbeitsgemeinschaften (AG)', visibleAgs)}
+                    {renderDesktopCourseSection('Leistungskurse', visibleLks)}
+                    {renderDesktopCourseSection('Grundkurse', visibleGks)}
+                    {renderDesktopCourseSection('Arbeitsgemeinschaften', visibleAgs)}
                   </div>
                 ) : (
                   <p className="opt-desk-empty">Keine Kurse für „{courseQuery.trim()}“ gefunden.</p>

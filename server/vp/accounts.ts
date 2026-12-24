@@ -1304,7 +1304,7 @@ export class AccountStore {
       }
       if (!result) {
         result = (await db.query(`SELECT p.*,s.csrf_token,1 AS vp_only,o.must_change_pin,o.info_acknowledged,o.display_preferences
-          FROM vp_only_sessions s JOIN vp_only_users o ON LOWER(o.username) COLLATE utf8mb4_unicode_ci=LOWER(s.username) COLLATE utf8mb4_unicode_ci
+          FROM vp_only_sessions s JOIN vp_only_users o ON ${this.backend.kind === 'sqlite' ? 'o.username=s.username' : 'LOWER(o.username) COLLATE utf8mb4_unicode_ci=LOWER(s.username) COLLATE utf8mb4_unicode_ci'}
           JOIN ${this.table('users')} p ON p.id=o.user_id
           WHERE s.token_hash=? AND s.expires_at>? AND p.active=1 AND o.active=1`, [hash, now])).rows[0];
       }
