@@ -17,6 +17,13 @@ test('account pages are valid SPA fallback routes without admitting nested paths
   assert.equal(isAccountReactPageRoute('/student/settings'), true);
   assert.equal(isAccountReactPageRoute('/student/admin'), true);
   assert.equal(isAccountReactPageRoute('/student/settings?tab=design'), true);
+  assert.equal(isAccountReactPageRoute('/student/notes'), true);
+  assert.equal(isAccountReactPageRoute('/student/notes/0123456789abcdef0123456789abcdef'), true);
+  assert.equal(isAccountReactPageRoute('/student/notes/not-a-note-id'), false);
+  assert.equal(isAccountReactPageRoute('/student/notes/0123456789abcdef0123456789abcdef/extra'), false);
+  assert.equal(isAccountReactPageRoute('/notes?join=abc'), true);
+  assert.equal(isAccountReactPageRoute('/notes/join/abcdefghijklmnopqrstuvwxyz012345'), true);
+  assert.equal(isAccountReactPageRoute('/notes/join/short'), false);
   assert.equal(isAccountReactPageRoute('/student/settings/extra'), false);
   assert.equal(isAccountReactPageRoute('/student/calendar/api/events'), false);
   assert.equal(isAccountReactPageRoute('/invalid%2Fuser/settings'), false);

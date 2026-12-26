@@ -102,9 +102,7 @@ export default function Home() {
 
   const completeLogin = async (username: string, password?: string, accountIsVpOnly?: boolean) => {
     const isVp = accountIsVpOnly ?? vpOnlyRef.current;
-    const destination = getAccountDestination(username, requestedPath, isVp, VERTRETUNGSPLAN_ENABLED, window.location.origin);
-    const destinationIsVp = destination.startsWith(`/${encodeURIComponent(username)}/vp`);
-    const result = destinationIsVp
+    const result = isVp
       ? await loginVpUser(username, password)
       : await loginUser(username, password);
     saveStoredSession(result.user.username, result.sessionToken);

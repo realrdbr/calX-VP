@@ -11,6 +11,7 @@ import { stopFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import FeatureTour from './FeatureTour';
 import BottomDock from './BottomDock';
 import DailyOverview from './DailyOverview';
+import ExtrasMenu from './ExtrasMenu';
 import LegalLinks from './LegalLinks';
 import { LogOut, Shield } from 'lucide-react';
 
@@ -86,9 +87,10 @@ export default function AccountShell() {
   const notificationsUrl = `/${encodedUsername}/vp/abos`;
   const settingsUrl = `/${encodedUsername}/settings`;
   const accountSettingsRoute = location.pathname.startsWith(settingsUrl);
+  const notesRoute = location.pathname === `/${encodedUsername}/notes` || location.pathname.startsWith(`/${encodedUsername}/notes/`);
   const vpRoute = useMemo(() => location.pathname.startsWith(`/${encodedUsername}/vp`), [encodedUsername, location.pathname]);
   const notificationRoute = location.pathname.startsWith(notificationsUrl);
-  const calActive = !vpRoute && !location.pathname.startsWith(settingsUrl) && !location.pathname.startsWith(`/${encodedUsername}/admin`);
+  const calActive = !vpRoute && !notesRoute && !location.pathname.startsWith(settingsUrl) && !location.pathname.startsWith(`/${encodedUsername}/admin`);
   const vpActive = vpRoute && !notificationRoute;
   const ntfyActive = notificationRoute;
   const setActive = location.pathname.startsWith(settingsUrl) || location.pathname.startsWith(`/${encodedUsername}/admin`);
@@ -265,8 +267,8 @@ export default function AccountShell() {
   }, []);
 
   useEffect(() => {
-    if (accessLoaded && vpOnly && !vpRoute && !accountSettingsRoute) navigate(vpUrl, { replace: true });
-  }, [accessLoaded, accountSettingsRoute, navigate, vpOnly, vpRoute, vpUrl]);
+    if (accessLoaded && vpOnly && !vpRoute && !accountSettingsRoute && !notesRoute) navigate(vpUrl, { replace: true });
+  }, [accessLoaded, accountSettingsRoute, navigate, notesRoute, vpOnly, vpRoute, vpUrl]);
 
   const homeUrl = vpOnly ? vpUrl : calendarUrl;
 
@@ -321,6 +323,7 @@ export default function AccountShell() {
 
   const mobilePageTitle = accountSettingsRoute
     ? 'Optionen'
+    : notesRoute ? 'Notizen'
     : location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'Admin'
       : location.pathname.startsWith(`${vpUrl}abos`) ? 'Mitteilungen'
         : location.pathname.startsWith(`${vpUrl}pin-aendern`) ? 'PIN ändern'
@@ -409,6 +412,7 @@ export default function AccountShell() {
           )}
         </nav>
         <div className="side-bottom">
+          <ExtrasMenu username={username} />
           <div className="user-bar">
             <button className="user-btn">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
@@ -438,18 +442,20 @@ export default function AccountShell() {
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
-      <aside className={`rail desktop-only ${railCollapsed ? 'collapsed' : ''}`} onClick={() => { if (railCollapsed) setRailCollapsed(false); }}>
-        <div className="rail-head">
-          <span className="rail-title">Zusammenfassung</span>
-          <button className="rail-toggle" aria-expanded={!railCollapsed} title="Ein-/ausblenden" onClick={(e) => { e.stopPropagation(); setRailCollapsed(c => !c); }}>
-            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
-          </button>
-        </div>
-        <span className="rail-collapsed-label">Zusammenfassung</span>
-        <div className="rail-body" id="railBody">
-          {accessLoaded && <DailyOverview vpOnly={vpOnly} blockMode={vpBlockMode} courseColors={courseColors} />}
-        </div>
-      </aside>
+      {!notesRoute && (
+        <aside className={`rail desktop-only ${railCollapsed ? 'collapsed' : ''}`} onClick={() => { if (railCollapsed) setRailCollapsed(false); }}>
+          <div className="rail-head">
+            <span className="rail-title">Zusammenfassung</span>
+            <button className="rail-toggle" aria-expanded={!railCollapsed} title="Ein-/ausblenden" onClick={(e) => { e.stopPropagation(); setRailCollapsed(c => !c); }}>
+              <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
+          </div>
+          <span className="rail-collapsed-label">Zusammenfassung</span>
+          <div className="rail-body" id="railBody">
+            {accessLoaded && <DailyOverview vpOnly={vpOnly} blockMode={vpBlockMode} courseColors={courseColors} />}
+          </div>
+        </aside>
+      )}
 
       {/* MOBILE BOTTOM DOCK */}
       <div className="dock-wrap mobile-only">

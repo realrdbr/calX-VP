@@ -4,6 +4,7 @@ import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
 import { X, Trash2, Plus, Search, RotateCcw, Sparkles } from 'lucide-react';
 import LegalLinks from './LegalLinks';
 import CalleIcon from './CalleIcon';
+import ExtrasMenu from './ExtrasMenu';
 
 interface Props {
   isOpen: boolean;
@@ -452,6 +453,7 @@ export default function SettingsModal({
             <b>{username}</b>
             <small>{classLabel}</small>
           </div>
+          <ExtrasMenu username={username} variant="compact" />
           <div className="opt-acts">
             <button type="button" onClick={openPinModal}>{hasPin ? 'PIN ändern' : 'PIN festlegen'}</button>
             {onLogout && <button type="button" className="out" onClick={() => onLogout()}>Abmelden</button>}
@@ -541,15 +543,11 @@ export default function SettingsModal({
         </div>
 
         {onStartTour && (
-          <>
-            <h2 className="opt-heading">Einführung</h2>
-            <div className="opt-group">
-              <button type="button" className="opt-row opt-chev" onClick={() => onStartTour()}>
-                Einführung starten
-                <small>Kurze interaktive Tour</small>
-              </button>
-            </div>
-          </>
+          <div className="opt-group">
+            <button type="button" className="opt-row opt-chev" onClick={() => onStartTour()}>
+              Einführung starten
+            </button>
+          </div>
         )}
 
         <footer className="calle-set-foot">
@@ -774,8 +772,6 @@ export default function SettingsModal({
 
               {onStartTour && (
                 <section className="opt-desk-card">
-                  <h2>Einführung</h2>
-                  <p className="opt-desk-hint">Kurze interaktive Tour durch calle.</p>
                   <button type="button" className="opt-desk-btn is-acc opt-desk-tour-btn" onClick={() => onStartTour()}>
                     <Sparkles aria-hidden="true" />
                     <span>Einführung starten</span>

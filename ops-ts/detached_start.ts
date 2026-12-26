@@ -1,4 +1,4 @@
-import { constants as fsConstants, closeSync, openSync, writeSync } from "node:fs";
+import { constants as fsConstants, closeSync, existsSync, openSync, writeSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -145,13 +145,17 @@ function compose(mode: StartOptions["mode"]): string[] {
     "calendar-only": ["--profile", "calendar-only"],
     "vp-only": ["--profile", "vp-only"],
   };
-  return ["compose", ...profiles[mode]];
+  const files = ["-f", join(ROOT, "docker-compose.yml")];
+  const etherpadCompose = join(STATE, "etherpad", "compose.yml");
+  if (mode !== "vp-only" && existsSync(etherpadCompose)) files.push("-f", etherpadCompose);
+  return ["compose", ...files, ...profiles[mode]];
 }
 
 export async function serve(options: StartOptions, readyFd?: number): Promise<number> {
   let stopping = false;
   let requester: net.Socket | undefined;
   let backupWorker: ChildProcess | undefined;
+  let etherpadWorker: ChildProcess | undefined;
   let status = 0;
   const requestStop = () => {
     stopping = true;
@@ -205,6 +209,24 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
         backupWorker = undefined;
       });
     }
+    if (options.mode !== "vp-only") {
+      try {
+        etherpadWorker = spawn(process.execPath, [
+          "--import", "tsx", join(ROOT, "ops-ts", "etherpad_runtime.ts"), "--loop", "--mode", options.mode,
+        ], { cwd: ROOT, detached: true, stdio: ["ignore", 1, 2] });
+        await new Promise<void>((resolvePromise, reject) => {
+          etherpadWorker!.once("spawn", () => resolvePromise());
+          etherpadWorker!.once("error", reject);
+        });
+        etherpadWorker.once("error", (error) => {
+          console.log(`WARNUNG: Etherpad-Updateprüfung unerwartet beendet: ${formatError(error)}`);
+          etherpadWorker = undefined;
+        });
+      } catch (error) {
+        console.log(`WARNUNG: Etherpad-Updateprüfung konnte nicht gestartet werden: ${formatError(error)}`);
+        etherpadWorker = undefined;
+      }
+    }
     writeReady(readyFd);
     if (readyFd !== undefined) closeSync(readyFd);
     console.log("Hintergrundbetrieb aktiv.");
@@ -212,6 +234,10 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
       if (backupWorker && backupWorker.exitCode !== null) {
         console.log("WARNUNG: Backup-Worker unerwartet beendet. Bitte Hintergrundbetrieb neu starten.");
         backupWorker = undefined;
+      }
+      if (etherpadWorker && etherpadWorker.exitCode !== null) {
+        console.log("WARNUNG: Etherpad-Updateprüfung unerwartet beendet.");
+        etherpadWorker = undefined;
       }
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_000));
     }
@@ -224,6 +250,14 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
       await new Promise<void>((resolvePromise) => backupWorker!.once("exit", () => resolvePromise()));
+    }
+    if (etherpadWorker && etherpadWorker.exitCode === null) {
+      try {
+        process.kill(-etherpadWorker.pid!, "SIGTERM");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+      await new Promise<void>((resolvePromise) => etherpadWorker!.once("exit", () => resolvePromise()));
     }
     if (options.backups) {
       console.log("Erstelle Abschlussbackup...");

@@ -161,7 +161,7 @@ export function createLocalServiceProxy(targetUrl: string, rewritePath: PathRewr
 
 export function attachLocalProxyUpgrades(
   server: Server,
-  proxies: readonly ReturnType<typeof createLocalServiceProxy>[],
+  proxies: ReadonlyArray<{ handleUpgrade: (request: IncomingMessage, socket: Duplex, head: Buffer) => boolean }>,
   destroyUnmatched = false,
 ): void {
   server.on('upgrade', (request, socket, head) => {

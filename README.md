@@ -91,6 +91,7 @@ Hinweise:
 - Nach Codeänderungen den Stack mit `./start-all.sh docker` neu starten; das Skript baut die Container mit `--build` neu. Ein bereits laufender alter Prozess auf Port 3000 muss beendet werden, bevor der neue Stack denselben Port belegen kann.
 - Die Host-Systemjournal-Konfiguration wird auf einem passenden Linux-Host eingerichtet; in einer Container-Umgebung wird sie übersprungen.
 - `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`).
+- `./start-all.sh` bezieht Etherpad für die geteilten Notizen aus dem neuesten GitHub-Release (`ether/etherpad`) und prüft einmal pro Woche, ob eine neuere Version vorliegt. Im Repository liegt keine Etherpad-Version und keine Etherpad-Konfiguration; die Laufzeitdateien werden nur lokal unter `.local-state/etherpad/` erzeugt.
 - In Notify können Nutzer mehrere Klassen, individuelle Stunden-Uhrzeiten sowie Kalender-Erinnerungen pro Kategorie konfigurieren.
 
 ## 5) Nutzer/Benachrichtigungen verwalten
@@ -175,6 +176,17 @@ Neben Caddy sind Templates für weitere Proxies vorhanden:
 - ntfy-Zugangsdaten sind verschlüsselt in der DB.
 - ntfy läuft standardmäßig mit `deny-all`; Nutzer dürfen nur ihr eigenes Topic lesen/schreiben, der Server nutzt einen separaten Systemzugang.
 - Für öffentliche Instanzen immer HTTPS + `COOKIE_SECURE=true`.
+- Geteilte Notizen laufen über einen internen Etherpad-Container ohne veröffentlichten Host-Port. Der Zugriff ist an die CALLE- oder VP-only-Anmeldung, PIN-Pflicht und Schreibrechte gekoppelt; Etherpad-Sitzungen bleiben im Proxy und werden nicht an den Browser ausgegeben.
+
+### Geteilte Notizen (Etherpad)
+
+Unter `/<benutzername>/notes` (und global über `/notes`) steht allen Kalender-Konten mit Schreibrechten sowie VP-only-Konten eine geteilte Notizfunktion zur Verfügung. Die Seite ist bewusst nicht in Sidebar oder Bottom-Dock verlinkt. Jede Person kann bis zu fünf eigene Dokumente erstellen und weitere Personen per Link, Benutzername oder aus den eigenen Kursen einladen. VP-only-Konten wählen ihre Kurse in den Einstellungen; diese Kurse werden auch für Notiz-Einladungen verwendet. Einladungslinks können ohne CALLE-Konto als Gast geöffnet werden, und der Editor bietet einen Vollbild-Button. Die Person, die eine Notiz erstellt hat, kann in der Verwaltung die Bearbeitung für andere sperren, den Beitritt per Link deaktivieren, Mitglieder und Gäste entfernen und entfernte Personen wieder zulassen.
+
+- Etherpad wird nicht im Repository mitgeliefert. `./start-all.sh` fragt das neueste Release von `ether/etherpad` auf GitHub ab, lädt das passende Image `ghcr.io/ether/etherpad:<version>` bei Bedarf per `docker pull` und prüft einmal pro Woche auf eine neuere Version. Die erzeugte Compose-Ergänzung und der Versionsstand liegen nur lokal unter `.local-state/etherpad/` (nicht versioniert).
+- `ETHERPAD_API_KEY` in der `.env` setzen (gleicher Wert für App und Etherpad). Ohne Eintrag nutzt Compose einen lokalen Entwicklungsschlüssel.
+- Etherpad nutzt eine SQLite-Datenbank im Named Volume `ETHERPAD_VOLUME_NAME` (Standard `calle_etherpad_data`).
+- Die Einladungsbenachrichtigungen erscheinen nur auf der Notizen-Seite.
+- Beim Löschen eines Kontos werden die eigenen Notizen samt Etherpad-Gruppen aufgeräumt.
 
 ## 9) Tests
 

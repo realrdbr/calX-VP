@@ -6,6 +6,10 @@ import privacySections from './public/privacy.json';
 import { setVisibleEventCompletion } from "./server/eventCompletion";
 import { isAccountReactPageRoute, isSharedVpBootstrapRoute, isVpReactPageRequest, isVpReactPageRoute, normalizeNtfyRoute, normalizeUsernameRoute, prefixRootRelativeUrls } from './server/usernameRoute';
 import { attachLocalProxyUpgrades, createLocalServiceProxy } from './server/localServiceProxy';
+import { registerNotesPadNonOwnerSocket } from './server/notesPadConnections';
+import { registerNotesRoutes, cleanupNotesForDeletedUser, notesGuestTokenFromCookieHeader, notesGuestTokenHash } from './server/notesRoutes';
+import { initNotesSchema, notesGetByPadId, notesGetGuestByTokenHash, notesGetGuestSessionContext, notesGetSessionIdsForUser } from './server/notesStore';
+import { getEtherpadReadOnlyPadId, injectEtherpadSessionCookie, transformEtherpadPadHtml } from './server/etherpad';
 import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from './server/sessionCookies';
 import {
   adminModeCookie,
@@ -57,6 +61,8 @@ import {
   dbCleanupExpiredLoginAttempts,
   dbGetEventById,
   dbGetCourses,
+  dbGetUserCourseIds,
+  dbSaveVpOnlyCourses,
   dbSaveCourse,
   dbDeleteCourse,
   dbReorderCourses,
@@ -140,6 +146,35 @@ const ADMIN_PASSWORD_LOCK_MS = 30 * 60 * 1000;
 const ADMIN_PASSWORD_MAX_FAILURES = 5;
 type CalendarRequest = express.Request & { calendarPathUsername?: string };
 
+function matchNotesPadRoute(requestUrl: string): { username: string; prefix: string; targetPath: string } | null {
+  const queryIndex = requestUrl.indexOf('?');
+  const pathname = queryIndex < 0 ? requestUrl : requestUrl.slice(0, queryIndex);
+  const query = queryIndex < 0 ? '' : requestUrl.slice(queryIndex);
+  const match = /^\/([^/]+)\/notes\/pad(?=\/|$)/.exec(pathname);
+  if (!match) return null;
+  let username: string;
+  try {
+    username = decodeURIComponent(match[1]!);
+  } catch {
+    return null;
+  }
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]{2,63}$/u.test(username)) return null;
+  const prefix = pathname.slice(0, match[0].length);
+  const remainder = pathname.slice(match[0].length);
+  return { username, prefix, targetPath: `${remainder || '/'}${query}` };
+}
+
+function notesPadIdFromTargetPath(targetPath: string): string | null {
+  const pathOnly = targetPath.split('?', 1)[0] || '';
+  const match = /^\/p\/([^/]+)(?:\/timeslider)?\/?$/.exec(pathOnly);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]!);
+  } catch {
+    return null;
+  }
+}
+
 function adminSecretHash(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
@@ -211,6 +246,25 @@ async function startServer() {
       return ['/api/check', '/api/login-lock', '/api/session'].includes(pathname) ? requestUrl : null;
     },
   );
+  const etherpadBase = (process.env.ETHERPAD_INTERNAL_URL || (runningInDocker ? 'http://etherpad:9001' : 'http://127.0.0.1:9001')).trim().replace(/\/+$/, '');
+  const etherpadProxy = createLocalServiceProxy(
+    etherpadBase,
+    (requestUrl) => {
+      if (!calendarEnabled) return null;
+      const route = matchNotesPadRoute(requestUrl);
+      return route ? route.targetPath : null;
+    },
+    (request, targetPath, contentType, body) => {
+      if (!/text\/html/i.test(contentType)) return null;
+      const pathOnly = targetPath.split('?', 1)[0]!;
+      if (!/^\/p\/[^/]+\/?$/.test(pathOnly) && !/^\/p\/[^/]+\/timeslider\/?$/.test(pathOnly)) return null;
+      const query = new URLSearchParams(targetPath.includes('?') ? targetPath.slice(targetPath.indexOf('?') + 1) : '');
+      const theme = query.get('calleTheme') === 'dark' ? 'dark' : 'light';
+      const accent = query.get('calleAccent') || '';
+      const readOnly = (request as any).calleNotesReadOnly === true;
+      return Buffer.from(transformEtherpadPadHtml(body.toString('utf8'), { theme, accent, readOnly }));
+    },
+  );
   const ntfyProxy = createLocalServiceProxy(
     process.env.NTFY_PROXY_URL || 'http://127.0.0.1:8090',
     normalizeNtfyRoute,
@@ -274,6 +328,96 @@ async function startServer() {
     next();
   });
   app.use(responseCompression());
+  const resolveNotesPadSession = async (cookieHeader: string | undefined, routeUsername: string): Promise<
+    | { kind: 'user'; username: string; vpOnly: boolean }
+    | { kind: 'guest'; sessionId: string }
+    | null
+  > => {
+    for (const token of sessionTokensFromCookieHeader(cookieHeader)) {
+      const calendarUser = await getSessionUsername(token);
+      if (calendarUser && calendarUser.toLowerCase() === routeUsername.toLowerCase()) {
+        return { kind: 'user', username: calendarUser, vpOnly: false };
+      }
+      const vpOnlyUser = await getVpOnlySessionUsername(token);
+      if (vpOnlyUser && vpOnlyUser.toLowerCase() === routeUsername.toLowerCase()) {
+        return { kind: 'user', username: vpOnlyUser, vpOnly: true };
+      }
+    }
+    const guestToken = notesGuestTokenFromCookieHeader(cookieHeader);
+    if (guestToken) {
+      const context = await notesGetGuestSessionContext(notesGuestTokenHash(guestToken));
+      if (context?.guest.etherpadSessionId && context.note.owner.toLowerCase() === routeUsername.toLowerCase()) {
+        return { kind: 'guest', sessionId: context.guest.etherpadSessionId };
+      }
+    }
+    return null;
+  };
+  const resolveNotesPadSessionIds = async (
+    session: { kind: 'user'; username: string; vpOnly: boolean } | { kind: 'guest'; sessionId: string },
+  ): Promise<string[] | null> => {
+    if (session.kind === 'guest') return [session.sessionId];
+    const user = await dbGetUser(session.username);
+    const isVpOnly = session.vpOnly || user?.status === 'VP_ONLY';
+    if (!user || user.status === 'BLOCKED' || user.status === 'READ_ONLY' || (!isVpOnly && requiresPersonalPin(user))) {
+      return null;
+    }
+    return notesGetSessionIdsForUser(session.username);
+  };
+  if (calendarEnabled) {
+    // Embedded Etherpad documents use their own scripts and styles, so CALLE's
+    // strict page CSP must not apply to the proxied pad responses. The pad is
+    // only framed by the same origin.
+    app.use(async (req, res, next) => {
+      const route = matchNotesPadRoute(req.url);
+      if (!route) return next();
+      res.removeHeader('Content-Security-Policy');
+      res.removeHeader('X-Frame-Options');
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const access = await resolveNotesPadSession(req.headers.cookie, route.username);
+        if (!access) {
+          return res.status(401).type('text/plain').send('Anmeldung erforderlich.');
+        }
+        const sessionIds = await resolveNotesPadSessionIds(access);
+        if (!sessionIds || sessionIds.length === 0) {
+          return res.status(403).type('text/plain').send('Kein Zugriff auf Notizen.');
+        }
+        const pathOnly = route.targetPath.split('?', 1)[0] || '';
+        const queryIndex = route.targetPath.indexOf('?');
+        const rawQuery = queryIndex >= 0 ? route.targetPath.slice(queryIndex + 1) : '';
+        const isSocketIoRequest = pathOnly === '/socket.io' || pathOnly === '/socket.io/' || pathOnly.startsWith('/socket.io/');
+        let padId = notesPadIdFromTargetPath(route.targetPath);
+        if (!padId && isSocketIoRequest) padId = (new URLSearchParams(rawQuery).get('padId') || '').trim() || null;
+        const note = padId ? await notesGetByPadId(padId) : null;
+        const isReadOnlyPad = Boolean(padId && padId.startsWith('r.'));
+        const isOwner = access.kind === 'user' && Boolean(note && note.owner.toLowerCase() === access.username.toLowerCase());
+        const lockedForUser = Boolean(note?.editLocked) && !isOwner;
+        if (isSocketIoRequest && padId && !isReadOnlyPad && lockedForUser) {
+          return res.status(403).type('text/plain').send('Bearbeitung gesperrt.');
+        }
+        if (lockedForUser && padId && !isReadOnlyPad && /^\/p\/[^/]+(?:\/timeslider)?\/?$/.test(pathOnly)
+          && (req.method === 'GET' || req.method === 'HEAD')) {
+          try {
+            const readOnlyId = await getEtherpadReadOnlyPadId(padId);
+            const query = queryIndex >= 0 ? route.targetPath.slice(queryIndex) : '';
+            const suffix = /\/timeslider\/?$/.test(pathOnly) ? '/timeslider' : '';
+            return res.redirect(302, `${route.prefix}/p/${encodeURIComponent(readOnlyId)}${suffix}${query}`);
+          } catch (error) {
+            console.warn('[NotesProxy] Lese-ID nicht verfügbar, nutze Lese-Ansicht:', (error as Error).message);
+          }
+        }
+        (req as any).calleNotesReadOnly = isReadOnlyPad || lockedForUser;
+        req.headers.cookie = injectEtherpadSessionCookie(req.headers.cookie, sessionIds);
+        req.headers['x-proxy-path'] = route.prefix;
+        next();
+      } catch (error) {
+        console.error('[NotesProxy]', error);
+        res.status(502).type('text/plain').send('Notizen sind gerade nicht erreichbar.');
+      }
+    });
+    app.use(etherpadProxy.middleware);
+  }
   if (vpEnabled) app.use(vpProxy.middleware);
   app.use(vpBootstrapProxy.middleware);
   if (vpEnabled || calendarEnabled) app.use(ntfyProxy.middleware);
@@ -312,6 +456,7 @@ async function startServer() {
 
   // Initialize DB or in-memory fallback
   await initDatabase();
+  await initNotesSchema();
   await dbCleanupExpiredEvents();
   await dbCleanupExpiredLoginAttempts();
   setInterval(() => { void dbCleanupExpiredLoginAttempts().catch(error => console.error('[Cleanup] Anmeldeprotokolle:', error)); }, 3600000).unref();
@@ -524,6 +669,52 @@ async function startServer() {
     });
   };
 
+  const notesSessionTokens = (req: express.Request): string[] => {
+    const tokens = sessionTokensFromCookieHeader(req.headers.cookie);
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) tokens.push(authHeader.substring(7));
+    const headerToken = req.headers['x-session-token'];
+    if (typeof headerToken === 'string' && headerToken) tokens.push(headerToken);
+    return tokens;
+  };
+
+  const resolveNotesSessionUser = async (req: express.Request): Promise<{ username: string; vpOnly: boolean } | null> => {
+    for (const token of notesSessionTokens(req)) {
+      const calendarUser = await getSessionUsername(token);
+      if (calendarUser) return { username: calendarUser, vpOnly: false };
+      const vpOnlyUser = await getVpOnlySessionUsername(token);
+      if (vpOnlyUser) return { username: vpOnlyUser, vpOnly: true };
+    }
+    return null;
+  };
+
+  const requireNotesWriteAuth = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const session = await resolveNotesSessionUser(req);
+    if (!session) {
+      return res.status(401).json({ error: 'Nicht authentifiziert (Session-Token fehlt).' });
+    }
+    const routeUsername = (req as CalendarRequest).calendarPathUsername;
+    if (routeUsername && session.username.toLowerCase() !== routeUsername.toLowerCase()) {
+      return res.status(404).json({ error: 'Not Found' });
+    }
+    const user = await dbGetUser(session.username);
+    if (!user) return res.status(401).json({ error: 'Konto nicht gefunden.' });
+    const isVpOnly = session.vpOnly || user.status === 'VP_ONLY';
+    if (user.status === 'BLOCKED') {
+      return res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+    }
+    if (user.status === 'READ_ONLY') {
+      return res.status(403).json({ error: 'Dein Konto hat aufgrund unangemessener Aktivitäten nur Leserechte.' });
+    }
+    if (!isVpOnly && requiresPersonalPin(user) && !permitsPinSetupRequest(req.method, req.path, session.username)) {
+      return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
+    }
+    (req as any).authenticatedUser = session.username;
+    (req as any).authUserStatus = user.status;
+    (req as any).notesVpOnly = isVpOnly;
+    next();
+  };
+
   const requireAdmin = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     requireAuth(req, res, async () => {
       const currentUser = (req as any).authenticatedUser;
@@ -533,6 +724,66 @@ async function startServer() {
       next();
     });
   };
+
+  if (calendarEnabled) {
+    app.get('/api/notes/session', async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const session = await resolveNotesSessionUser(req);
+        if (session) {
+          const user = await dbGetUser(session.username);
+          if (user && user.status !== 'BLOCKED') {
+            const isVpOnly = session.vpOnly || user.status === 'VP_ONLY';
+            res.json({ actor: isVpOnly ? 'vp' : 'user', username: user.username, vpOnly: isVpOnly, status: user.status });
+            return;
+          }
+        }
+        const guestToken = notesGuestTokenFromCookieHeader(req.headers.cookie);
+        if (guestToken) {
+          const guest = await notesGetGuestByTokenHash(notesGuestTokenHash(guestToken));
+          if (guest) {
+            res.json({ actor: 'guest', guest: { displayName: guest.displayName, noteId: guest.noteId } });
+            return;
+          }
+        }
+        res.status(401).json({ error: 'Nicht angemeldet.' });
+      } catch (error) {
+        console.error('[NotesSession]', error);
+        res.status(500).json({ error: 'Sitzung konnte nicht geprüft werden.' });
+      }
+    });
+    app.get('/api/vp-only/courses', requireNotesWriteAuth, async (req, res) => {
+      try {
+        if (!(req as any).notesVpOnly) return res.status(403).json({ error: 'Nur für VP-only-Konten verfügbar.' });
+        const username = String((req as any).authenticatedUser || '');
+        const [courses, selected] = await Promise.all([dbGetCourses(), dbGetUserCourseIds(username)]);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ courses, selected });
+      } catch (error) {
+        console.error('[VpOnlyCourses]', error);
+        res.status(500).json({ error: 'Kurse konnten nicht geladen werden.' });
+      }
+    });
+    app.put('/api/vp-only/courses', requireNotesWriteAuth, async (req, res) => {
+      try {
+        if (!(req as any).notesVpOnly) return res.status(403).json({ error: 'Nur für VP-only-Konten verfügbar.' });
+        const username = String((req as any).authenticatedUser || '');
+        const requested = Array.isArray(req.body?.courses)
+          ? req.body.courses.filter((value: unknown): value is string => typeof value === 'string')
+          : [];
+        if (!requested.length) return res.status(400).json({ error: 'Bitte wähle Kurse aus.' });
+        const selected = await dbSaveVpOnlyCourses(username, requested);
+        res.json({ success: true, selected });
+      } catch (error) {
+        console.error('[VpOnlyCourses]', error);
+        if (error instanceof Error && error.message === 'Bitte wähle Kurse aus.') {
+          return res.status(400).json({ error: error.message });
+        }
+        res.status(500).json({ error: 'Kurse konnten nicht gespeichert werden.' });
+      }
+    });
+    registerNotesRoutes(app, requireNotesWriteAuth);
+  }
 
   const requireElevatedAdmin = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     requireAdmin(req, res, () => {
@@ -1192,6 +1443,7 @@ async function startServer() {
     const target = req.params.username as string;
     if (await dbIsAdmin(target)) return res.status(400).json({ error: 'Admins können nicht gelöscht werden.' });
     
+    if (calendarEnabled) await cleanupNotesForDeletedUser(target);
     await dbDeleteUser(target);
     invalidateCalendarEventsResponseCache(target);
     res.json({ success: true });
@@ -1538,7 +1790,47 @@ async function startServer() {
       console.warn('[vp-data] Freie-Räume-Cache konnte nicht vorbereitet werden:', error);
     }
   });
-  attachLocalProxyUpgrades(server, vpEnabled ? [vpProxy, ntfyProxy] : [], process.env.NODE_ENV === 'production');
+  const notesPadUpgradeProxy = {
+    handleUpgrade: (request: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): boolean => {
+      if (!calendarEnabled) return false;
+      const route = matchNotesPadRoute(request.url || '/');
+      if (!route) return false;
+      void (async () => {
+        try {
+          const access = await resolveNotesPadSession(request.headers.cookie, route.username);
+          if (!access || socket.destroyed) return void socket.destroy();
+          const sessionIds = await resolveNotesPadSessionIds(access);
+          if (!sessionIds || socket.destroyed) {
+            socket.destroy();
+            return;
+          }
+          const queryIndex = route.targetPath.indexOf('?');
+          const query = new URLSearchParams(queryIndex >= 0 ? route.targetPath.slice(queryIndex + 1) : '');
+          const padId = (query.get('padId') || '').trim();
+          const isReadOnlyPad = padId.startsWith('r.');
+          const note = padId && !isReadOnlyPad ? await notesGetByPadId(padId) : null;
+          const isOwner = access.kind === 'user' && Boolean(note && note.owner.toLowerCase() === access.username.toLowerCase());
+          if (note?.editLocked && !isOwner && !isReadOnlyPad) {
+            socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+          request.headers.cookie = injectEtherpadSessionCookie(request.headers.cookie, sessionIds);
+          request.headers['x-proxy-path'] = route.prefix;
+          if (note && !isReadOnlyPad && !isOwner) registerNotesPadNonOwnerSocket(note.etherpadPadId, socket);
+          etherpadProxy.handleUpgrade(request, socket, head);
+        } catch (error) {
+          console.error('[NotesProxy] WebSocket:', error);
+          socket.destroy();
+        }
+      })();
+      return true;
+    },
+  };
+  const upgradeProxies: Array<{ handleUpgrade: (request: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => boolean }> = [];
+  if (vpEnabled) upgradeProxies.push(vpProxy, ntfyProxy);
+  if (calendarEnabled) upgradeProxies.push(notesPadUpgradeProxy);
+  attachLocalProxyUpgrades(server, upgradeProxies, process.env.NODE_ENV === 'production');
 }
 
 startServer();

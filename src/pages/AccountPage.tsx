@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { X } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import RequiredPin from '../components/RequiredPin';
 import CalendarView from '../components/CalendarView';
 import Onboarding, { type OnboardingSubjectData } from '../components/Onboarding';
@@ -14,7 +14,7 @@ import { acknowledgeInfo, checkUser, fetchCurrentSession, getApiUrl, hasActiveSe
 import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import { notifyCourseColorsChange, notifyOverviewRefresh } from '../lib/overviewRefresh';
 import { clearStoredSession, saveStoredSession } from '../lib/auth';
-import { User, UserPreferences } from '../types';
+import { Course, User, UserPreferences } from '../types';
 
 function loginUrl(username: string, next: string): string {
   const query = new URLSearchParams({ username, next });
@@ -54,7 +54,15 @@ export default function AccountPage() {
   const [vpPinSaving, setVpPinSaving] = useState(false);
   const [vpPinError, setVpPinError] = useState('');
   const [vpProfileNotice, setVpProfileNotice] = useState('');
-  const [openSettingsSections, setOpenSettingsSections] = useState<Record<string, boolean>>({ stundenplan: true, aussehen: false, einfuehrung: false });
+  const [openSettingsSections, setOpenSettingsSections] = useState<Record<string, boolean>>({ kurse: false, stundenplan: true, aussehen: false, einfuehrung: false });
+  const [vpCourseCatalog, setVpCourseCatalog] = useState<Course[]>([]);
+  const [vpSelectedCourses, setVpSelectedCourses] = useState<Set<string>>(() => new Set());
+  const [vpCoursesLoading, setVpCoursesLoading] = useState(false);
+  const [vpCoursesSaving, setVpCoursesSaving] = useState(false);
+  const [vpCoursesError, setVpCoursesError] = useState('');
+  const [vpCoursesMessage, setVpCoursesMessage] = useState('');
+  const [vpCourseQuery, setVpCourseQuery] = useState('');
+  const [vpCoursesReloadKey, setVpCoursesReloadKey] = useState(0);
   const [keepOnboardingOpen, setKeepOnboardingOpen] = useState(false);
   const [localOnboardingDone, setLocalOnboardingDone] = useState(false);
   const [calendarTourReset, setCalendarTourReset] = useState(0);
@@ -88,6 +96,28 @@ export default function AccountPage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [vpPinOpen]);
+
+  useEffect(() => {
+    if (!vpOnly || !accessLoaded || !location.pathname.endsWith('/settings')) return;
+    let active = true;
+    setVpCoursesLoading(true);
+    setVpCoursesError('');
+    void (async () => {
+      try {
+        const response = await fetch('/api/vp-only/courses', { credentials: 'same-origin', cache: 'no-store' });
+        const data = await response.json().catch(() => ({})) as { courses?: Course[]; selected?: string[]; error?: string };
+        if (!response.ok) throw new Error(data.error || 'Kurse konnten nicht geladen werden.');
+        if (!active) return;
+        setVpCourseCatalog(Array.isArray(data.courses) ? data.courses : []);
+        setVpSelectedCourses(new Set((Array.isArray(data.selected) ? data.selected : []).map(id => id === 'Chor' ? 'CHO' : id)));
+      } catch (reason) {
+        if (active) setVpCoursesError(reason instanceof Error ? reason.message : 'Kurse konnten nicht geladen werden.');
+      } finally {
+        if (active) setVpCoursesLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [accessLoaded, location.pathname, vpCoursesReloadKey, vpOnly]);
 
   useEffect(() => {
     let active = true;
@@ -313,6 +343,53 @@ export default function AccountPage() {
       localStorage.setItem(`calle-accent:${username}`, color);
       localStorage.setItem('calle-accent', color);
     };
+    const toggleVpCourse = (id: string) => {
+      const targetId = id === 'Chor' ? 'CHO' : id;
+      setVpSelectedCourses(prev => {
+        const next = new Set(prev);
+        if (next.has(targetId)) next.delete(targetId);
+        else next.add(targetId);
+        return next;
+      });
+      setVpCoursesMessage('');
+      if (vpCoursesError) setVpCoursesError('');
+    };
+    const saveVpCourses = async () => {
+      if (vpCoursesSaving) return;
+      if (!vpSelectedCourses.size) {
+        setVpCoursesError('Bitte wähle Kurse aus.');
+        return;
+      }
+      setVpCoursesSaving(true);
+      setVpCoursesError('');
+      setVpCoursesMessage('');
+      try {
+        const response = await fetch('/api/vp-only/courses', {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ courses: Array.from(vpSelectedCourses) }),
+        });
+        const data = await response.json().catch(() => ({})) as { selected?: string[]; error?: string };
+        if (!response.ok) throw new Error(data.error || 'Kurse konnten nicht gespeichert werden.');
+        setVpSelectedCourses(new Set((Array.isArray(data.selected) ? data.selected : Array.from(vpSelectedCourses)).map(id => id === 'Chor' ? 'CHO' : id)));
+        setVpCoursesMessage('Kurse gespeichert.');
+        try { window.sessionStorage.removeItem('calle.vp.payloads.v1'); } catch { /* Storage nicht verfügbar. */ }
+        notifyOverviewRefresh();
+      } catch (reason) {
+        setVpCoursesError(reason instanceof Error ? reason.message : 'Kurse konnten nicht gespeichert werden.');
+      } finally {
+        setVpCoursesSaving(false);
+      }
+    };
+    const vpCourseSearch = vpCourseQuery.trim().toLowerCase();
+    const filteredVpCourses = vpCourseCatalog.filter(course =>
+      !vpCourseSearch || `${course.id} ${course.name} ${course.teacher}`.toLowerCase().includes(vpCourseSearch));
+    const vpCourseGroups = [
+      { key: 'LK', title: 'Leistungskurse', courses: filteredVpCourses.filter(course => course.type === 'LK') },
+      { key: 'GK', title: 'Grundkurse', courses: filteredVpCourses.filter(course => course.type === 'GK') },
+      { key: 'AG', title: 'Arbeitsgemeinschaften', courses: filteredVpCourses.filter(course => course.type === 'AG') },
+    ].filter(group => group.courses.length > 0);
     const saveVpSettings = async () => {
       setVpSettingsSaving(true);
       setVpSettingsMessage('');
@@ -392,6 +469,78 @@ export default function AccountPage() {
               <div className="calle-set-side">
                 <SettingsAccordion
                   eyebrow="Unterricht"
+                  title="Meine Kurse"
+                  summary={vpCoursesLoading ? 'Lädt …' : `${vpSelectedCourses.size} gewählt`}
+                  open={openSettingsSections.kurse}
+                  onToggle={() => setOpenSettingsSections(prev => ({ ...prev, kurse: !prev.kurse }))}
+                >
+                  {vpCoursesLoading ? (
+                    <p className="vp-settings-feedback" role="status">Kurse werden geladen …</p>
+                  ) : vpCoursesError && vpCourseCatalog.length === 0 ? (
+                    <div className="vp-courses-error" role="alert">
+                      <p>{vpCoursesError}</p>
+                      <button type="button" className="calle-soft-btn" onClick={() => setVpCoursesReloadKey(value => value + 1)}>Erneut versuchen</button>
+                    </div>
+                  ) : (
+                    <>
+                      <label className="vp-courses-search">
+                        <Search size={16} aria-hidden="true" />
+                        <input
+                          type="search"
+                          value={vpCourseQuery}
+                          onChange={event => setVpCourseQuery(event.target.value)}
+                          placeholder="Kurs oder Lehrkraft suchen"
+                          aria-label="Kurse durchsuchen"
+                        />
+                      </label>
+                      {vpSelectedCourses.size === 0 && (
+                        <p className="vp-courses-hint" role="status">Wähle mindestens einen Kurs aus.</p>
+                      )}
+                      {vpCourseGroups.length > 0 ? (
+                        <div className="vp-courses-groups">
+                          {vpCourseGroups.map(group => (
+                            <div className="vp-courses-group" key={group.key}>
+                              <h3>{group.title}</h3>
+                              <div className="vp-course-chips">
+                                {group.courses.map(course => {
+                                  const targetId = course.id === 'Chor' ? 'CHO' : course.id;
+                                  const isSelected = vpSelectedCourses.has(targetId);
+                                  return (
+                                    <button
+                                      key={course.id}
+                                      type="button"
+                                      className={`vp-course-chip${isSelected ? ' on' : ''}`}
+                                      aria-pressed={isSelected}
+                                      aria-label={`${course.name} bei ${course.teacher}${isSelected ? ' abwählen' : ' auswählen'}`}
+                                      onClick={() => toggleVpCourse(course.id)}
+                                    >
+                                      <b>{course.name}</b>
+                                      <small>{course.teacher}</small>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="vp-courses-empty">Keine Kurse für „{vpCourseQuery.trim()}“ gefunden.</p>
+                      )}
+                      {vpCoursesError && <p className="vp-courses-error-text" role="alert">{vpCoursesError}</p>}
+                      <button
+                        type="button"
+                        className="calle-primary-pill vp-only-save"
+                        onClick={() => void saveVpCourses()}
+                        disabled={vpCoursesSaving || vpSelectedCourses.size === 0}
+                      >
+                        {vpCoursesSaving ? 'Speichert …' : 'Kurse speichern'}
+                      </button>
+                      {vpCoursesMessage && <p className="vp-settings-feedback" role="status">{vpCoursesMessage}</p>}
+                    </>
+                  )}
+                </SettingsAccordion>
+                <SettingsAccordion
+                  eyebrow="Unterricht"
                   title="Stundenplan"
                   open={openSettingsSections.stundenplan}
                   onToggle={() => setOpenSettingsSections(prev => ({ ...prev, stundenplan: !prev.stundenplan }))}
@@ -441,7 +590,6 @@ export default function AccountPage() {
                   open={openSettingsSections.einfuehrung}
                   onToggle={() => setOpenSettingsSections(prev => ({ ...prev, einfuehrung: !prev.einfuehrung }))}
                 >
-                  <p className="vp-only-tour-text">Kurze interaktive Tour durch calle.</p>
                   <button type="button" className="calle-primary-pill vp-only-save" onClick={() => {
                     navigate(`/${encodeURIComponent(username)}/vp/`);
                     startFeatureTour('vp', username);

@@ -143,9 +143,9 @@ export async function getVpOnlySessionUsername(sessionToken: string): Promise<st
   try {
     const hash = crypto.createHash('sha256').update(sessionToken).digest('hex');
     const [rows]: any = await pool.query(
-      `SELECT s.username FROM vp_only_sessions s
-       JOIN vp_only_users o ON LOWER(o.username) = LOWER(s.username)
-       JOIN vp_users v ON LOWER(v.username) = LOWER(s.username)
+      `SELECT o.username FROM vp_only_sessions s
+       JOIN vp_only_users o ON o.username = s.username
+       JOIN vp_users v ON v.id = o.user_id
        WHERE s.token_hash = ? AND s.expires_at > NOW() AND o.active = 1 AND v.active = 1`,
       [hash],
     );
@@ -608,6 +608,10 @@ export function isDbConnected(): boolean {
   return isConnected && pool !== null;
 }
 
+export function getDbPool(): mysql.Pool | null {
+  return isConnected ? pool : null;
+}
+
 // User Operations
 export async function dbGetUser(username: string) {
   const uname = username.toLowerCase();
@@ -669,6 +673,151 @@ export async function dbGetVpSubjectKeys(username: string, className: string): P
   } catch {
     return null;
   }
+}
+
+export async function dbGetUserCourseIds(username: string): Promise<string[]> {
+  const uname = username.trim().toLowerCase();
+  if (!uname) return [];
+  const normalize = (raw: unknown): string[] => {
+    let parsed: unknown = raw;
+    if (typeof raw === 'string') {
+      try { parsed = JSON.parse(raw || '[]'); } catch { parsed = []; }
+    }
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(new Set(parsed
+      .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      .map(value => value === 'Chor' ? 'CHO' : value.trim())));
+  };
+  if (isConnected && pool) {
+    const [rows]: any = await pool.query('SELECT courses FROM users WHERE username = ?', [uname]);
+    if (rows.length) return normalize(rows[0].courses);
+    const [onlyTables]: any = await pool.query("SHOW TABLES LIKE 'vp_only_users'");
+    const [vpTables]: any = await pool.query("SHOW TABLES LIKE 'vp_users'");
+    const [subjectTables]: any = await pool.query("SHOW TABLES LIKE 'vp_user_subject_selections'");
+    if (!onlyTables.length || !vpTables.length || !subjectTables.length) return [];
+    const [vpRows]: any = await pool.query(
+      `SELECT DISTINCT s.subject_key FROM vp_only_users o
+       JOIN vp_users vp ON vp.id = o.user_id
+       LEFT JOIN users calendar_user ON LOWER(calendar_user.username) = LOWER(vp.username)
+       JOIN vp_user_subject_selections s ON s.user_id = o.user_id
+       WHERE LOWER(vp.username) = LOWER(?) AND calendar_user.username IS NULL`,
+      [uname],
+    );
+    return normalize(vpRows
+      .map((row: any) => String(row.subject_key || ''))
+      .filter((key: string) => key.startsWith('subject:'))
+      .map((key: string) => key.slice('subject:'.length).trim())
+      .filter(Boolean));
+  }
+  const memoryUser = memoryStore.users[uname];
+  return memoryUser ? normalize(memoryUser.courses) : [];
+}
+
+export async function dbSaveVpOnlyCourses(username: string, courses: string[]): Promise<string[]> {
+  const uname = username.trim().toLowerCase();
+  if (!isConnected || !pool) throw new Error('VP-only-Nutzer benötigen die gemeinsame Datenbank.');
+  const catalog = await dbGetCourses();
+  const allowed = new Set(catalog.map(course => course.id));
+  const normalized = Array.from(new Set(courses
+    .map(value => typeof value === 'string' ? value.trim() : '')
+    .filter(Boolean)
+    .map(value => value === 'Chor' ? 'CHO' : value)
+    .filter(value => allowed.has(value))));
+  if (!normalized.length) throw new Error('Bitte wähle Kurse aus.');
+  const [rows]: any = await pool.query(
+    `SELECT o.user_id, vp.class_name FROM vp_only_users o
+     JOIN vp_users vp ON vp.id = o.user_id
+     LEFT JOIN users calendar_user ON LOWER(calendar_user.username) = LOWER(vp.username)
+     WHERE LOWER(vp.username) = LOWER(?) AND calendar_user.username IS NULL LIMIT 1`,
+    [uname],
+  );
+  if (!rows.length) throw new Error('VP-only-Nutzer nicht gefunden.');
+  const userId = rows[0].user_id;
+  const className = String(rows[0].class_name || '');
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.query('DELETE FROM vp_user_selected_classes WHERE user_id = ?', [userId]);
+    if (className) {
+      await connection.query('INSERT INTO vp_user_selected_classes(user_id, class_name) VALUES (?, ?)', [userId, className]);
+    }
+    await connection.query('DELETE FROM vp_user_subject_selections WHERE user_id = ?', [userId]);
+    for (const courseId of normalized) {
+      await connection.query(
+        'INSERT IGNORE INTO vp_user_subject_selections(user_id, class_name, subject_key) VALUES (?, ?, ?)',
+        [userId, className, `subject:${courseId}`],
+      );
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+  return normalized;
+}
+
+export async function dbGetUsersWithCourses(): Promise<Array<{ username: string; status: string; courses: string[] }>> {
+  const normalizeCourses = (raw: unknown): string[] => {
+    let parsed: unknown = raw;
+    if (typeof raw === 'string') {
+      try { parsed = JSON.parse(raw || '[]'); } catch { parsed = []; }
+    }
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(new Set(parsed
+      .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      .map(value => value === 'Chor' ? 'CHO' : value.trim())));
+  };
+  if (isConnected && pool) {
+    const [rows]: any = await pool.query('SELECT username, status, courses FROM users');
+    const users = rows.map((row: any) => ({
+      username: String(row.username).toLowerCase(),
+      status: String(row.status || 'ACTIVE'),
+      courses: normalizeCourses(row.courses),
+    }));
+    try {
+      const [onlyTables]: any = await pool.query("SHOW TABLES LIKE 'vp_only_users'");
+      const [vpTables]: any = await pool.query("SHOW TABLES LIKE 'vp_users'");
+      const [subjectTables]: any = await pool.query("SHOW TABLES LIKE 'vp_user_subject_selections'");
+      if (onlyTables.length && vpTables.length) {
+        const [vpRows]: any = await pool.query(`
+          SELECT vp.username, IF(vp.active = 1 AND o.active = 1, 'VP_ONLY', 'BLOCKED') AS status,
+            ${subjectTables.length ? 's.subject_key' : 'NULL AS subject_key'}
+          FROM vp_only_users o
+          JOIN vp_users vp ON vp.id = o.user_id
+          LEFT JOIN users calendar_user ON LOWER(calendar_user.username) = LOWER(vp.username)
+          ${subjectTables.length ? 'LEFT JOIN vp_user_subject_selections s ON s.user_id = o.user_id' : ''}
+          WHERE calendar_user.username IS NULL
+        `);
+        const byUser = new Map<string, { username: string; status: string; courses: Set<string> }>();
+        for (const row of vpRows) {
+          const username = String(row.username).toLowerCase();
+          let entry = byUser.get(username);
+          if (!entry) {
+            entry = { username, status: String(row.status || 'ACTIVE'), courses: new Set() };
+            byUser.set(username, entry);
+          }
+          const key = String(row.subject_key || '');
+          if (key.startsWith('subject:')) {
+            const id = key.slice('subject:'.length).trim();
+            if (id) entry.courses.add(id === 'Chor' ? 'CHO' : id);
+          }
+        }
+        for (const entry of byUser.values()) {
+          users.push({ username: entry.username, status: entry.status, courses: Array.from(entry.courses) });
+        }
+      }
+    } catch (error) {
+      console.warn('[Database] VP-only-Kurse konnten nicht geladen werden:', (error as Error).message);
+    }
+    return users;
+  }
+  return Object.entries(memoryStore.users).map(([username, value]: [string, any]) => ({
+    username: username.toLowerCase(),
+    status: String(value.status || 'ACTIVE'),
+    courses: normalizeCourses(value.courses),
+  }));
 }
 
 export async function dbGetUsers() {

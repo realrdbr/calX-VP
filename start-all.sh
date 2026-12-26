@@ -48,7 +48,16 @@ case "$MODE" in
   calendar-only) COMPOSE_OPTIONS=(--profile calendar-only) ;;
   vp-only) COMPOSE_OPTIONS=(--profile vp-only) ;;
 esac
+ETHERPAD_ENABLED=0
+case "$MODE" in
+  docker|docker-proxy|calendar-only) ETHERPAD_ENABLED=1 ;;
+esac
+COMPOSE_FILES=(-f "$ROOT_DIR/docker-compose.yml")
+if (( ETHERPAD_ENABLED )); then
+  COMPOSE_FILES+=(-f "$ROOT_DIR/.local-state/etherpad/compose.yml")
+fi
 BACKUP_PID=""
+ETHERPAD_PID=""
 CHILD_PID=""
 SHUTTING_DOWN=0
 STARTUP_COMPLETE=0
@@ -75,12 +84,16 @@ shutdown() {
     kill -TERM -- "-$BACKUP_PID" 2>/dev/null || kill -TERM "$BACKUP_PID" 2>/dev/null || true
     wait "$BACKUP_PID" 2>/dev/null || true
   fi
+  if [[ -n "$ETHERPAD_PID" ]]; then
+    kill -TERM -- "-$ETHERPAD_PID" 2>/dev/null || kill -TERM "$ETHERPAD_PID" 2>/dev/null || true
+    wait "$ETHERPAD_PID" 2>/dev/null || true
+  fi
   if (( exit_code != 0 && STARTUP_COMPLETE == 0 )) && [[ "$MODE" != local ]]; then
     echo "[start-all] Start fehlgeschlagen (Exit $exit_code). Container bleiben für die Diagnose erhalten."
-    docker compose "${COMPOSE_OPTIONS[@]}" ps -a || true
-    docker compose "${COMPOSE_OPTIONS[@]}" logs --no-color --tail=100 || true
+    docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" ps -a || true
+    docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" logs --no-color --tail=100 || true
     local ntfy_id
-    ntfy_id="$(docker compose ps -a -q ntfy 2>/dev/null)" || ntfy_id=""
+    ntfy_id="$(docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" ps -a -q ntfy 2>/dev/null)" || ntfy_id=""
     if [[ -n "$ntfy_id" ]]; then
       echo "[start-all] Letzte ntfy-Healthchecks:"
       docker inspect --format '{{if .State.Health}}{{range .State.Health.Log}}{{.End}} exit={{.ExitCode}} {{.Output}}{{end}}{{else}}Kein Healthcheck vorhanden.{{end}}' "$ntfy_id" || true
@@ -103,7 +116,7 @@ shutdown() {
   fi
 
   if [[ "$MODE" != local ]]; then
-    docker compose "${COMPOSE_OPTIONS[@]}" down || true
+    docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" down || true
   fi
 
   echo "[start-all] Alle Dienste wurden beendet."
@@ -119,13 +132,20 @@ if [[ -n "$RESTORE" ]]; then
   node --import tsx "$ROOT_DIR/ops-ts/restore.ts" "$RESTORE"
 fi
 
+if (( ETHERPAD_ENABLED )); then
+  if ! node --import tsx "$ROOT_DIR/ops-ts/etherpad_runtime.ts" --prepare --mode "$MODE"; then
+    echo "[start-all] Etherpad-Release konnte nicht vorbereitet werden. Start abgebrochen." >&2
+    exit 1
+  fi
+fi
+
 trap shutdown INT TERM EXIT
 
 # Preserve attachments from older containers before Compose recreates them.
 # Copy only missing files; never replace files already persisted on the host.
 preserve_uploads() {
   local app_id staging
-  app_id="$(docker compose "${COMPOSE_OPTIONS[@]}" ps -a -q app)"
+  app_id="$(docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" ps -a -q app)"
   mkdir -p "$ROOT_DIR/uploads"
   if [[ -n "$app_id" ]]; then
     staging="$(mktemp -d)"
@@ -156,6 +176,10 @@ finish_docker_start() {
     setsid node --import tsx "$ROOT_DIR/ops-ts/backup.ts" --loop &
     BACKUP_PID=$!
   fi
+  if (( ETHERPAD_ENABLED )); then
+    setsid node --import tsx "$ROOT_DIR/ops-ts/etherpad_runtime.ts" --loop --mode "$MODE" &
+    ETHERPAD_PID=$!
+  fi
   STARTUP_COMPLETE=1
 }
 
@@ -169,10 +193,10 @@ case "$MODE" in
     fi
     export VP_APP_ENABLED=true CALENDAR_APP_ENABLED=true
     preserve_uploads
-    docker compose "${COMPOSE_OPTIONS[@]}" up -d --build
+    docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" up -d --build
     bash ./sync-ntfy-users.sh "$MODE"
     finish_docker_start
-    docker compose "${COMPOSE_OPTIONS[@]}" logs -f
+    docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" logs -f
     ;;
   calendar-only|vp-only)
     if [[ "$MODE" == calendar-only ]]; then
@@ -183,10 +207,10 @@ case "$MODE" in
       export VP_APP_ENABLED=true CALENDAR_APP_ENABLED=false
     fi
     preserve_uploads
-    docker compose "${COMPOSE_OPTIONS[@]}" up -d --build
+    docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" up -d --build
     if [[ "$MODE" == vp-only ]]; then bash ./sync-ntfy-users.sh "$MODE"; fi
     finish_docker_start
-    docker compose "${COMPOSE_OPTIONS[@]}" logs -f
+    docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_OPTIONS[@]}" logs -f
     ;;
   local)
     echo "[start-all] Starte Kalender und Vertretungsplan gemeinsam..."

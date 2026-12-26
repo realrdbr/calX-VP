@@ -1,4 +1,5 @@
 import CalleIcon from './CalleIcon';
+import ExtrasMenu from './ExtrasMenu';
 
 interface Props {
   username: string;
@@ -27,6 +28,9 @@ export default function SettingsProfileCard({
         <div className="calle-profile-text">
           <strong>{username}</strong>
           <span>{classLabel}</span>
+        </div>
+        <div className="extras-profile-slot">
+          <ExtrasMenu username={username} variant="compact" />
         </div>
       </div>
       <div className="calle-profile-actions">

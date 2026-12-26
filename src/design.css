@@ -627,7 +627,7 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
   border-radius: 22px;
   background: var(--cal-surface);
 }
-.calle-profile-main { display: flex; min-width: 0; align-items: center; gap: 14px; }
+.calle-profile-main { display: flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 14px; }
 .calle-profile-avatar {
   width: 42px;
   height: 42px;
@@ -641,7 +641,7 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
 }
 .calle-profile-avatar .calle-icon { width: 21px; height: 21px; }
 .calle-profile-avatar .calle-icon .ink { stroke: var(--cal-muted); stroke-width: 1.8; }
-.calle-profile-text { display: grid; min-width: 0; gap: 2px; }
+.calle-profile-text { display: grid; flex: 1 1 auto; min-width: 0; gap: 2px; }
 .calle-profile-text strong { overflow-wrap: anywhere; font-size: 20px; font-weight: 750; letter-spacing: -.02em; }
 .calle-profile-text span { color: var(--cal-muted); font-size: 13px; font-weight: 600; }
 .calle-profile-actions { display: flex; flex-wrap: wrap; gap: 8px; }

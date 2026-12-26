@@ -518,7 +518,7 @@
 }
 .opt-av .calle-icon { width: 22px; height: 22px; }
 .opt-av .calle-icon .ink { stroke: var(--cal-muted); stroke-width: 1.8; }
-.opt-me-text { min-width: 0; }
+.opt-me-text { flex: 1 1 auto; min-width: 0; }
 .opt-me-text b { display: block; overflow-wrap: anywhere; font-size: 19px; font-weight: 700; }
 .opt-me-text small { color: var(--cal-muted); font-size: 14px; }
 .opt-acts { display: grid; width: 100%; grid-template-columns: 1fr 1fr; gap: 10px; }
