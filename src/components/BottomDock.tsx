@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { LogOut } from 'lucide-react';
+import { LogOut, Shield } from 'lucide-react';
 import CalleIcon from './CalleIcon';
 
 export default function BottomDock({
@@ -32,10 +32,12 @@ export default function BottomDock({
   const canUseSettingsMenu = isAdmin && !vpOnly;
   const showAdminEntry = canUseSettingsMenu && expandedMenu === 'settings';
   const showPlanSubnav = expandedMenu === 'plan';
+  const vpWeekValue = location.pathname.startsWith(`${base}/vp`) ? new URLSearchParams(location.search).get('woche') : null;
+  const vpWeekQuery = vpWeekValue ? `?woche=${encodeURIComponent(vpWeekValue)}` : '';
   const planSubpages = [
-    { path: `${base}/vp/`, label: 'Klassen' },
-    { path: `${base}/vp/lehrer`, label: 'Lehrkräfte' },
-    { path: `${base}/vp/raeume`, label: 'Räume' },
+    { path: `${base}/vp/`, to: `${base}/vp/${vpWeekQuery}`, label: 'Klassen' },
+    { path: `${base}/vp/lehrer`, to: `${base}/vp/lehrer${vpWeekQuery}`, label: 'Lehrkräfte' },
+    { path: `${base}/vp/raeume`, to: `${base}/vp/raeume${vpWeekQuery}`, label: 'Räume' },
   ];
   const activePlanSubpage = location.pathname.endsWith('/lehrer') ? 'Lehrkräfte'
     : location.pathname.endsWith('/raeume') ? 'Räume' : 'Klassen';
@@ -92,7 +94,7 @@ export default function BottomDock({
     }
     else if (target) {
       const page = planSubpages.find(subpage => subpage.label === target);
-      if (page) { setExpandedMenu(null); navigate(page.path); }
+      if (page) { setExpandedMenu(null); navigate(page.to); }
       else setExpandedMenu(null);
     } else if (heldMenu.current) {
       // Keep a long-press menu open after release so the user can reach and tap
@@ -218,13 +220,13 @@ export default function BottomDock({
               type="button"
               data-dock-subpage={subpage.label}
               className={`dock-submenu-btn${aimedSubpage === subpage.label ? ' is-aimed' : ''}${location.pathname === subpage.path ? ' is-current' : ''}`}
-              onClick={() => { setExpandedMenu(null); navigate(subpage.path); }}
+              onClick={() => { setExpandedMenu(null); navigate(subpage.to); }}
             >{subpage.label}{activePlanSubpage === subpage.label && <span className="dock-subpage-check" aria-hidden="true">✓</span>}</button>
           ))}
         </div>
       )}
       {isAdmin && !vpOnly && showAdminEntry && (
-        <div className="dock-admin-slot" style={{ position: 'absolute', right: 5, bottom: 'calc(100% + 8px)', width: 150, minWidth: 0, flex: 'none' }}>
+        <div className="dock-admin-slot">
           <button
             type="button"
             className={`dock-btn dock-submenu-btn dock-admin-btn ${location.pathname.startsWith(`${base}/admin`) ? 'on is-current' : ''}`}
@@ -233,6 +235,7 @@ export default function BottomDock({
             aria-label="Admin-Menü öffnen"
             title="Admin-Menü öffnen"
           >
+            <Shield aria-hidden="true" />
             <span>Admin-Menü</span>
             {adminModeActive && adminCountdownLabel && <small>{adminCountdownLabel}</small>}
           </button>

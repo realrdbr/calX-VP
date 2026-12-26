@@ -1,5 +1,5 @@
 import { weekEventSegment, weekEventIsAllDay, intervalLanes } from '../lib/weekEventSegment';
-import { useState, useEffect, useMemo, useRef, MouseEvent, TouchEvent } from 'react';
+import { useState, useEffect, useMemo, useRef, MouseEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addDays, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, isSameWeek, getISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
@@ -12,6 +12,7 @@ import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useAccountShell } from './AccountShell';
 import InfoModal from './InfoModal';
 import PageLegalFooter from './PageLegalFooter';
+import { useSwipeNavigation, type SwipeDirection } from '../lib/useSwipeNavigation';
 
 interface Props {
   user: User;
@@ -23,20 +24,6 @@ interface Props {
   onLogout?: () => void;
 }
 
-type EdgeSwipeDirection = 'left' | 'right';
-
-type EdgeSwipeGesture = {
-  edge: EdgeSwipeDirection | null;
-  canPullFromLeft: boolean;
-  canPullFromRight: boolean;
-  startX: number;
-  startY: number;
-  maxScrollLeft: number;
-  distance: number;
-  horizontal: boolean;
-  hapticSent: boolean;
-};
-
 function CompletionMark({ completed }: { completed?: boolean }) {
   if (!completed) return null;
   return <>
@@ -47,9 +34,6 @@ function CompletionMark({ completed }: { completed?: boolean }) {
   </>;
 }
 
-const SCROLL_EDGE_EPSILON = 2;
-const EDGE_SWIPE_THRESHOLD = 96;
-const EDGE_SWIPE_MAX_PULL = 132;
 const MAX_MONTH_EVENT_LANES = 3;
 
 export default function CalendarView({ user, onUpdatePreferences, page = 'calendar', isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout }: Props) {
@@ -78,15 +62,14 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const [isMobileMonthOpen, setIsMobileMonthOpen] = useState(false);
   const [adminMode, setAdminMode] = useState(false);
   const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
-  const [edgeSwipePreview, setEdgeSwipePreview] = useState<{ edge: EdgeSwipeDirection; distance: number; armed: boolean } | null>(null);
+  const previousAdminModeRef = useRef(false);
   const calendarRootRef = useRef<HTMLDivElement>(null);
-  const [compactDisplay, setCompactDisplay] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 942px)').matches);
-  const edgeSwipeGesture = useRef<EdgeSwipeGesture | null>(null);
+  const [compactDisplay, setCompactDisplay] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 767);
 
   useEffect(() => {
     const element = calendarRootRef.current;
     if (!element) return;
-    const update = () => setCompactDisplay(element.clientWidth <= 942);
+    const update = () => setCompactDisplay(element.clientWidth <= 767);
     update();
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(update);
@@ -310,6 +293,13 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   };
 
   useEffect(() => {
+    if (previousAdminModeRef.current === adminMode || !isAdmin) return;
+    previousAdminModeRef.current = adminMode;
+    invalidateCalendarEventsCache();
+    void loadEvents();
+  }, [adminMode, isAdmin]);
+
+  useEffect(() => {
     let disposed = false;
     let refreshing = false;
     const refreshCalendarData = async () => {
@@ -430,111 +420,24 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     setCurrentDate(new Date());
   };
 
-  const isTouchCalendarNavigationAvailable = () => {
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-    return (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
-  };
-
-  const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
-    edgeSwipeGesture.current = null;
-    setEdgeSwipePreview(null);
-    if (!isTouchCalendarNavigationAvailable() || event.touches.length !== 1 || isModalOpen || isSettingsOpen || isAdminOpen) return;
-
-    const target = event.currentTarget;
-    const maxScrollLeft = Math.max(0, target.scrollWidth - target.clientWidth);
-    const canPullFromLeft = target.scrollLeft <= SCROLL_EDGE_EPSILON;
-    const canPullFromRight = target.scrollLeft >= maxScrollLeft - SCROLL_EDGE_EPSILON;
-    if (!canPullFromLeft && !canPullFromRight) return;
-
-    edgeSwipeGesture.current = {
-      edge: null,
-      canPullFromLeft,
-      canPullFromRight,
-      startX: event.touches[0].clientX,
-      startY: event.touches[0].clientY,
-      maxScrollLeft,
-      distance: 0,
-      horizontal: false,
-      hapticSent: false,
-    };
-  };
-
-  const handleTouchMove = (event: TouchEvent<HTMLDivElement>) => {
-    const gesture = edgeSwipeGesture.current;
-    if (!gesture || event.touches.length !== 1 || !isTouchCalendarNavigationAvailable()) return;
-
-    const touch = event.touches[0];
-    const dx = touch.clientX - gesture.startX;
-    const dy = touch.clientY - gesture.startY;
-
-    let edge = gesture.edge;
-    if (!edge) {
-      if (dx > 0 && gesture.canPullFromLeft) edge = 'left';
-      else if (dx < 0 && gesture.canPullFromRight) edge = 'right';
-      else {
-        if (Math.abs(dy) > 16 && Math.abs(dx) <= Math.abs(dy)) edgeSwipeGesture.current = null;
-        return;
+  const swipeView: 'month' | 'week' = compactDisplay ? 'week' : view;
+  const calendarSwipe = useSwipeNavigation({
+    onNavigate: (direction: SwipeDirection) => {
+      if (swipeView === 'month') {
+        setCurrentDate(date => direction < 0 ? subMonths(date, 1) : addMonths(date, 1));
+      } else {
+        setCurrentDate(date => direction < 0 ? subWeeks(date, 1) : addWeeks(date, 1));
       }
-      gesture.edge = edge;
+    },
+    disabled: isModalOpen || isSettingsOpen || isAdminOpen,
+    maxOffset: 170,
+  });
+  const calendarSwipeLabel = (direction: SwipeDirection) => {
+    if (swipeView === 'month') {
+      const label = format(addMonths(currentDate, direction), 'MMMM yyyy', { locale: de });
+      return label.charAt(0).toLocaleUpperCase('de') + label.slice(1);
     }
-
-    const inwardDistance = edge === 'left' ? Math.max(0, dx) : Math.max(0, -dx);
-    const horizontalIntent = inwardDistance > 8 && inwardDistance > Math.abs(dy) * 1.15;
-    const currentTarget = event.currentTarget;
-    const currentMaxScrollLeft = Math.max(0, currentTarget.scrollWidth - currentTarget.clientWidth);
-    const stillAtRequiredScrollEdge = edge === 'left'
-      ? currentTarget.scrollLeft <= SCROLL_EDGE_EPSILON
-      : currentTarget.scrollLeft >= Math.min(gesture.maxScrollLeft, currentMaxScrollLeft) - SCROLL_EDGE_EPSILON;
-
-    if (!stillAtRequiredScrollEdge && !gesture.horizontal) {
-      edgeSwipeGesture.current = null;
-      setEdgeSwipePreview(null);
-      return;
-    }
-
-    if (!gesture.horizontal && Math.abs(dy) > 16 && inwardDistance <= Math.abs(dy)) {
-      edgeSwipeGesture.current = null;
-      setEdgeSwipePreview(null);
-      return;
-    }
-    if (!horizontalIntent && !gesture.horizontal) return;
-
-    if (event.cancelable) event.preventDefault();
-    const distance = Math.min(EDGE_SWIPE_MAX_PULL, inwardDistance);
-    const armed = distance >= EDGE_SWIPE_THRESHOLD;
-    if (armed && !gesture.hapticSent && 'vibrate' in navigator) {
-      navigator.vibrate(14);
-      gesture.hapticSent = true;
-    }
-    gesture.horizontal = true;
-    gesture.distance = distance;
-    setEdgeSwipePreview({ edge, distance, armed });
-  };
-
-  const handleTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
-    const gesture = edgeSwipeGesture.current;
-    edgeSwipeGesture.current = null;
-    setEdgeSwipePreview(null);
-    if (!gesture || !gesture.edge || event.changedTouches.length !== 1 || !gesture.horizontal) return;
-
-    const touch = event.changedTouches[0];
-    const dx = touch.clientX - gesture.startX;
-    const dy = touch.clientY - gesture.startY;
-    const finalDistance = gesture.edge === 'left' ? Math.max(0, dx) : Math.max(0, -dx);
-    if (finalDistance < EDGE_SWIPE_THRESHOLD || finalDistance <= Math.abs(dy) * 1.15) return;
-
-    if (compactDisplay) {
-      setCurrentDate(date => gesture.edge === 'left' ? subWeeks(date, 1) : addWeeks(date, 1));
-    } else if (gesture.edge === 'left') {
-      navigatePrev();
-    } else {
-      navigateNext();
-    }
-  };
-
-  const handleTouchCancel = () => {
-    edgeSwipeGesture.current = null;
-    setEdgeSwipePreview(null);
+    return `KW ${getISOWeek(addWeeks(currentDate, direction))}`;
   };
 
   const getCalendarDays = () => {
@@ -730,7 +633,8 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
         </header>
 
         {/* Calendar Grid */}
-        <div className={`calendar-content relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>
+        <div ref={calendarSwipe.targetRef} className={`calendar-content relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`}>
+          <div className="calendar-swipe-stage" style={calendarSwipe.surfaceStyle}>
           <section className="mobile-calendar md:hidden" aria-label="Wochenübersicht">
             <div className="mcal-card">
               <div className="mcal-step">
@@ -885,25 +789,6 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           </section>
 
           <div className="desktop-calendar">
-            {edgeSwipePreview && (
-              <div
-                className={`pointer-events-none fixed top-1/2 z-[70] grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full text-white shadow-xl ring-1 ring-white/30 transition-[opacity,transform] duration-75 ${
-                  edgeSwipePreview.armed ? 'scale-105' : ''
-                } ${edgeSwipePreview.edge === 'left' ? 'left-0' : 'right-0'}`}
-                style={{
-                  backgroundColor: theme.accent,
-                  opacity: Math.min(1, 0.32 + edgeSwipePreview.distance / EDGE_SWIPE_THRESHOLD),
-                  transform: `translate(${edgeSwipePreview.edge === 'left' ? Math.min(56, edgeSwipePreview.distance * 0.52) : -Math.min(56, edgeSwipePreview.distance * 0.52)}px, -50%) scale(${edgeSwipePreview.armed ? 1.08 : 0.88 + Math.min(0.16, edgeSwipePreview.distance / 600)})`,
-                  borderTopLeftRadius: edgeSwipePreview.edge === 'left' ? 0 : undefined,
-                  borderBottomLeftRadius: edgeSwipePreview.edge === 'left' ? 0 : undefined,
-                  borderTopRightRadius: edgeSwipePreview.edge === 'right' ? 0 : undefined,
-                  borderBottomRightRadius: edgeSwipePreview.edge === 'right' ? 0 : undefined,
-                }}
-                aria-hidden="true"
-              >
-                {edgeSwipePreview.edge === 'left' ? <ChevronLeft className="h-7 w-7 stroke-[2.8]" /> : <ChevronRight className="h-7 w-7 stroke-[2.8]" />}
-              </div>
-            )}
             {view === 'week' ? (
               <div className="calendar-week w-full shrink-0">
                 <div className={`calendar-week-row grid border-b ${theme.border} ${theme.bgGridHeader} sticky top-0 z-20`}>
@@ -1086,9 +971,25 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
               </div>
             )}
           </div>
+          </div>
           <PageLegalFooter themeMode={isDark ? 'dark' : 'light'} className="mobile-only" />
         </div>
       </div>
+
+      {calendarSwipe.state.phase !== 'idle' && calendarSwipe.peekStyle && (() => {
+        const direction = calendarSwipe.state.direction;
+        const strong = calendarSwipe.state.armed || calendarSwipe.state.phase === 'leave' || calendarSwipe.state.phase === 'enter';
+        return (
+          <div
+            className={`cal-swipe-peek ${direction === -1 ? 'is-prev' : 'is-next'}${strong ? ' is-armed' : ''}`}
+            style={calendarSwipe.peekStyle}
+            aria-hidden="true"
+          >
+            {direction === -1 ? <ChevronLeft aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            <span>{calendarSwipeLabel(direction)}</span>
+          </div>
+        );
+      })()}
 
       <InfoModal isOpen={requiredInfoOpen} required onClose={() => { if (infoAcknowledged) setRequiredInfoOpen(false); }} themeMode={preferences.themeMode || 'system'} onAcknowledge={async () => {
         await saveUserSettings(user.username, { infoAcknowledged: true });

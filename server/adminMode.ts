@@ -67,6 +67,14 @@ export function clearAdminModeCookie(secure: boolean): string {
   return `${ADMIN_MODE_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
 }
 
+export function adminPlanPresetCookieName(username: string): string {
+  return `selected_admin_plan_preset_${username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user'}`;
+}
+
+export function clearAdminPlanPresetCookie(username: string, secure: boolean): string {
+  return `${adminPlanPresetCookieName(username)}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Strict${secure ? '; Secure' : ''}`;
+}
+
 export function adminModeTokenFromCookie(cookieHeader?: string | null): string | null {
   for (const part of (cookieHeader ?? '').split(';')) {
     const [name, ...valueParts] = part.trim().split('=');

@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSPr
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addDays, addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, DoorOpen, RefreshCw, Settings, Trash2, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, DoorOpen, Pencil, Plus, RefreshCw, Settings, Trash2, X } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import FreeRoomsPicker from '../components/FreeRoomsPicker';
@@ -13,6 +13,7 @@ import PageLegalFooter from '../components/PageLegalFooter';
 import { useAccountShell } from '../components/AccountShell';
 import { courseColorInk, findCourseColor } from '../lib/courseColor';
 import { notifyOverviewRefresh } from '../lib/overviewRefresh';
+import { useSwipeNavigation, type SwipeDirection, type SwipeNavigationResult } from '../lib/useSwipeNavigation';
 import './vp-app.css';
 
 type JsonRecord = Record<string, unknown>;
@@ -77,6 +78,10 @@ interface PlanFilterPreset {
 
 interface PlanPayload extends JsonRecord {
   selectedDate: string;
+  previousWeek?: string;
+  nextWeek?: string;
+  defaultDay?: string;
+  schoolDayEnd?: string;
   selectedClass: string | null;
   selectedSubjects: string[];
   savedFilters?: PlanFilterPreset[];
@@ -84,6 +89,7 @@ interface PlanPayload extends JsonRecord {
   selectedSubjectKeys?: string[];
   availableClasses: string[];
   subjectOptions: Array<{ key: string; label: string }>;
+  subjectOptionsByClass?: Record<string, Array<{ key: string; label: string }>>;
   weekPlans: Record<string, VpPlan | null>;
   filtersActive: boolean;
   adminMode?: boolean;
@@ -95,6 +101,10 @@ interface PlanPayload extends JsonRecord {
 
 interface TeacherPayload extends JsonRecord {
   date: string;
+  previousWeek?: string;
+  nextWeek?: string;
+  defaultDay?: string;
+  schoolDayEnd?: string;
   teacher: string | null;
   blockMode: boolean;
   weekPlans: Record<string, VpPlan | null>;
@@ -125,6 +135,10 @@ const FREE_ROOM_CATEGORY_LABELS: Record<FreeRoomCategory, string> = {
 
 interface RoomsPayload extends JsonRecord {
   date: string;
+  previousWeek?: string;
+  nextWeek?: string;
+  defaultDay?: string;
+  schoolDayEnd?: string;
   room: string | null;
   blockMode: boolean;
   availableRooms?: string[];
@@ -331,6 +345,50 @@ function dateKeys(week: Record<string, VpPlan | null> | undefined): string[] {
   return Object.keys(week ?? {}).sort();
 }
 
+function clockTimeToMinutes(value?: string | null): number | null {
+  const match = value?.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+function pickDefaultVpDay(
+  days: readonly string[],
+  plans: Record<string, VpPlan | null>,
+  defaultDay?: string,
+  schoolDayEnd?: string,
+): string {
+  if (!days.length) return '';
+  const isSchoolDay = (key: string) => {
+    if (!days.includes(key)) return false;
+    const plan = plans[key];
+    return plan != null && plan.unterrichtsfrei !== true;
+  };
+  const findNextInWeek = (start: Date): string | null => {
+    const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 12);
+    for (let offset = 0; offset < 21; offset += 1) {
+      const key = format(cursor, 'yyyy-MM-dd');
+      if (isSchoolDay(key)) return key;
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    return null;
+  };
+  const now = new Date();
+  const endMinutes = clockTimeToMinutes(schoolDayEnd);
+  const schoolOver = endMinutes !== null && now.getHours() * 60 + now.getMinutes() >= endMinutes;
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  if (schoolOver) start.setDate(start.getDate() + 1);
+  const nextDay = findNextInWeek(start);
+  if (nextDay) return nextDay;
+  if (defaultDay && days.includes(defaultDay)) {
+    const fromDefault = findNextInWeek(new Date(`${defaultDay}T12:00:00`));
+    if (fromDefault) return fromDefault;
+  }
+  return days.find(isSchoolDay) ?? days[0]!;
+}
+
 function dateLabel(key: string, withYear = false): string {
   const date = new Date(`${key}T12:00:00`);
   return format(date, withYear ? 'EEEE, d. MMMM yyyy' : 'EEE, d. MMM', { locale: de });
@@ -499,7 +557,7 @@ function VpEntitySelect({
   const groupLabel = kind === 'class' ? 'Klassen' : kind === 'teacher' ? 'Lehrkräfte' : 'Räume';
   const optionPrefix = kind === 'class' ? 'Klasse' : kind === 'teacher' ? 'Lehrer' : 'Raum';
   return (
-    <label className="vp-entity-select">
+    <label className={`vp-entity-select is-${kind}`}>
       <select
         aria-label={groupLabel}
         value={selected}
@@ -530,6 +588,9 @@ function ScheduleTable({
   showTimes = false,
   teacherLessons,
   desktopView = 'week',
+  onWeek,
+  defaultDay,
+  schoolDayEnd,
 }: {
   plans: Record<string, VpPlan | null>;
   selected: string;
@@ -540,6 +601,9 @@ function ScheduleTable({
   showTimes?: boolean;
   teacherLessons?: Record<string, Record<string, VpLesson[]>>;
   desktopView?: 'week' | 'day';
+  onWeek?: (offset: number) => void;
+  defaultDay?: string;
+  schoolDayEnd?: string;
 }) {
   const { courseColors } = useAccountShell();
   const days = dateKeys(plans);
@@ -547,7 +611,7 @@ function ScheduleTable({
   const daysKey = days.join('|');
   const [mobileDay, setMobileDay] = useState<string | null>(null);
   const [showWeekOnMobile, setShowWeekOnMobile] = useState(false);
-  const touchX = useRef<number | null>(null);
+  const [, setClockTick] = useState(0);
   const [openInfoKey, setOpenInfoKey] = useState<string | null>(null);
   const [lessonPopupPosition, setLessonPopupPosition] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const emptyPointerStart = useRef<{ x: number; y: number } | null>(null);
@@ -583,9 +647,14 @@ function ScheduleTable({
     setShowWeekOnMobile(false);
   }, [daysKey]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockTick(value => value + 1), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const activeMobileDay = mobileDay && days.includes(mobileDay)
     ? mobileDay
-    : days.includes(todayKey) ? todayKey : days[0];
+    : pickDefaultVpDay(days, plans, defaultDay, schoolDayEnd);
   const activeMobileDayIndex = days.indexOf(activeMobileDay);
 
   const selectMobileDay = (offset: number) => {
@@ -594,6 +663,39 @@ function ScheduleTable({
       setMobileDay(nextDay);
       setShowWeekOnMobile(false);
     }
+  };
+  const canSwipeDay = (direction: SwipeDirection) => Boolean(days[activeMobileDayIndex + direction]);
+  const mobileDaySwipe = useSwipeNavigation({
+    onNavigate: direction => selectMobileDay(direction),
+    canNavigate: canSwipeDay,
+  });
+  const desktopDaySwipe = useSwipeNavigation({
+    onNavigate: direction => selectMobileDay(direction),
+    canNavigate: canSwipeDay,
+  });
+  const weekSwipe = useSwipeNavigation({
+    onNavigate: direction => onWeek?.(direction),
+    disabled: !onWeek,
+  });
+  const daySwipeLabel = (direction: SwipeDirection) => {
+    const targetDay = days[activeMobileDayIndex + direction];
+    return targetDay ? dateLabel(targetDay) : direction < 0 ? 'Vorheriger Tag' : 'Nächster Tag';
+  };
+  const weekSwipeLabel = (direction: SwipeDirection) => direction < 0 ? 'Vorherige Woche' : 'Nächste Woche';
+  const renderSwipePeek = (swipe: SwipeNavigationResult, label: (direction: SwipeDirection) => string) => {
+    if (swipe.state.phase === 'idle' || !swipe.peekStyle) return null;
+    const direction = swipe.state.direction;
+    const strong = swipe.state.armed || swipe.state.phase === 'leave' || swipe.state.phase === 'enter';
+    return (
+      <div
+        className={`vp-swipe-peek ${direction === -1 ? 'is-prev' : 'is-next'}${strong ? ' is-armed' : ''}`}
+        style={swipe.peekStyle}
+        aria-hidden="true"
+      >
+        {direction === -1 ? <ChevronLeft aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+        <span>{label(direction)}</span>
+      </div>
+    );
   };
 
   const lessonsFor = (plan: VpPlan | null, period: number, currentDay: string): Array<{ lesson: VpLesson; item?: VpPlanItem }> => {
@@ -666,14 +768,6 @@ function ScheduleTable({
       <section
         className="vp-mobile-panel"
         aria-label="Mobiler Stundenplan"
-        onTouchStart={e => { touchX.current = e.touches[0].clientX; }}
-        onTouchEnd={e => {
-          if (touchX.current === null || showWeekOnMobile) return;
-          const dx = e.changedTouches[0].clientX - touchX.current;
-          touchX.current = null;
-          if (Math.abs(dx) < 55) return;
-          selectMobileDay(dx < 0 ? 1 : -1);
-        }}
         onClick={event => {
           const target = event.target as HTMLElement;
           if (!target.closest('.vp-mobile-row.has-info')) setOpenInfoKey(null);
@@ -709,7 +803,11 @@ function ScheduleTable({
         </div>
 
         {!showWeekOnMobile && activeMobileDay && (
-          <div className="vp-mobile-day-body" key={activeMobileDay}>
+          <div
+            className="vp-mobile-day-body vp-swipe-surface"
+            ref={mobileDaySwipe.targetRef}
+            style={mobileDaySwipe.surfaceStyle}
+          >
             {plans[activeMobileDay]?.unterrichtsfrei && (
               <p className="vp-mobile-note">An diesem Tag ist unterrichtsfrei.</p>
             )}
@@ -844,7 +942,11 @@ function ScheduleTable({
                 );
               })}
             </div>
-            <div className="vp-plan-day-body">
+            <div
+              className="vp-plan-day-body vp-swipe-surface"
+              ref={desktopDaySwipe.targetRef}
+              style={desktopDaySwipe.surfaceStyle}
+            >
               {activeMobileDay && (
                 <>
                   <div className="vp-plan-day-meta">
@@ -864,7 +966,13 @@ function ScheduleTable({
                           <div className="vp-plan-les is-free" key={period}>
                             <span className="vp-plan-les-nr">{labelNum}</span>
                             <div className="vp-plan-les-main"><span className="vp-plan-les-free">Frei</span></div>
-                            {mode === 'class' && <span className="vp-plan-les-tag">Freie Räume ›</span>}
+                            {mode === 'class' && (
+                              <FreeRoomsPicker
+                                date={activeMobileDay}
+                                hours={periodHours(period)}
+                                className="vp-plan-les-picker"
+                              />
+                            )}
                           </div>
                         );
                       }
@@ -913,7 +1021,9 @@ function ScheduleTable({
         )}
 
         <div
-          className={`vp-table-wrap vp-week-schedule${showWeekOnMobile ? ' is-mobile-visible' : ''}`}
+          ref={weekSwipe.targetRef}
+          className={`vp-table-wrap vp-week-schedule vp-swipe-surface${showWeekOnMobile ? ' is-mobile-visible' : ''}`}
+          style={weekSwipe.surfaceStyle}
           onClick={event => {
           const target = event.target as HTMLElement;
       if (!target.closest('.vp-lesson, .vp-day-info')) { setOpenInfoKey(null); setLessonPopupPosition(null); }
@@ -997,7 +1107,9 @@ function ScheduleTable({
                         </details>
                         );
                       })}
-                      {freeBlock && <span className="vp-cell-free">Frei</span>}
+                      {freeBlock && (mode === 'class'
+                        ? <FreeRoomsPicker date={day} hours={periodHours(period)} lead={<span className="vp-cell-free">Frei</span>} className="vp-cell-free-rooms" />
+                        : <span className="vp-cell-free">Frei</span>)}
                     </td>
                   );
                 })}
@@ -1007,6 +1119,9 @@ function ScheduleTable({
         </table>
       </div>
       </div>
+      {renderSwipePeek(mobileDaySwipe, daySwipeLabel)}
+      {renderSwipePeek(desktopDaySwipe, daySwipeLabel)}
+      {renderSwipePeek(weekSwipe, weekSwipeLabel)}
     </>
   );
 }
@@ -1065,6 +1180,7 @@ export default function VpApp() {
         : path.endsWith('/lehrer') ? 'teacher'
           : path.endsWith('/raeume') ? 'rooms'
             : path.endsWith('/abos') ? 'subscriptions' : 'plan';
+  const pagePath = page === 'plan' ? `${APP_PATH}/` : (path || APP_PATH);
   const [session, setSession] = useState<VpSession | null>(null);
   const [sessionChecked, setSessionChecked] = useState(false);
   const [payload, setPayload] = useState<JsonRecord | null>(null);
@@ -1263,7 +1379,7 @@ export default function VpApp() {
       if (params.has('fach') || params.has('fach_clear')) {
         params.delete('fach');
         params.delete('fach_clear');
-        navigate(`${path || APP_PATH}${params.size ? `?${params}` : ''}`, { replace: true });
+        navigate(`${pagePath}${params.size ? `?${params}` : ''}`, { replace: true });
         return;
       }
       const pagePayload = page === 'teacher' ? normalizeTeacherPayload(value) : value;
@@ -1272,7 +1388,7 @@ export default function VpApp() {
       const isWeekView = page !== 'rooms' || (!params.has('datum') && params.get('frei') !== '1');
       if (isWeekView && selectedWeek && params.has('woche') && params.get('woche') !== selectedWeek) {
         params.set('woche', selectedWeek);
-        navigate(`${path || APP_PATH}?${params.toString()}`, { replace: true });
+        navigate(`${pagePath}?${params.toString()}`, { replace: true });
         return;
       }
       rememberCachedPayload(session.user.username.toLocaleLowerCase(), endpoint, cacheKey, pagePayload);
@@ -1500,7 +1616,7 @@ export default function VpApp() {
       params.delete(key);
       if (value !== null) params.set(key, value);
     }
-    navigate(`${path || APP_PATH}${params.size ? `?${params}` : ''}`);
+    navigate(`${pagePath}${params.size ? `?${params}` : ''}`);
   };
 
   const postApi = async (endpoint: string, body: URLSearchParams): Promise<JsonRecord> => {
@@ -1599,7 +1715,7 @@ export default function VpApp() {
         params.delete('fach');
         params.delete('fach_clear');
         params.delete('show_all');
-        navigate(`${path || APP_PATH}${params.size ? `?${params}` : ''}`, { replace: true });
+        navigate(`${pagePath}${params.size ? `?${params}` : ''}`, { replace: true });
       }
     }).catch(reason => {
       if (filterMutationId.current === mutationId && activePayloadKey.current === payloadKey) {
@@ -1662,11 +1778,11 @@ export default function VpApp() {
       if (targetClass && targetClass !== className) {
         params.set('woche', formatWeek(weekDate));
         params.set('klasse', targetClass);
-        navigate(`${path || APP_PATH}?${params.toString()}`);
+        navigate(`${pagePath}?${params.toString()}`);
       } else if (hadFilterQuery) {
         params.set('woche', formatWeek(weekDate));
         if (targetClass) params.set('klasse', targetClass);
-        navigate(`${path || APP_PATH}?${params.toString()}`, { replace: true });
+        navigate(`${pagePath}?${params.toString()}`, { replace: true });
       } else {
         setReloadKey(value => value + 1);
       }
@@ -1675,38 +1791,40 @@ export default function VpApp() {
     }
   };
 
-  const createPlanPreset = async (rawName: string, subjectLabels: string[]) => {
+  const createPlanPreset = async (rawName: string, requestedClass: string, subjectLabels: string[]) => {
     if (!session || !planData?.selectedClass) throw new Error('Keine Klasse ausgewählt.');
     const name = rawName.trim();
     if (!name || name.length > 32) throw new Error('Der Preset-Name muss zwischen 1 und 32 Zeichen lang sein.');
     if (name.toLocaleLowerCase('de') === 'standard') throw new Error('Der Name „Standard“ ist reserviert.');
-    const className = planData.selectedClass;
+    const className = requestedClass.trim() || planData.selectedClass;
+    const options = planData.subjectOptionsByClass?.[className]
+      ?? (className === planData.selectedClass ? planData.subjectOptions : []);
     const body = new URLSearchParams({
       csrf_token: session.csrfToken,
       intent: 'save',
       preset_name: name,
       class_name: className,
     });
-    planData.subjectOptions
+    options
       .filter(option => subjectLabels.includes(option.label))
       .forEach(option => body.append('subject_key', option.key));
     const result = await postApi('filter-preset', body);
-    invalidatePlanPayloadCache();
     applyPresetResult(result, className);
     const params = new URLSearchParams(location.search);
     if (params.has('fach') || params.has('fach_clear') || params.has('show_all')) {
       params.delete('fach');
       params.delete('fach_clear');
       params.delete('show_all');
-      navigate(`${path || APP_PATH}${params.size ? `?${params}` : ''}`, { replace: true });
-    } else {
-      setReloadKey(value => value + 1);
+      navigate(`${pagePath}${params.size ? `?${params}` : ''}`, { replace: true });
     }
   };
 
-  const updatePlanPreset = async (name: string, originalName: string, subjectLabels: string[]) => {
+  const updatePlanPreset = async (name: string, originalName: string, requestedClass: string, subjectLabels: string[]) => {
     if (!session || !planData?.selectedClass) throw new Error('Keine Klasse ausgewählt.');
-    const className = planData.selectedClass;
+    const previousClass = planData.selectedClass;
+    const className = requestedClass.trim() || previousClass;
+    const options = planData.subjectOptionsByClass?.[className]
+      ?? (className === previousClass ? planData.subjectOptions : []);
     const body = new URLSearchParams({
       csrf_token: session.csrfToken,
       intent: 'update',
@@ -1714,16 +1832,23 @@ export default function VpApp() {
       original_name: originalName,
       class_name: className,
     });
-    planData.subjectOptions
+    options
       .filter(option => subjectLabels.includes(option.label))
       .forEach(option => body.append('subject_key', option.key));
     const result = await postApi('filter-preset', body);
-    invalidatePlanPayloadCache();
-    const savedFilters = Array.isArray(result.savedFilters) ? result.savedFilters as PlanFilterPreset[] : null;
-    if (savedFilters) {
-      setPayload(current => current && payloadPage === 'plan' ? { ...current, savedFilters } : current);
+    const resultClass = typeof result.selectedClass === 'string' ? result.selectedClass : null;
+    if (resultClass && resultClass !== previousClass) {
+      invalidatePlanPayloadCache();
+      const params = new URLSearchParams(location.search);
+      params.delete('fach');
+      params.delete('fach_clear');
+      params.delete('show_all');
+      params.set('woche', formatWeek(weekDate));
+      params.set('klasse', resultClass);
+      navigate(`${pagePath}?${params.toString()}`);
+      return;
     }
-    setReloadKey(value => value + 1);
+    applyPresetResult(result, null);
   };
 
   const savePlanStandard = (subjectLabels: string[]) => {
@@ -1731,24 +1856,46 @@ export default function VpApp() {
   };
 
   const deletePlanPreset = async (name: string) => {
-    if (!session || !planData?.selectedClass) return;
+    if (!session || !planData?.selectedClass) throw new Error('Keine Klasse ausgewählt.');
     setPageError('');
-    try {
-      await postApi('filter-preset', new URLSearchParams({
-        csrf_token: session.csrfToken,
-        intent: 'delete',
-        preset_name: name,
-        class_name: planData.selectedClass,
-      }));
+    const result = await postApi('filter-preset', new URLSearchParams({
+      csrf_token: session.csrfToken,
+      intent: 'delete',
+      preset_name: name,
+      class_name: planData.selectedClass,
+    }));
+    if (planData.activePresetName === name) {
       await selectPlanPreset(null);
-    } catch (reason) {
-      setPageError(reason instanceof Error ? reason.message : 'Das Filter-Preset konnte nicht gelöscht werden.');
+      return;
+    }
+    const savedFilters = Array.isArray(result.savedFilters) ? result.savedFilters as PlanFilterPreset[] : null;
+    if (savedFilters) {
+      setPayload(current => current && payloadPage === 'plan' ? { ...current, savedFilters } : current);
+    } else {
+      setReloadKey(value => value + 1);
     }
   };
 
   const changeWeek = (offset: number) => {
-    const current = parseWeek(new URLSearchParams(location.search).get('woche') ?? (payload as { selectedDate?: string } | null)?.selectedDate);
-    const next = offset === 0 ? startOfISOWeek(new Date()) : addWeeks(current, offset);
+    const requested = new URLSearchParams(location.search).get('woche');
+    const activePayload = payloadPage === page
+      ? payload as { selectedDate?: string; date?: string; previousWeek?: string; nextWeek?: string } | null
+      : null;
+    const payloadDate = typeof activePayload?.selectedDate === 'string' && /^\d{4}-W\d{2}$/.test(activePayload.selectedDate)
+      ? activePayload.selectedDate
+      : typeof activePayload?.date === 'string' && /^\d{4}-W\d{2}$/.test(activePayload.date)
+        ? activePayload.date
+        : undefined;
+    const current = parseWeek(requested ?? payloadDate);
+    let next: Date;
+    if (offset === 0) {
+      next = startOfISOWeek(new Date());
+    } else {
+      const adjacent = offset < 0 ? activePayload?.previousWeek : activePayload?.nextWeek;
+      next = typeof adjacent === 'string' && /^\d{4}-W\d{2}$/.test(adjacent)
+        ? parseWeek(adjacent)
+        : addWeeks(current, offset);
+    }
     navigateWithQuery({ woche: formatWeek(next) });
   };
 
@@ -1871,10 +2018,16 @@ export default function VpApp() {
   const teacherData = pagePayload as TeacherPayload | null;
   const roomData = pagePayload as RoomsPayload | null;
   const subscriptionData = pagePayload as SubscriptionPayload | null;
-  const weekDate = parseWeek(
-    new URLSearchParams(location.search).get('woche') ?? undefined,
-  );
   const roomSchedule = page === 'rooms' && !new URLSearchParams(location.search).has('frei') && !new URLSearchParams(location.search).has('datum');
+  const requestedWeek = new URLSearchParams(location.search).get('woche');
+  const payloadWeek = page === 'plan' && rawPlanData && typeof rawPlanData.selectedDate === 'string'
+    ? rawPlanData.selectedDate
+    : page === 'teacher' && teacherData && typeof teacherData.date === 'string'
+      ? teacherData.date
+      : roomSchedule && roomData && typeof roomData.date === 'string'
+        ? roomData.date
+        : undefined;
+  const weekDate = parseWeek(requestedWeek ?? (payloadWeek && /^\d{4}-W\d{2}$/.test(payloadWeek) ? payloadWeek : undefined));
   const currentQuery = new URLSearchParams(location.search);
   const classOverride = currentQuery.get('klasse');
   const teacherOverride = currentQuery.get('lehrer');
@@ -1927,7 +2080,7 @@ export default function VpApp() {
               params.delete('block');
               params.set('woche', formatWeek(weekDate));
               params.set('klasse', className);
-              navigate(`${path || APP_PATH}?${params.toString()}`);
+              navigate(`${pagePath}?${params.toString()}`);
             }}
             onFilter={persistPlanFilters}
             onPresetSelect={selectPlanPreset}
@@ -2020,35 +2173,49 @@ function PlanView({
   onClassChange: (className: string) => void;
   onFilter: (values: string[]) => void;
   onPresetSelect: (name: string | null) => void | Promise<void>;
-  onPresetCreate: (name: string, subjects: string[]) => Promise<void>;
-  onPresetUpdate: (name: string, originalName: string, subjects: string[]) => Promise<void>;
+  onPresetCreate: (name: string, className: string, subjects: string[]) => Promise<void>;
+  onPresetUpdate: (name: string, originalName: string, className: string, subjects: string[]) => Promise<void>;
   onPresetDelete: (name: string) => void | Promise<void>;
   onStandardSave: (subjects: string[]) => void;
 }) {
   const ALL_PRESET = '__all__';
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
-  const [manageOpen, setManageOpen] = useState(false);
   const [desktopView, setDesktopView] = useState<'week' | 'day'>('week');
   const [presetEditor, setPresetEditor] = useState<
     | { mode: 'standard' }
-    | { mode: 'edit'; name: string; originalName: string }
+    | { mode: 'edit'; name: string; originalName: string; className: string }
     | null
   >(null);
   const [presetDraftName, setPresetDraftName] = useState('');
+  const [presetDraftClass, setPresetDraftClass] = useState('');
   const [presetDraftSubjects, setPresetDraftSubjects] = useState<string[]>([]);
   const [presetError, setPresetError] = useState('');
   const [presetBusy, setPresetBusy] = useState(false);
-  const [deletePending, setDeletePending] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<PlanFilterPreset | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const presetMenuRef = useRef<HTMLDivElement>(null);
   const renamePromiseRef = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
 
   const savedPresets = Array.isArray(data.savedFilters) ? data.savedFilters : [];
-  const classPresets = savedPresets.filter(filter => filter.class_name === data.selectedClass);
   const allPresetActive = data.activePresetName === ALL_PRESET;
-  const activePreset = data.activePresetName && data.activePresetName !== ALL_PRESET && classPresets.some(filter => filter.name === data.activePresetName)
-    ? data.activePresetName
-    : '';
-  const activePresetLabel = allPresetActive ? 'Alle' : activePreset || 'Standard';
+  const activePresetFilter = data.activePresetName && data.activePresetName !== ALL_PRESET
+    ? savedPresets.find(filter => filter.name === data.activePresetName) ?? null
+    : null;
+  const activePreset = activePresetFilter?.name ?? '';
+  const activePresetLabel = allPresetActive ? 'Alle'
+    : activePresetFilter ? `${activePresetFilter.name} · ${activePresetFilter.class_name}`
+      : 'Standard';
+  const subjectOptionsForClass = (className: string) => {
+    const byClass = data.subjectOptionsByClass?.[className];
+    if (byClass) return byClass;
+    return className === data.selectedClass ? data.subjectOptions : [];
+  };
+  const editorClassOptions = [...new Set([
+    ...Object.entries(data.subjectOptionsByClass ?? {}).filter(([, options]) => options.length > 0).map(([name]) => name),
+    ...data.availableClasses,
+    ...savedPresets.map(filter => filter.class_name),
+    ...(data.selectedClass ? [data.selectedClass] : []),
+  ])].filter(Boolean).sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
 
   useEffect(() => {
     if (!presetMenuOpen) return;
@@ -2065,6 +2232,15 @@ function PlanView({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [presetMenuOpen]);
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !deleteBusy) setDeleteTarget(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [deleteTarget, deleteBusy]);
 
   const closePresetEditor = async () => {
     if (presetEditor?.mode === 'edit') {
@@ -2084,35 +2260,42 @@ function PlanView({
   };
   const openStandardEditor = () => {
     setPresetMenuOpen(false);
-    setManageOpen(false);
+    setDeleteTarget(null);
     setPresetDraftName('Standard');
+    setPresetDraftClass(data.selectedClass ?? '');
     setPresetDraftSubjects(data.selectedSubjects);
     setPresetError('');
     setPresetEditor({ mode: 'standard' });
   };
   const openPresetEditor = (filter: PlanFilterPreset) => {
-    setManageOpen(false);
-    const labels = new Map(data.subjectOptions.map(option => [option.key, option.label]));
+    setPresetMenuOpen(false);
+    setDeleteTarget(null);
+    const labels = new Map(subjectOptionsForClass(filter.class_name).map(option => [option.key, option.label]));
     setPresetDraftName(filter.name);
+    setPresetDraftClass(filter.class_name);
     setPresetDraftSubjects(filter.subject_keys.flatMap(key => labels.has(key) ? [labels.get(key)!] : []));
     setPresetError('');
-    setPresetEditor({ mode: 'edit', name: filter.name, originalName: filter.name });
+    setPresetEditor({ mode: 'edit', name: filter.name, originalName: filter.name, className: filter.class_name });
   };
   const openNewPresetEditor = async () => {
+    setPresetMenuOpen(false);
+    setDeleteTarget(null);
     setPresetError('');
-    let index = classPresets.length + 1;
+    const targetClass = data.selectedClass;
+    if (!targetClass) return;
+    let index = savedPresets.length + 1;
     let suggested = `Preset ${index}`;
-    while (classPresets.some(filter => filter.name.toLocaleLowerCase('de') === suggested.toLocaleLowerCase('de'))) {
+    while (savedPresets.some(filter => filter.name.toLocaleLowerCase('de') === suggested.toLocaleLowerCase('de'))) {
       index += 1;
       suggested = `Preset ${index}`;
     }
     setPresetBusy(true);
     try {
-      await onPresetCreate(suggested, []);
-      setManageOpen(false);
+      await onPresetCreate(suggested, targetClass, []);
       setPresetDraftName(suggested);
+      setPresetDraftClass(targetClass);
       setPresetDraftSubjects([]);
-      setPresetEditor({ mode: 'edit', name: suggested, originalName: suggested });
+      setPresetEditor({ mode: 'edit', name: suggested, originalName: suggested, className: targetClass });
     } catch (reason) {
       setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht erstellt werden.');
     } finally {
@@ -2129,9 +2312,32 @@ function PlanView({
     if (presetEditor.mode === 'standard') {
       onStandardSave(next);
     } else if (presetEditor.mode === 'edit') {
-      void onPresetUpdate(presetEditor.name, presetEditor.originalName, next).catch(reason => {
+      void onPresetUpdate(presetEditor.name, presetEditor.originalName, presetDraftClass || presetEditor.className, next).catch(reason => {
         setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gespeichert werden.');
       });
+    }
+  };
+  const changeDraftClass = async (nextClass: string) => {
+    if (!presetEditor || presetEditor.mode !== 'edit' || !nextClass || nextClass === presetDraftClass) return;
+    const saved = await savePresetRename();
+    if (!saved) return;
+    const currentName = presetDraftName.trim() || presetEditor.name;
+    const oldOptions = subjectOptionsForClass(presetDraftClass || presetEditor.className);
+    const selectedKeys = new Set(oldOptions.filter(option => presetDraftSubjects.includes(option.label)).map(option => option.key));
+    const newOptions = subjectOptionsForClass(nextClass);
+    const nextLabels = newOptions
+      .filter(option => selectedKeys.has(option.key) || presetDraftSubjects.includes(option.label))
+      .map(option => option.label);
+    setPresetDraftClass(nextClass);
+    setPresetDraftSubjects(nextLabels);
+    setPresetError('');
+    try {
+      await onPresetUpdate(currentName, currentName, nextClass, nextLabels);
+      setPresetEditor(current => current && current.mode === 'edit' ? { ...current, className: nextClass } : current);
+    } catch (reason) {
+      setPresetDraftClass(presetDraftClass);
+      setPresetDraftSubjects(presetDraftSubjects);
+      setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gespeichert werden.');
     }
   };
   const savePresetRename = (): Promise<boolean> => {
@@ -2141,21 +2347,23 @@ function PlanView({
       setPresetError('Bitte gib einen Namen für das Preset ein.');
       return Promise.resolve(false);
     }
-    if (name === presetEditor.name) return Promise.resolve(true);
+    const className = presetDraftClass.trim() || presetEditor.className || data.selectedClass || '';
+    const originalName = presetEditor.originalName;
+    if (name === presetEditor.name && className === presetEditor.className) return Promise.resolve(true);
     if (name.toLocaleLowerCase('de') === 'standard' || name === ALL_PRESET) {
       setPresetError('Der Name „Standard“ ist reserviert.');
       return Promise.resolve(false);
     }
-    const originalName = presetEditor.originalName;
-    const key = `${originalName}→${name}`;
+    const key = `${originalName}→${name}|${presetEditor.className}→${className}`;
     if (renamePromiseRef.current?.key === key) return renamePromiseRef.current.promise;
     setPresetBusy(true);
     setPresetError('');
     const promise = (async () => {
       try {
-        await onPresetUpdate(name, originalName, presetDraftSubjects);
-        setPresetEditor({ mode: 'edit', name, originalName: name });
+        await onPresetUpdate(name, originalName, className, presetDraftSubjects);
+        setPresetEditor({ mode: 'edit', name, originalName: name, className });
         setPresetDraftName(name);
+        setPresetDraftClass(className);
         return true;
       } catch (reason) {
         setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gespeichert werden.');
@@ -2168,18 +2376,31 @@ function PlanView({
     renamePromiseRef.current = { key, promise };
     return promise;
   };
-  const deletePreset = async (filter: PlanFilterPreset) => {
-    if (deletePending !== filter.name) {
-      setDeletePending(filter.name);
-      return;
+  const requestDeletePreset = (filter: PlanFilterPreset) => {
+    setPresetMenuOpen(false);
+    setPresetError('');
+    setDeleteTarget(filter);
+  };
+  const confirmDeletePreset = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setPresetError('');
+    try {
+      await Promise.resolve(onPresetDelete(deleteTarget.name));
+      setDeleteTarget(null);
+    } catch (reason) {
+      setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gelöscht werden.');
+    } finally {
+      setDeleteBusy(false);
     }
-    setDeletePending('');
-    await Promise.resolve(onPresetDelete(filter.name));
   };
   const changeClass = (className: string) => onClassChange(className);
   const pickerClasses = data.selectedClass && !data.availableClasses.includes(data.selectedClass)
     ? [data.selectedClass, ...data.availableClasses]
     : data.availableClasses;
+  const editorSubjectOptions = presetEditor?.mode === 'standard'
+    ? data.subjectOptions
+    : subjectOptionsForClass(presetDraftClass || data.selectedClass || '');
 
   return (
     <div className="vp-page-content">
@@ -2209,36 +2430,74 @@ function PlanView({
               </button>
               {presetMenuOpen && (
                 <div className="vp-preset-menu" role="menu" aria-label="Preset auswählen">
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={!allPresetActive && !activePreset}
-                    className={!allPresetActive && !activePreset ? 'is-active' : ''}
-                    onClick={() => choosePreset(null)}
-                  >Standard</button>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={allPresetActive}
-                    className={allPresetActive ? 'is-active' : ''}
-                    onClick={() => choosePreset(ALL_PRESET)}
-                  >Alle</button>
-                  {classPresets.map(filter => (
+                  <div className="vp-preset-menu-row">
                     <button
-                      key={filter.name}
                       type="button"
                       role="menuitemradio"
-                      aria-checked={activePreset === filter.name}
-                      className={activePreset === filter.name ? 'is-active' : ''}
-                      onClick={() => choosePreset(filter.name)}
-                    >{filter.name}</button>
+                      aria-checked={allPresetActive}
+                      className={`vp-preset-menu-main${allPresetActive ? ' is-active' : ''}`}
+                      onClick={() => choosePreset(ALL_PRESET)}
+                    ><span className="vp-preset-name">Alle</span></button>
+                    <span className="vp-preset-actions" aria-hidden="true" />
+                  </div>
+                  <div className="vp-preset-menu-row">
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={!allPresetActive && !activePreset}
+                      className={`vp-preset-menu-main${!allPresetActive && !activePreset ? ' is-active' : ''}`}
+                      onClick={() => choosePreset(null)}
+                    >
+                      <span className="vp-preset-name">Standard</span>
+                      {data.selectedClass && <small className="vp-preset-class">Klasse {data.selectedClass}</small>}
+                    </button>
+                    <span className="vp-preset-actions">
+                      <button
+                        type="button"
+                        className="vp-preset-icon-btn"
+                        aria-label="Fächer für Standard einstellen"
+                        title="Fächer für Standard einstellen"
+                        onClick={openStandardEditor}
+                      ><Pencil aria-hidden="true" /></button>
+                    </span>
+                  </div>
+                  {savedPresets.map(filter => (
+                    <div className="vp-preset-menu-row" key={filter.name}>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={activePreset === filter.name}
+                        className={`vp-preset-menu-main${activePreset === filter.name ? ' is-active' : ''}`}
+                        onClick={() => choosePreset(filter.name)}
+                      >
+                        <span className="vp-preset-name">{filter.name}</span>
+                        <small className="vp-preset-class">Klasse {filter.class_name}</small>
+                      </button>
+                      <span className="vp-preset-actions">
+                        <button
+                          type="button"
+                          className="vp-preset-icon-btn"
+                          aria-label={`Fächer für ${filter.name} einstellen`}
+                          title="Fächer einstellen"
+                          onClick={() => openPresetEditor(filter)}
+                        ><Pencil aria-hidden="true" /></button>
+                        <button
+                          type="button"
+                          className="vp-preset-icon-btn is-danger"
+                          aria-label={`${filter.name} löschen`}
+                          title="Preset löschen"
+                          onClick={() => requestDeletePreset(filter)}
+                        ><Trash2 aria-hidden="true" /></button>
+                      </span>
+                    </div>
                   ))}
                   <button
                     type="button"
                     role="menuitem"
                     className="vp-preset-manage"
-                    onClick={() => { setPresetMenuOpen(false); setDeletePending(''); setManageOpen(true); }}
-                  >Presets verwalten</button>
+                    disabled={presetBusy}
+                    onClick={() => void openNewPresetEditor()}
+                  ><Plus aria-hidden="true" />Preset hinzufügen</button>
                 </div>
               )}
             </div>
@@ -2249,21 +2508,6 @@ function PlanView({
           </div>
         </div>
       </section>
-      {data.selectedClass && (
-        <div className="vp-plan-presets" role="group" aria-label="Presets">
-          <button type="button" className={!allPresetActive && !activePreset ? 'is-active' : ''} onClick={() => choosePreset(null)}>Standard</button>
-          <button type="button" className={allPresetActive ? 'is-active' : ''} onClick={() => choosePreset(ALL_PRESET)}>Alle</button>
-          {classPresets.map(filter => (
-            <button
-              key={filter.name}
-              type="button"
-              className={activePreset === filter.name ? 'is-active' : ''}
-              onClick={() => choosePreset(filter.name)}
-            >{filter.name}</button>
-          ))}
-          <button type="button" className="vp-plan-presets-edit" onClick={() => { setDeletePending(''); setManageOpen(true); }}>Presets bearbeiten</button>
-        </div>
-      )}
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
       {!data.selectedClass ? (
         <section className="vp-card vp-class-picker"><h2>Klasse auswählen</h2><div className="vp-choice-grid vp-plan-class-grid">{data.availableClasses.map(name => <button key={name} type="button" onClick={() => changeClass(name)}>{name}</button>)}</div></section>
@@ -2278,45 +2522,36 @@ function PlanView({
             blockMode={blockMode}
             showTimes={showLessonTimes}
             desktopView={desktopView}
+            onWeek={onWeek}
+            defaultDay={data.defaultDay}
+            schoolDayEnd={data.schoolDayEnd}
           />
         </>
       )}
-      {manageOpen && (
-        <div className="vp-sheet-backdrop vp-preset-backdrop" role="presentation" onClick={() => setManageOpen(false)}>
+      {deleteTarget && (
+        <div
+          className="vp-preset-confirm-backdrop"
+          role="presentation"
+          onClick={() => { if (!deleteBusy) setDeleteTarget(null); }}
+        >
           <section
-            className="vp-sheet vp-preset-sheet"
-            role="dialog"
+            className="vp-preset-confirm-sheet"
+            role="alertdialog"
             aria-modal="true"
-            aria-label={`Presets ${data.selectedClass ?? ''}`}
+            aria-labelledby="vp-preset-delete-title"
             onClick={event => event.stopPropagation()}
           >
-            <div className="vp-preset-sheet-top">
-              <h1>Presets {data.selectedClass}</h1>
-              <button type="button" onClick={() => setManageOpen(false)}>Fertig</button>
-            </div>
+            <h1 id="vp-preset-delete-title">Preset löschen?</h1>
+            <p className="vp-preset-confirm-text">
+              Möchtest du „{deleteTarget.name}“ wirklich löschen? Die Fächer-Auswahl dieses Presets wird entfernt.
+            </p>
             {presetError && <p className="vp-preset-dialog-error" role="alert">{presetError}</p>}
-            <div className="vp-preset-manage-list">
-              <div className="vp-preset-manage-row">
-                <button type="button" className="vp-preset-row-name" onClick={openStandardEditor}>
-                  <b>Standard</b>
-                  <small>{data.selectedSubjects.length} Fächer</small>
-                </button>
-              </div>
-              {classPresets.map(filter => (
-                <div className="vp-preset-manage-row" key={filter.name}>
-                  <button type="button" className="vp-preset-row-name" onClick={() => openPresetEditor(filter)}>
-                    <b>{filter.name}</b>
-                    <small>{filter.subject_keys.length} Fächer</small>
-                  </button>
-                  <button
-                    type="button"
-                    className={`vp-preset-row-delete${deletePending === filter.name ? ' is-confirm' : ''}`}
-                    onClick={() => void deletePreset(filter)}
-                  >{deletePending === filter.name ? 'Sicher?' : 'Löschen'}</button>
-                </div>
-              ))}
+            <div className="vp-preset-dialog-actions">
+              <button type="button" disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>Abbrechen</button>
+              <button type="button" className="is-danger" disabled={deleteBusy} onClick={() => void confirmDeletePreset()}>
+                {deleteBusy ? 'Wird gelöscht …' : 'Löschen'}
+              </button>
             </div>
-            <button type="button" className="vp-preset-new" disabled={presetBusy} onClick={() => void openNewPresetEditor()}>Neues Preset</button>
           </section>
         </div>
       )}
@@ -2334,27 +2569,44 @@ function PlanView({
               <button type="button" onClick={() => void closePresetEditor()}>Fertig</button>
             </div>
             {presetEditor.mode !== 'standard' && (
-              <input
-                type="text"
-                className="vp-preset-name-input"
-                aria-label="Name des Presets"
-                placeholder="Name des Presets"
-                maxLength={32}
-                autoComplete="off"
-                value={presetDraftName}
-                onChange={event => { setPresetDraftName(event.target.value); setPresetError(''); }}
-                onBlur={() => { if (presetEditor.mode === 'edit') void savePresetRename(); }}
-                onKeyDown={event => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    if (presetEditor.mode === 'edit') void savePresetRename();
-                  }
-                }}
-              />
+              <>
+                <input
+                  type="text"
+                  className="vp-preset-name-input"
+                  aria-label="Name des Presets"
+                  placeholder="Name des Presets"
+                  maxLength={32}
+                  autoComplete="off"
+                  value={presetDraftName}
+                  onChange={event => { setPresetDraftName(event.target.value); setPresetError(''); }}
+                  onBlur={() => { if (presetEditor.mode === 'edit') void savePresetRename(); }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      if (presetEditor.mode === 'edit') void savePresetRename();
+                    }
+                  }}
+                />
+                <label className="vp-preset-class-field">
+                  <span>Klasse</span>
+                  <select
+                    value={presetDraftClass}
+                    disabled={presetBusy}
+                    onChange={event => void changeDraftClass(event.target.value)}
+                  >
+                    {presetDraftClass && !editorClassOptions.includes(presetDraftClass) && (
+                      <option value={presetDraftClass}>Klasse {presetDraftClass}</option>
+                    )}
+                    {editorClassOptions.map(name => (
+                      <option key={name} value={name}>Klasse {name}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
             )}
             {presetError && <p className="vp-preset-dialog-error" role="alert">{presetError}</p>}
             <div className="vp-preset-chips">
-              {data.subjectOptions.map(option => {
+              {editorSubjectOptions.map(option => {
                 const [courseName, teacherName] = subjectLabelParts(option.label);
                 const on = presetDraftSubjects.includes(option.label);
                 return (
@@ -2423,7 +2675,7 @@ function TeacherView({
       </section>
       {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
       {data.teacher
-        ? <ScheduleTable plans={data.weekPlans} selected={data.teacher} mode="teacher" blockMode={blockMode} showTimes={showLessonTimes} teacherLessons={data.teacherLessons} desktopView={desktopView} />
+        ? <ScheduleTable plans={data.weekPlans} selected={data.teacher} mode="teacher" blockMode={blockMode} showTimes={showLessonTimes} teacherLessons={data.teacherLessons} desktopView={desktopView} onWeek={onWeek} defaultDay={data.defaultDay} schoolDayEnd={data.schoolDayEnd} />
         : !data.errorMessage && pickerTeachers.length === 0 && <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>}
     </div>
   );
@@ -2513,37 +2765,30 @@ function RoomsView({
                 options={rooms}
                 onSelect={value => onSelectTarget({ kind: 'room', value })}
               />
-              <div className="vp-room-mode-toggle" role="group" aria-label="Raumansicht">
-                <button type="button" className="is-active" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Raumplan</button>
-                <button type="button" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
-              </div>
               <div className="vp-view-toggle" role="group" aria-label="Ansicht">
                 <button type="button" className={desktopView === 'day' ? 'is-active' : ''} aria-pressed={desktopView === 'day'} onClick={() => setDesktopView('day')}>Tag</button>
                 <button type="button" className={desktopView === 'week' ? 'is-active' : ''} aria-pressed={desktopView === 'week'} onClick={() => setDesktopView('week')}>Woche</button>
+              </div>
+              <div className="vp-room-mode-toggle" role="group" aria-label="Raumansicht">
+                <button type="button" className="is-active" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Raumplan</button>
+                <button type="button" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
               </div>
             </div>
           </section>
           {data.errorMessage && <p className="vp-error" role="alert">{data.errorMessage}</p>}
           {data.room
-            ? <ScheduleTable plans={data.weekPlans ?? {}} selected={data.room} mode="room" blockMode={blockMode} showTimes={showLessonTimes} desktopView={desktopView} />
+            ? <ScheduleTable plans={data.weekPlans ?? {}} selected={data.room} mode="room" blockMode={blockMode} showTimes={showLessonTimes} desktopView={desktopView} onWeek={onWeek} defaultDay={data.defaultDay} schoolDayEnd={data.schoolDayEnd} />
             : !data.errorMessage && rooms.length === 0 && <p className="vp-empty">Für diese Woche liegen keine Plandaten vor.</p>}
         </>
       ) : (
         <>
           <section className="vp-card vp-plan-toolbar-card vp-free-room-hero">
-            <div className="vp-plan-toolbar-row">
-              <div className="vp-plan-toolbar-controls">
-                <div className="vp-room-mode-toggle" role="group" aria-label="Raumansicht">
-                  <button type="button" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Raumplan</button>
-                  <button type="button" className="is-active" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
-                </div>
-              </div>
-            </div>
             <div className="vp-free-room-head">
-              <div>
-                <p className="vp-eyebrow">Raumplan</p>
-                <h2>Freie Räume</h2>
-                <p className="vp-free-room-sub">Verfügbare Räume für Datum und Stunde.</p>
+              <p className="vp-eyebrow">Raumplan</p>
+              <h2>Freie Räume</h2>
+              <div className="vp-room-mode-toggle" role="group" aria-label="Raumansicht">
+                <button type="button" onClick={() => onQuery({ frei: null, datum: null, stunde: null })}>Raumplan</button>
+                <button type="button" className="is-active" onClick={() => onQuery({ frei: '1', datum: null, stunde: null })}>Freie Räume</button>
               </div>
             </div>
             <div className="vp-free-room-form">
@@ -2741,6 +2986,13 @@ function SubscriptionsView({
       setBusy(false);
     }
   };
+  const messageIsSuccess = message.includes('gespeichert') || message.includes('gesendet');
+  const renderMessage = (extraClass = '') => message ? (
+    <p className={`vp-feedback ${messageIsSuccess ? 'is-success' : 'is-error'}${extraClass ? ` ${extraClass}` : ''}`} role="status">
+      <span className="vp-feedback-icon" aria-hidden="true">{messageIsSuccess ? <Check /> : <X />}</span>
+      <span>{message}</span>
+    </p>
+  ) : null;
   const sendTest = async () => {
     setBusy(true);
     setMessage('');
@@ -2769,7 +3021,7 @@ function SubscriptionsView({
 
   return (
     <div className="vp-page-content vp-msg-page">
-      {message && <p className={message.includes('gespeichert') || message.includes('gesendet') ? 'vp-success' : 'vp-error'} role="status">{message}</p>}
+      {renderMessage()}
       {data.error && <p className="vp-error" role="alert">{data.error}</p>}
       <form className="vp-settings-form vp-desk-form" onSubmit={event => void submit(event)}>
         <input type="hidden" name="csrf_token" value={csrfToken} />
@@ -3075,6 +3327,7 @@ function SubscriptionsView({
                 </div>
               ))}
             </div>
+            {renderMessage('vmsg-feedback')}
             <a className="vmsg-big" href={`${data.ntfy.publicUrl.replace(/\/+$/, '')}/${encodeURIComponent(data.ntfy.topic)}`} target="_blank" rel="noreferrer">In ntfy abonnieren</a>
             <button type="button" className="vmsg-big alt" disabled={busy} onClick={() => void sendTest()}>Testbenachrichtigung senden</button>
           </section>

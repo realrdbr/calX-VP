@@ -11,6 +11,7 @@ import {
   adminModeCookie,
   adminModeTokenFromCookie,
   clearAdminModeCookie,
+  clearAdminPlanPresetCookie,
   createAdminModeToken,
   verifyAdminModeToken,
 } from './server/adminMode';
@@ -183,6 +184,9 @@ async function deleteNtfyReader(username: string) {
 }
 
 async function startServer() {
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Server] Unbehandelte Promise-Ablehnung:', reason);
+  });
   const app = express();
   await configureProxyTrust(app);
   app.disable('x-powered-by');
@@ -560,8 +564,12 @@ async function startServer() {
   const calendarEventsResponseCache = new Map<string, { body: string; etag: string; expiresAt: number }>();
   const CALENDAR_EVENTS_RESPONSE_TTL_MS = 15_000;
   const invalidateCalendarEventsResponseCache = (owner?: string) => {
-    if (owner) calendarEventsResponseCache.delete(owner.toLowerCase());
-    else calendarEventsResponseCache.clear();
+    if (owner) {
+      const prefix = owner.toLowerCase();
+      for (const key of [...calendarEventsResponseCache.keys()]) {
+        if (key === prefix || key.startsWith(`${prefix}:`)) calendarEventsResponseCache.delete(key);
+      }
+    } else calendarEventsResponseCache.clear();
   };
   const broadcastCalendarChange = (privateOwner?: string) => {
     invalidateCalendarEventsResponseCache(privateOwner);
@@ -606,58 +614,63 @@ async function startServer() {
   });
 
   app.post('/api/users/:username', requireAuth, async (req, res) => {
-    const username = (req.params.username as string || '').toLowerCase();
-    const authUser = (req as any).authenticatedUser;
+    try {
+      const username = (req.params.username as string || '').toLowerCase();
+      const authUser = (req as any).authenticatedUser;
 
-    if (authUser !== username) {
-      return res.status(403).json({ error: 'Sie dürfen nur Ihr eigenes Profil bearbeiten.' });
-    }
+      if (authUser !== username) {
+        return res.status(403).json({ error: 'Sie dürfen nur Ihr eigenes Profil bearbeiten.' });
+      }
 
-    const existing = await dbGetUser(username);
-    if (!existing) {
-      return res.status(404).json({ error: 'Benutzer nicht gefunden' });
-    }
+      const existing = await dbGetUser(username);
+      if (!existing) {
+        return res.status(404).json({ error: 'Benutzer nicht gefunden' });
+      }
 
-    const { preferences, courses, oldPin, newPin } = req.body;
+      const { preferences, courses, oldPin, newPin } = req.body;
 
-    let pinToSave: string | undefined = undefined;
-    if (newPin !== undefined) {
-      if (existing.pin && !existing.preferences?.forcePinChange) {
-        if (!oldPin || !verifyPin(oldPin, existing.pin)) {
-          return res.status(400).json({ error: 'Der aktuelle PIN ist falsch.' });
+      let pinToSave: string | undefined = undefined;
+      if (newPin !== undefined) {
+        if (existing.pin && !existing.preferences?.forcePinChange) {
+          if (!oldPin || !verifyPin(oldPin, existing.pin)) {
+            return res.status(400).json({ error: 'Der aktuelle PIN ist falsch.' });
+          }
         }
+        if (typeof newPin !== 'string' || !/^\d{4}$/.test(newPin)) {
+          return res.status(400).json({ error: 'Die neue PIN muss exakt vier Ziffern enthalten.' });
+        }
+        pinToSave = newPin;
       }
-      if (typeof newPin !== 'string' || !/^\d{4}$/.test(newPin)) {
-        return res.status(400).json({ error: 'Die neue PIN muss exakt vier Ziffern enthalten.' });
+
+      const sanitizedPreferences = preferences && typeof preferences === 'object' && !Array.isArray(preferences)
+        ? { ...preferences }
+        : preferences;
+      if (sanitizedPreferences && typeof sanitizedPreferences === 'object' && 'courseColors' in sanitizedPreferences) {
+        const rawCourseColors = (sanitizedPreferences as { courseColors?: unknown }).courseColors;
+        const courseColors = rawCourseColors && typeof rawCourseColors === 'object' && !Array.isArray(rawCourseColors)
+          ? Object.fromEntries(Object.entries(rawCourseColors as Record<string, unknown>).filter(([courseId, color]) =>
+            /^[A-Za-z0-9_-]{1,32}$/.test(courseId) && typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)))
+          : {};
+        (sanitizedPreferences as Record<string, unknown>).courseColors = courseColors;
       }
-      pinToSave = newPin;
-    }
+      const updated = await dbSaveUser(username, {
+        preferences: { ...existing.preferences, ...sanitizedPreferences, forcePinChange: pinToSave ? false : !!existing.preferences?.forcePinChange },
+        courses,
+        pin: pinToSave
+      });
+      if (Object.prototype.hasOwnProperty.call(req.body || {}, 'infoAcknowledged')) {
+        await dbSetInfoAcknowledged(username, !!req.body.infoAcknowledged);
+      }
 
-    const sanitizedPreferences = preferences && typeof preferences === 'object' && !Array.isArray(preferences)
-      ? { ...preferences }
-      : preferences;
-    if (sanitizedPreferences && typeof sanitizedPreferences === 'object' && 'courseColors' in sanitizedPreferences) {
-      const rawCourseColors = (sanitizedPreferences as { courseColors?: unknown }).courseColors;
-      const courseColors = rawCourseColors && typeof rawCourseColors === 'object' && !Array.isArray(rawCourseColors)
-        ? Object.fromEntries(Object.entries(rawCourseColors as Record<string, unknown>).filter(([courseId, color]) =>
-          /^[A-Za-z0-9_-]{1,32}$/.test(courseId) && typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)))
-        : {};
-      (sanitizedPreferences as Record<string, unknown>).courseColors = courseColors;
+      invalidateCalendarEventsResponseCache(username);
+      const token = await generateSessionToken(username);
+      res.setHeader('Set-Cookie', sessionCookies(token));
+      const currentUser = await dbGetUser(username);
+      res.json({ user: sanitizeUser({ ...updated, infoAcknowledged: !!currentUser?.infoAcknowledged }) });
+    } catch (error) {
+      console.error('[Settings] Speichern fehlgeschlagen:', error);
+      if (!res.headersSent) res.status(500).json({ error: 'Einstellungen konnten nicht gespeichert werden.' });
     }
-    const updated = await dbSaveUser(username, {
-      preferences: { ...existing.preferences, ...sanitizedPreferences, forcePinChange: pinToSave ? false : !!existing.preferences?.forcePinChange },
-      courses,
-      pin: pinToSave
-    });
-    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'infoAcknowledged')) {
-      await dbSetInfoAcknowledged(username, !!req.body.infoAcknowledged);
-    }
-
-    invalidateCalendarEventsResponseCache(username);
-    const token = await generateSessionToken(username);
-    res.setHeader('Set-Cookie', sessionCookies(token));
-    const currentUser = await dbGetUser(username);
-    res.json({ user: sanitizeUser({ ...updated, infoAcknowledged: !!currentUser?.infoAcknowledged }) });
   });
 
   app.post('/api/pin', requireAuth, async (req, res) => {
@@ -705,15 +718,23 @@ async function startServer() {
   app.get('/api/events', requireAuth, async (req, res) => {
     const username = String((req as any).authenticatedUser).toLowerCase();
     const now = Date.now();
-    let cached = calendarEventsResponseCache.get(username);
+    const user = await dbGetUser(username);
+    const modeToken = adminModeTokenFromCookie(req.headers.cookie);
+    const adminModeActive = Boolean(
+      modeToken
+      && await dbIsAdmin(username)
+      && verifyAdminModeToken(modeToken, username, process.env.APP_ENCRYPTION_KEY || '')
+    );
+    const showAllEvents = user?.status === 'ADMIN' || adminModeActive;
+    const cacheKey = `${username}:${showAllEvents ? 'all' : 'own'}`;
+    let cached = calendarEventsResponseCache.get(cacheKey);
     if (!cached || cached.expiresAt <= now) {
-      const [user, allEvents, privateData, completed] = await Promise.all([
-        dbGetUser(username),
+      const [allEvents, privateData, completed] = await Promise.all([
         dbGetEvents(false),
         dbGetPrivateCalendar(username),
         dbGetCompletedEventIds(username),
       ]);
-      const visibleCourses = user?.status === 'ADMIN' ? undefined : (user?.courses || []);
+      const visibleCourses = showAllEvents ? undefined : (user?.courses || []);
       const allowedCourses = visibleCourses ? new Set(visibleCourses.map(String)) : null;
       const visibleEvents = allowedCourses
         ? allEvents.filter(event => event.courseId === 'ALLGEMEIN' || allowedCourses.has(String(event.courseId)))
@@ -724,7 +745,7 @@ async function startServer() {
         etag: `"${crypto.createHash('sha1').update(body).digest('base64url')}"`,
         expiresAt: now + CALENDAR_EVENTS_RESPONSE_TTL_MS,
       };
-      calendarEventsResponseCache.set(username, cached);
+      calendarEventsResponseCache.set(cacheKey, cached);
       if (calendarEventsResponseCache.size > 500) {
         const oldest = calendarEventsResponseCache.keys().next().value;
         if (oldest !== undefined) calendarEventsResponseCache.delete(oldest);
@@ -912,6 +933,7 @@ async function startServer() {
     }
     adminElevations.set(currentUser, { tokenHash: adminSecretHash(adminToken), expiresAt });
     res.append('Set-Cookie', adminModeCookie(modeToken, cookieSecure));
+    res.append('Set-Cookie', clearAdminPlanPresetCookie(currentUser, cookieSecure));
     res.setHeader('Cache-Control', 'no-store');
     res.json({ adminToken, expiresIn: Math.ceil((expiresAt - now) / 1000), expiresAt });
   });
@@ -940,7 +962,7 @@ async function startServer() {
         currentUser = pathUsername.toLowerCase();
       }
       adminElevations.delete(currentUser);
-      res.setHeader('Set-Cookie', clearAdminModeCookie(cookieSecure));
+      res.setHeader('Set-Cookie', [clearAdminModeCookie(cookieSecure), clearAdminPlanPresetCookie(currentUser, cookieSecure)]);
       res.setHeader('Cache-Control', 'no-store');
       res.status(204).end();
     } catch (error) {

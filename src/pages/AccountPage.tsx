@@ -199,6 +199,13 @@ export default function AccountPage() {
     setVPDisplayPreferences(preferences.vpBlockMode ?? true, preferences.vpShowTimes ?? false);
     setThemeMode(preferences.themeMode || 'system');
     notifyCourseColorsChange(preferences.courseColors ?? {});
+    if (newCourses !== undefined) {
+      try {
+        window.sessionStorage.removeItem('calle.vp.payloads.v1');
+      } catch {
+        // Storage unavailable.
+      }
+    }
     notifyOverviewRefresh();
   };
 

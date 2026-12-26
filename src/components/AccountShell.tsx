@@ -10,7 +10,7 @@ import { exitAdminMode, fetchAdminMode, fetchCurrentSession, invalidateCurrentSe
 import BottomDock from './BottomDock';
 import DailyOverview from './DailyOverview';
 import LegalLinks from './LegalLinks';
-import { LogOut } from 'lucide-react';
+import { LogOut, Shield } from 'lucide-react';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -89,6 +89,10 @@ export default function AccountShell() {
   const vpActive = vpRoute && !notificationRoute;
   const ntfyActive = notificationRoute;
   const setActive = location.pathname.startsWith(settingsUrl) || location.pathname.startsWith(`/${encodedUsername}/admin`);
+  const vpWeekValue = vpRoute ? new URLSearchParams(location.search).get('woche') : null;
+  const vpWeekQuery = vpWeekValue ? `?woche=${encodeURIComponent(vpWeekValue)}` : '';
+  const vpClassesActive = location.pathname === `${vpUrl}plan`
+    || location.pathname.replace(/\/+$/, '') === vpUrl.replace(/\/+$/, '');
 
   useEffect(() => {
     let active = true;
@@ -343,9 +347,9 @@ export default function AccountShell() {
                 <CalleIcon name="plan" />Vertretungsplan
               </Link>
               <div className={`sub-nav ${vpActive || planHoverOpen ? 'open' : ''}`}>
-                <Link to={vpUrl} className={location.pathname === vpUrl || location.pathname === `${vpUrl}plan` ? 'on' : ''}>Klassen</Link>
-                <Link to={`${vpUrl}lehrer`} className={location.pathname.endsWith('/lehrer') ? 'on' : ''}>Lehrkräfte</Link>
-                <Link to={`${vpUrl}raeume`} className={location.pathname.endsWith('/raeume') ? 'on' : ''}>Räume</Link>
+                <Link to={`${vpUrl}${vpWeekQuery}`} className={vpClassesActive ? 'on' : ''}>Klassen</Link>
+                <Link to={`${vpUrl}lehrer${vpWeekQuery}`} className={location.pathname.endsWith('/lehrer') ? 'on' : ''}>Lehrkräfte</Link>
+                <Link to={`${vpUrl}raeume${vpWeekQuery}`} className={location.pathname.endsWith('/raeume') ? 'on' : ''}>Räume</Link>
               </div>
             </div>
           )}
@@ -367,6 +371,7 @@ export default function AccountShell() {
                 <Link to={settingsUrl} className={!location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'on' : ''}>Allgemein</Link>
                 <div className="admin-subnav-row">
                   <Link to={`/${encodedUsername}/admin`} className={`admin-subnav-link${location.pathname.startsWith(`/${encodedUsername}/admin`) ? ' on' : ''}`} title="Admin-Menü">
+                    <Shield aria-hidden="true" />
                     <span>Admin-Menü</span>
                     {adminModeActive && adminCountdownLabel && <small>{adminCountdownLabel}</small>}
                   </Link>

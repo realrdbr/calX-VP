@@ -22,6 +22,8 @@ import {
   adminModeTokenFromCookie,
   adminPasswordMatches,
   clearAdminModeCookie,
+  adminPlanPresetCookieName,
+  clearAdminPlanPresetCookie,
   createAdminModeToken,
   verifyAdminModeToken,
 } from '../adminMode.ts';
@@ -135,6 +137,7 @@ export interface VPPlan {
 export interface VPData {
   refreshSchoolWeeks?(): void | Promise<void>;
   schoolWeek?(week: Date): Date | Promise<Date>;
+  adjacentSchoolWeek?(week: Date, direction: -1 | 1): Date | Promise<Date>;
   getWeekPlansForPage(week: Date): MaybePromise<unknown>;
   getWeekVersion(plans: unknown): string;
   getSubjectCatalogPlans(): MaybePromise<unknown>;
@@ -179,12 +182,7 @@ export function parseFreeRoomHourEnds(value?: string): number[] {
   return minutes;
 }
 
-export function defaultFreeRoomSelection(
-  now: Date,
-  data: VPData,
-  hourEnds: readonly number[],
-  timeZone = 'Europe/Berlin',
-): FreeRoomSelection {
+function zonedDateAndMinute(now: Date, timeZone: string): { date: Date; minuteOfDay: number } {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone,
     year: 'numeric',
@@ -199,8 +197,36 @@ export function defaultFreeRoomSelection(
     if (!value) throw new RangeError(`Unable to resolve ${type} in timezone ${timeZone}.`);
     return Number(value);
   };
-  const date = new Date(part('year'), part('month') - 1, part('day'));
-  const minuteOfDay = part('hour') * 60 + part('minute');
+  return {
+    date: new Date(part('year'), part('month') - 1, part('day')),
+    minuteOfDay: part('hour') * 60 + part('minute'),
+  };
+}
+
+export function defaultVpTargetDate(
+  now: Date,
+  data: VPData,
+  hourEnds: readonly number[],
+  timeZone = 'Europe/Berlin',
+): Date {
+  const { date, minuteOfDay } = zonedDateAndMinute(now, timeZone);
+  const lastLessonEnd = hourEnds[hourEnds.length - 1] ?? 0;
+  if (minuteOfDay < lastLessonEnd && isInstructionalDate(date, data)) return date;
+  const nextDate = addDays(date, 1);
+  for (let offset = 0; offset < 370; offset += 1) {
+    if (isInstructionalDate(nextDate, data)) return nextDate;
+    nextDate.setDate(nextDate.getDate() + 1);
+  }
+  return addDays(date, 1);
+}
+
+export function defaultFreeRoomSelection(
+  now: Date,
+  data: VPData,
+  hourEnds: readonly number[],
+  timeZone = 'Europe/Berlin',
+): FreeRoomSelection {
+  const { date, minuteOfDay } = zonedDateAndMinute(now, timeZone);
   const hourIndex = hourEnds.findIndex((end) => minuteOfDay < end);
   if (hourIndex >= 0 && isInstructionalDate(date, data)) return { date, hour: hourIndex + 1 };
 
@@ -480,17 +506,28 @@ function defaultSchoolWeekStart(now = new Date()): Date {
   return current;
 }
 
-function defaultInstructionalWeekStart(data: VPData, now = new Date()): Date {
-  const firstDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  for (let offset = 0; offset < 370; offset += 1) {
-    const candidate = addDays(firstDay, offset);
-    if (isInstructionalDate(candidate, data)) {
-      const monday = new Date(candidate.getFullYear(), candidate.getMonth(), candidate.getDate());
-      monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-      return monday;
-    }
-  }
-  return defaultSchoolWeekStart(now);
+function defaultInstructionalWeekStart(
+  data: VPData,
+  now = new Date(),
+  hourEnds: readonly number[] = parseFreeRoomHourEnds(undefined),
+  timeZone = 'Europe/Berlin',
+): Date {
+  const target = defaultVpTargetDate(now, data, hourEnds, timeZone);
+  const monday = new Date(target.getFullYear(), target.getMonth(), target.getDate());
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  return monday;
+}
+
+function formatMinuteOfDay(minutes: number): string {
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+async function adjacentWeeks(data: VPData, week: Date): Promise<{ previousWeek: string; nextWeek: string }> {
+  const [previous, next] = await Promise.all([
+    data.adjacentSchoolWeek ? data.adjacentSchoolWeek(week, -1) : addDays(week, -7),
+    data.adjacentSchoolWeek ? data.adjacentSchoolWeek(week, 1) : addDays(week, 7),
+  ]);
+  return { previousWeek: formatWeek(previous), nextWeek: formatWeek(next) };
 }
 
 function addDays(date: Date, days: number): Date {
@@ -1125,6 +1162,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
   const { store, pages, data, notifier } = dependencies;
   const env = dependencies.env ?? process.env;
   const freeRoomHourEnds = parseFreeRoomHourEnds(env.FREE_ROOM_HOUR_ENDS);
+  const timeZone = env.APP_TIMEZONE || 'Europe/Berlin';
+  const schoolDayEnd = formatMinuteOfDay(freeRoomHourEnds[freeRoomHourEnds.length - 1] ?? 0);
+  const vpDayDefaults = () => ({
+    defaultDay: formatLocalDate(defaultVpTargetDate(new Date(), data, freeRoomHourEnds, timeZone)),
+    schoolDayEnd,
+  });
   const roomCategories = roomCategorySetsFromEnv(env);
   const rootDir = dependencies.rootDir ?? process.cwd();
   const basePath = dependencies.basePath?.replace(/\/+$/, '') ?? '';
@@ -1212,6 +1255,16 @@ export function createVpApp(dependencies: VPDependencies): Express {
     }
     const blockMode = session.user.vp_block_mode ?? true;
     const headers: string[] = [];
+    if (selectedClass && availableClassNames.length > 0 && !availableClassNames.includes(selectedClass)) {
+      if (!explicitClass && cookies[classCookie]) headers.push(makeCookie(classCookie, '', { maxAge: 0 }));
+      selectedClass = null;
+      if (session) {
+        try {
+          selectedClass = resolveInitialClass(session.user.class_name, availableClassNames);
+          initialClassResolved = selectedClass !== null;
+        } catch { selectedClass = null; }
+      }
+    }
     if (first(query, 'klasse_clear') === '1') {
       headers.push(
         makeCookie(classCookie, '', { maxAge: 0 }),
@@ -1222,25 +1275,29 @@ export function createVpApp(dependencies: VPDependencies): Express {
     }
 
     const adminFlags = session ? await getAdminFlags(request, session) : { is_admin: false, admin_mode: false };
-    const savedFilters = session && !adminFlags.admin_mode
-      ? await store.getSavedPlanFilters(session.user.id)
-      : [];
+    const adminMode = adminFlags.admin_mode;
+    const savedFilters = session ? await store.getSavedPlanFilters(session.user.id) : [];
     const presetCookie = session ? selectedPlanPresetCookieName(session.user.username) : null;
+    const adminPresetCookie = session ? adminPlanPresetCookieName(session.user.username) : null;
+    const activePresetCookie = adminMode ? adminPresetCookie : presetCookie;
     const manualFilterQuery = Object.hasOwn(query, 'fach') || Object.hasOwn(query, 'fach_clear');
-    const savedPresetName = session && presetCookie && !adminFlags.admin_mode ? cookies[presetCookie] : undefined;
+    const savedPresetName = session && activePresetCookie
+      ? (adminMode && !cookies[activePresetCookie] ? ALL_PLAN_PRESET_NAME : cookies[activePresetCookie])
+      : undefined;
     let activePreset: SavedPlanFilter | null = null;
     let allCoursesPreset = false;
-    if (savedPresetName === ALL_PLAN_PRESET_NAME && presetCookie) {
+    if (savedPresetName === ALL_PLAN_PRESET_NAME && activePresetCookie) {
       const allCookieClass = explicitClass ?? cookies[classCookie] ?? selectedClass;
       if (allCookieClass && availableClassNames.includes(allCookieClass)) {
         selectedClass = allCookieClass;
         allCoursesPreset = true;
-        headers.push(makeCookie(presetCookie, ALL_PLAN_PRESET_NAME));
+        headers.push(makeCookie(activePresetCookie, ALL_PLAN_PRESET_NAME));
         headers.push(makeCookie(classCookie, allCookieClass));
       } else {
-        headers.push(makeCookie(presetCookie, '', { maxAge: 0 }));
+        allCoursesPreset = adminMode;
+        headers.push(makeCookie(activePresetCookie, '', { maxAge: 0 }));
       }
-    } else if (savedPresetName && presetCookie) {
+    } else if (!(adminMode && savedPresetName === ADMIN_STANDARD_PLAN_PRESET_NAME) && savedPresetName && activePresetCookie) {
       const candidate = savedFilters.find((filter) => filter.name.toLocaleLowerCase('de') === savedPresetName.toLocaleLowerCase('de'));
       const presetOptions = candidate ? data.subjectOptions(catalogPlans, candidate.class_name) : [];
       const presetOptionKeys = new Set(presetOptions.map((option) => option.key));
@@ -1250,10 +1307,10 @@ export function createVpApp(dependencies: VPDependencies): Express {
         && candidate.subject_keys.every((key) => presetOptionKeys.has(key))) {
         activePreset = candidate;
         selectedClass = candidate.class_name;
-        headers.push(makeCookie(presetCookie, candidate.name));
+        headers.push(makeCookie(activePresetCookie, candidate.name));
         if (selectedClass) headers.push(makeCookie(classCookie, selectedClass));
       } else {
-        headers.push(makeCookie(presetCookie, '', { maxAge: 0 }));
+        headers.push(makeCookie(activePresetCookie, '', { maxAge: 0 }));
         if (!manualFilterQuery) {
           const fallbackSubjectClass = candidate?.class_name ?? selectedClass;
           if (fallbackSubjectClass) {
@@ -1288,16 +1345,21 @@ export function createVpApp(dependencies: VPDependencies): Express {
         }
       }
       const fromQuery = queryValues(query, 'fach');
-      selectedSubjects.push(...(fromQuery.length ? fromQuery : splitCookieList(cookies[subjectCookie!])));
-      if (!selectedSubjects.length) {
-        const options = currentOptions;
-        const labelsByKey = new Map(options.map((option) => [option.key, option.label]));
+      const validLabels = new Set(currentOptions.map((option) => option.label));
+      if (fromQuery.length) {
+        selectedSubjects.push(...fromQuery.filter((label) => validLabels.has(label)));
+      } else {
+        // For signed-in users the stored selection (or the calendar courses, if
+        // no VP selection was saved yet) is authoritative. The legacy
+        // selected_subjects cookie can be stale, for example after courses were
+        // changed in the settings, and would otherwise hide every lesson.
+        const labelsByKey = new Map(currentOptions.map((option) => [option.key, option.label]));
         let selectedKeys: Set<string>;
         if (hasStored) selectedKeys = new Set([...(stored[selectedClass] ?? [])].filter((key) => labelsByKey.has(key)));
         else selectedKeys = new Set([...(await store.getCalendarCourseIds(session.user.username))].map(data.subjectKey));
-        if (hasStored && options.length) {
+        if (hasStored && currentOptions.length) {
           const previous = stored[selectedClass] ?? new Set<string>();
-          if (selectedKeys.size !== previous.size) {
+          if (selectedKeys.size !== previous.size || [...selectedKeys].some((key) => !previous.has(key))) {
             stored[selectedClass] = selectedKeys;
             await store.replaceSubjects(session.user.id, stored);
           }
@@ -1309,7 +1371,9 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
     } else if (selectedClass && catalogPlans !== undefined) {
       const fromQuery = queryValues(query, 'fach');
-      selectedSubjects.push(...(fromQuery.length ? fromQuery : splitCookieList(cookies[subjectCookie!])));
+      const validLabels = new Set(data.subjectOptions(catalogPlans, selectedClass).map((option) => option.label));
+      const cookieLabels = splitCookieList(cookies[subjectCookie!]).filter((label) => validLabels.has(label));
+      selectedSubjects.push(...(fromQuery.length ? fromQuery.filter((label) => validLabels.has(label)) : cookieLabels));
     }
 
     if (first(query, 'fach_clear') === '1') {
@@ -1342,6 +1406,14 @@ export function createVpApp(dependencies: VPDependencies): Express {
         return;
       }
     }
+    if (session && subjectCookie && selectedClass && !manualFilterQuery) {
+      const cookieValue = selectedSubjects.length ? joinCookieList(selectedSubjects) : '';
+      if ((cookies[subjectCookie] ?? '') !== cookieValue) {
+        headers.push(selectedSubjects.length
+          ? makeCookie(subjectCookie, cookieValue)
+          : makeCookie(subjectCookie, '', { maxAge: 0 }));
+      }
+    }
 
     const selectedSubjectKeys = selectedClass
       ? data.subjectOptions(catalogPlans, selectedClass)
@@ -1356,7 +1428,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       : null;
     const activeFilterName = activePreset?.name ?? (allCoursesPreset ? null : matchingFilterName);
     const renderOptions: PlanPageOptions = {
-      filters_active: !adminFlags.admin_mode && !allCoursesPreset,
+      filters_active: !allCoursesPreset,
       block_mode: blockMode,
       logout_csrf_token: session?.csrf_token,
       ...(session ? userNavFlags(session) : {}),
@@ -1365,7 +1437,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       selected_subject_keys: selectedSubjectKeys,
       saved_filters: savedFilters,
       active_filter_name: activeFilterName,
-      show_filter_presets: Boolean(session && !adminFlags.admin_mode),
+      show_filter_presets: Boolean(session),
       data: {
         weekPlans: pageData.weekPlans,
         cataloguePlans: Array.isArray(catalogPlans) ? catalogPlans : [],
@@ -1386,6 +1458,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const version = data.getWeekVersion(pageData.weekPlans);
       jsonResponse(response, {
         selectedDate: formatWeek(selectedDate),
+        ...await adjacentWeeks(data, selectedDate),
+        ...vpDayDefaults(),
         selectedClass,
         selectedSubjects,
         selectedSubjectKeys,
@@ -1393,6 +1467,9 @@ export function createVpApp(dependencies: VPDependencies): Express {
         activePresetName: activePreset?.name ?? (allCoursesPreset ? ALL_PLAN_PRESET_NAME : null),
         availableClasses,
         subjectOptions: selectedClass ? data.subjectOptions(catalogPlans, selectedClass) : [],
+        subjectOptionsByClass: Object.fromEntries(
+          availableClassNames.map(name => [name, data.subjectOptions(catalogPlans, name)]),
+        ),
         weekPlans: jsonSafe(shapeClassWeekPlans(pageData.weekPlans, selectedClass)),
         version,
         filtersActive: renderOptions.filters_active,
@@ -1705,7 +1782,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         await data.refreshSchoolWeeks?.();
         if (data.schoolWeek) {
           const weekValue = first(query, 'woche');
-          const requested = weekValue ? parseWeek(weekValue) : defaultInstructionalWeekStart(data);
+          const requested = weekValue ? parseWeek(weekValue) : defaultInstructionalWeekStart(data, new Date(), freeRoomHourEnds, timeZone);
           query.woche = [formatWeek(await data.schoolWeek(requested))];
         }
       }
@@ -1775,7 +1852,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
       if (first(query, 'frei') !== '1' && !Object.hasOwn(query, 'datum') && data.schoolWeek) {
         const weekValue = first(query, 'woche');
-        const requested = weekValue ? parseWeek(weekValue) : defaultInstructionalWeekStart(data);
+        const requested = weekValue ? parseWeek(weekValue) : defaultInstructionalWeekStart(data, new Date(), freeRoomHourEnds, timeZone);
         const available = await data.schoolWeek(requested);
         if (available.getTime() !== requested.getTime()) {
           const target = { ...query, woche: [formatWeek(available)] };
@@ -1851,6 +1928,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
         if (asJson) {
           jsonResponse(response, {
             date: formatWeek(week),
+            ...await adjacentWeeks(data, week),
+            ...vpDayDefaults(),
             room,
             blockMode,
             weekPlans: jsonSafe(pageData.weekPlans),
@@ -1881,6 +1960,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
         const effectiveRoom = room ?? availableRoomList[0] ?? null;
         jsonResponse(response, {
           date: formatWeek(week),
+          ...await adjacentWeeks(data, week),
+          ...vpDayDefaults(),
           room: effectiveRoom,
           blockMode,
           availableRooms: availableRoomList,
@@ -2039,6 +2120,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
       if (asJson) {
         jsonResponse(response, {
           date: formatWeek(week),
+          ...await adjacentWeeks(data, week),
+          ...vpDayDefaults(),
           teacher,
           blockMode,
           weekPlans: jsonSafe(pageData.weekPlans),
@@ -2076,6 +2159,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const effectiveTeacher = teacher ?? availableTeachers[0] ?? null;
       jsonResponse(response, {
         date: formatWeek(week),
+        ...await adjacentWeeks(data, week),
+        ...vpDayDefaults(),
         teacher: effectiveTeacher,
         blockMode,
         weekPlans: jsonSafe(shapeTeacherWeekPlans(pageData.weekPlans)),
@@ -2474,11 +2559,17 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
       failedAdminUnlocks.delete(attemptKey);
       const { token } = createAdminModeToken(session.user.username, env.APP_ENCRYPTION_KEY);
-      redirect(response, '/', [adminModeCookie(token, cookieSecure(env))]);
+      redirect(response, '/', [
+        adminModeCookie(token, cookieSecure(env)),
+        clearAdminPlanPresetCookie(session.user.username, cookieSecure(env)),
+      ]);
       return;
     }
     if (pathname === '/admin-mode/exit') {
-      redirect(response, '/', [clearAdminModeCookie(cookieSecure(env))]);
+      redirect(response, '/', [
+        clearAdminModeCookie(cookieSecure(env)),
+        clearAdminPlanPresetCookie(session.user.username, cookieSecure(env)),
+      ]);
       return;
     }
     if (pathname === '/logout') {
@@ -2610,6 +2701,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const availableClasses = new Set(data.availableClasses(catalog));
       const userKey = session.user.username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user';
       const presetCookie = selectedPlanPresetCookieName(session.user.username);
+      const adminFlags = await getAdminFlags(request, session);
+      const adminMode = adminFlags.admin_mode;
+      const activePresetCookie = adminMode ? adminPlanPresetCookieName(session.user.username) : presetCookie;
+      const activePresetSetCookie = (value: string) => adminMode
+        ? makeCookie(adminPlanPresetCookieName(session.user.username), value)
+        : makeCookie(presetCookie, value);
       const classCookie = `selected_class_${userKey}`;
       const subjectCookieFor = (name: string) => `selected_subjects_${name.replace(/[^\p{L}\p{N}_-]/gu, '')}`;
       const serializeFilters = (filters: readonly SavedPlanFilter[]) => filters.map(filter => ({ name: filter.name, class_name: filter.class_name, subject_keys: [...filter.subject_keys] }));
@@ -2647,7 +2744,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           savedFilters: serializeFilters(updated),
           filtersActive: true,
         }, 200, [
-          makeCookie(presetCookie, finalName),
+          activePresetSetCookie(finalName),
           makeCookie(classCookie, className),
           makeCookie('selected_class', className),
           makeCookie(subjectCookieFor(className), joinCookieList(selectedSubjects)),
@@ -2690,11 +2787,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
         const updated = await store.getSavedPlanFilters(session.user.id);
         const optionsByKey = new Map(data.subjectOptions(catalog, className).map(option => [option.key, option.label]));
         const selectedSubjects = subjectKeys.flatMap(key => optionsByKey.has(key) ? [optionsByKey.get(key)!] : []);
-        const activeCookieName = presetCookie ? parseCookies(request.headers.cookie)[presetCookie] : undefined;
+        const activeCookieValue = parseCookies(request.headers.cookie)[activePresetCookie];
+        const isActivePreset = Boolean(activeCookieValue && activeCookieValue.toLocaleLowerCase('de') === originalName.toLocaleLowerCase('de'));
         const headersOut: string[] = [];
-        if (activeCookieName && activeCookieName.toLocaleLowerCase('de') === originalName.toLocaleLowerCase('de')) {
+        if (isActivePreset) {
           headersOut.push(
-            makeCookie(presetCookie!, presetName),
+            activePresetSetCookie(presetName),
             makeCookie(classCookie, className),
             makeCookie('selected_class', className),
             makeCookie(subjectCookieFor(className), joinCookieList(selectedSubjects)),
@@ -2703,6 +2801,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
         jsonResponse(response, {
           ok: true,
           savedFilters: serializeFilters(updated),
+          ...(isActivePreset ? {
+            activePresetName: presetName,
+            selectedClass: className,
+            selectedSubjects,
+            filtersActive: true,
+          } : {}),
         }, 200, headersOut);
         return;
       }
@@ -2715,11 +2819,19 @@ export function createVpApp(dependencies: VPDependencies): Express {
         const existing = saved.find(filter => filter.name.toLocaleLowerCase('de') === presetName.toLocaleLowerCase('de'));
         if (existing) await store.deletePlanFilter(session.user.id, existing.name);
         const updated = await store.getSavedPlanFilters(session.user.id);
-        const cookiesToSet = [makeCookie(presetCookie, '', { maxAge: 0 })];
-        if (existing) cookiesToSet.push(makeCookie(subjectCookieFor(existing.class_name), '', { maxAge: 0 }));
+        const currentPresetCookie = parseCookies(request.headers.cookie)[activePresetCookie];
+        const deletedActivePreset = Boolean(existing && currentPresetCookie
+          && currentPresetCookie.toLocaleLowerCase('de') === existing.name.toLocaleLowerCase('de'));
+        const cookiesToSet: string[] = [];
+        if (deletedActivePreset && existing) {
+          cookiesToSet.push(adminMode
+            ? clearAdminPlanPresetCookie(session.user.username, cookieSecure(env))
+            : makeCookie(presetCookie, '', { maxAge: 0 }));
+          cookiesToSet.push(makeCookie(subjectCookieFor(existing.class_name), '', { maxAge: 0 }));
+        }
         jsonResponse(response, {
           ok: true,
-          activePresetName: null,
+          activePresetName: deletedActivePreset || currentPresetCookie === ADMIN_STANDARD_PLAN_PRESET_NAME ? null : currentPresetCookie ?? null,
           savedFilters: serializeFilters(updated),
           filtersActive: true,
         }, 200, cookiesToSet);
@@ -2747,7 +2859,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
             savedFilters: serializeFilters(await store.getSavedPlanFilters(session.user.id)),
             filtersActive: false,
           }, 200, [
-            makeCookie(presetCookie, ALL_PLAN_PRESET_NAME),
+            activePresetSetCookie(ALL_PLAN_PRESET_NAME),
             makeCookie(classCookie, targetClass),
             makeCookie('selected_class', targetClass),
             makeCookie(subjectCookieFor(targetClass), joinCookieList(selectedSubjects)),
@@ -2778,7 +2890,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           savedFilters: serializeFilters(await store.getSavedPlanFilters(session.user.id)),
           filtersActive: true,
         }, 200, [
-          makeCookie(presetCookie, saved.name),
+          activePresetSetCookie(saved.name),
           makeCookie(classCookie, saved.class_name),
           makeCookie('selected_class', saved.class_name),
           makeCookie(subjectCookieFor(saved.class_name), joinCookieList(selectedSubjects)),
@@ -2802,7 +2914,9 @@ export function createVpApp(dependencies: VPDependencies): Express {
           savedFilters: serializeFilters(await store.getSavedPlanFilters(session.user.id)),
           filtersActive: true,
         }, 200, [
-          makeCookie(presetCookie, '', { maxAge: 0 }),
+          adminMode
+            ? makeCookie(adminPlanPresetCookieName(session.user.username), ADMIN_STANDARD_PLAN_PRESET_NAME)
+            : makeCookie(presetCookie, '', { maxAge: 0 }),
           makeCookie(classCookie, targetClass),
           makeCookie('selected_class', targetClass),
           makeCookie(subjectCookieFor(targetClass), joinCookieList(selectedSubjects)),
@@ -3011,6 +3125,7 @@ function selectedClassCookieName(username: string): string {
 }
 
 const ALL_PLAN_PRESET_NAME = '__all__';
+const ADMIN_STANDARD_PLAN_PRESET_NAME = '__admin_standard__';
 
 function selectedPlanPresetCookieName(username: string): string {
   return `selected_plan_preset_${username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user'}`;

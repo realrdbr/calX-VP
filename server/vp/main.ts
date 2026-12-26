@@ -275,6 +275,7 @@ function createDataAdapter(service: PlanDataService, env: NodeJS.ProcessEnv): VP
   return {
     refreshSchoolWeeks: backgroundSchoolRefresh,
     schoolWeek: date => asDate(school_week(dateIso(date))),
+    adjacentSchoolWeek: (date, direction) => asDate(adjacent_school_week(dateIso(date), direction)),
     getWeekPlansForPage: getWeek,
     getWeekVersion: plans => getWeekVersion(weekPlans(plans)),
     getSubjectCatalogPlans: getCatalog,

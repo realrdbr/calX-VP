@@ -787,7 +787,7 @@ export async function dbSaveUser(username: string, data: { courses?: string[]; p
           await connection.query('DELETE FROM vp_user_subject_selections WHERE user_id = ?', [vpUser.id]);
           for (const courseId of courses) {
             await connection.query(
-              'INSERT INTO vp_user_subject_selections(user_id, class_name, subject_key) VALUES (?, ?, ?)',
+              'INSERT IGNORE INTO vp_user_subject_selections(user_id, class_name, subject_key) VALUES (?, ?, ?)',
               [vpUser.id, vpUser.class_name, `subject:${courseId}`]
             );
           }

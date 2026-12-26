@@ -642,6 +642,14 @@ export class AccountStore {
         await connection.query('SET FOREIGN_KEY_CHECKS=1');
       }
     }
+    // Subject keys differ by case (for example "DE1" and "de1"), so this
+    // column must compare case-sensitively in existing installations too.
+    const subjectKeyColumns = await connection.query(
+      "SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='vp_user_subject_selections' AND COLUMN_NAME='subject_key'",
+    );
+    if (subjectKeyColumns.rows.length && asString(subjectKeyColumns.rows[0].COLLATION_NAME) !== 'utf8mb4_bin') {
+      await connection.query('ALTER TABLE vp_user_subject_selections MODIFY subject_key VARCHAR(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL');
+    }
     const oldFilterSlots = await connection.query("SHOW TABLES LIKE 'vp_user_saved_plan_filters'");
     if (oldFilterSlots.rows.length) {
       await connection.query(`INSERT IGNORE INTO vp_user_named_plan_filters(user_id,name,class_name,subject_keys_json)

@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import {
   createVpApp,
   defaultFreeRoomSelection,
+  defaultVpTargetDate,
   parseFreeRoomHourEnds,
   startVpServer,
   type VPDependencies,
@@ -177,6 +178,155 @@ test('React plan API serializes Map and Date values and preserves selected class
     assert.equal(payload.selectedClass, '10a');
     assert.equal(payload.version, 'react-plan-version');
     assert.equal(payload.weekPlans['2026-01-05']?.datum, '2026-01-05T00:00:00.000Z');
+  });
+});
+
+test('React plan API uses stored subject selections over a stale subject cookie', async () => {
+  const deps = dependencies();
+  deps.data.loadPlanPageData = async () => ({
+    weekPlans: new Map([['2026-01-05', {
+      klassen: {
+        '10a': { stunden: { 1: [{ fach: 'Mathe', lehrer: ['AB'], klassen: ['10a'] }] } },
+      },
+    }]]),
+    cataloguePlans: [],
+  });
+  deps.data.availableClasses = () => ['10a'];
+  deps.data.subjectOptions = () => [
+    { key: 'subject:MA', label: 'Mathe' },
+    { key: 'subject:DE', label: 'Deutsch' },
+  ];
+  deps.store.getSubjectSelections = async () => [{ '10a': new Set(['subject:MA']) }, true];
+
+  await withDependencies(deps, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/react/plan?woche=2026-W02`, {
+      headers: { Cookie: 'calle_session=valid-session; selected_subjects_10a=Garbage%20%28Test%29' },
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('set-cookie') ?? '', /selected_subjects_10a=Mathe/);
+    const payload = await response.json() as {
+      selectedSubjects: string[];
+      selectedSubjectKeys: string[];
+      filtersActive: boolean;
+    };
+    assert.deepEqual(payload.selectedSubjects, ['Mathe']);
+    assert.deepEqual(payload.selectedSubjectKeys, ['subject:MA']);
+    assert.equal(payload.filtersActive, true);
+  });
+});
+
+test('React plan API ignores an unknown class cookie and falls back to the user class', async () => {
+  const deps = dependencies();
+  deps.data.loadPlanPageData = async () => ({
+    weekPlans: new Map([['2026-01-05', {
+      klassen: {
+        '10a': { stunden: { 1: [{ fach: 'Mathe', lehrer: ['AB'], klassen: ['10a'] }] } },
+      },
+    }]]),
+    cataloguePlans: [],
+  });
+  deps.data.availableClasses = () => ['10a'];
+
+  await withDependencies(deps, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/react/plan?woche=2026-W02`, {
+      headers: { Cookie: 'calle_session=valid-session; selected_class_student=Garbage' },
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('set-cookie') ?? '', /selected_class_student=10a/);
+    const payload = await response.json() as {
+      selectedClass: string;
+      weekPlans: Record<string, { klassen?: Record<string, unknown> }>;
+    };
+    assert.equal(payload.selectedClass, '10a');
+    assert.ok(payload.weekPlans['2026-01-05']?.klassen?.['10a']);
+  });
+});
+
+test('React preset updates only refresh the selected subjects of the active preset', async () => {
+  const presets: Array<{ name: string; class_name: string; subject_keys: string[] }> = [
+    { name: 'Mathe', class_name: '10a', subject_keys: ['subject:MA'] },
+    { name: 'Deutsch', class_name: '10a', subject_keys: [] },
+  ];
+  const deps = dependencies();
+  deps.store.getSavedPlanFilters = async () => presets;
+  deps.store.savePlanFilter = async (_userId, filter) => {
+    const index = presets.findIndex(saved => saved.name === filter.name);
+    if (index >= 0) presets[index] = { ...filter, subject_keys: [...filter.subject_keys] };
+    else presets.push({ ...filter, subject_keys: [...filter.subject_keys] });
+  };
+  deps.store.deletePlanFilter = async (_userId, name) => {
+    const index = presets.findIndex(saved => saved.name === name);
+    if (index >= 0) presets.splice(index, 1);
+  };
+  deps.data.availableClasses = () => ['10a'];
+  deps.data.subjectOptions = () => [
+    { key: 'subject:MA', label: 'Mathe' },
+    { key: 'subject:DE', label: 'Deutsch' },
+  ];
+  await withDependencies(deps, async (baseUrl) => {
+    const post = (body: URLSearchParams, cookie = 'calle_session=valid-session; selected_plan_preset_student=Mathe') => fetch(`${baseUrl}/api/react/filter-preset`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    const activeUpdate = await post(new URLSearchParams({
+      csrf_token: 'csrf-token',
+      intent: 'update',
+      preset_name: 'Mathe',
+      original_name: 'Mathe',
+      class_name: '10a',
+      subject_key: 'subject:DE',
+    }));
+    assert.equal(activeUpdate.status, 200);
+    const activePayload = await activeUpdate.json() as {
+      activePresetName?: string;
+      selectedSubjects?: string[];
+      savedFilters: Array<{ name: string; subject_keys: string[] }>;
+    };
+    assert.equal(activePayload.activePresetName, 'Mathe');
+    assert.deepEqual(activePayload.selectedSubjects, ['Deutsch']);
+    assert.deepEqual(activePayload.savedFilters.find(filter => filter.name === 'Mathe')?.subject_keys, ['subject:DE']);
+
+    const inactiveUpdate = await post(new URLSearchParams({
+      csrf_token: 'csrf-token',
+      intent: 'update',
+      preset_name: 'Deutsch',
+      original_name: 'Deutsch',
+      class_name: '10a',
+      subject_key: 'subject:DE',
+    }));
+    assert.equal(inactiveUpdate.status, 200);
+    const inactivePayload = await inactiveUpdate.json() as { activePresetName?: string; selectedSubjects?: string[] };
+    assert.equal(inactivePayload.activePresetName, undefined);
+    assert.equal(inactivePayload.selectedSubjects, undefined);
+  });
+});
+
+test('React plan, teacher and room APIs expose adjacent school weeks for navigation', async () => {
+  const deps = dependencies();
+  deps.data.schoolWeek = async date => date;
+  deps.data.adjacentSchoolWeek = async (_date, direction) => (
+    direction < 0 ? new Date(2026, 11, 21) : new Date(2027, 0, 11)
+  );
+  deps.data.loadPlanPageData = async () => ({ weekPlans: new Map(), cataloguePlans: [] });
+  deps.data.loadTeacherPageData = async () => ({ weekPlans: new Map(), nextWeekPlans: new Map(), cataloguePlans: [] });
+  deps.data.loadRoomSchedulePageData = async () => ({
+    weekPlans: new Map(),
+    nextWeekPlans: new Map(),
+    officialWeeklyPlans: [],
+    subjectCatalogPlans: [],
+  });
+
+  await withDependencies(deps, async (baseUrl) => {
+    for (const path of ['/api/react/plan', '/api/react/teacher', '/api/react/rooms']) {
+      const response = await fetch(`${baseUrl}${path}?woche=2027-W01`, {
+        headers: { Cookie: 'calle_session=valid-session' },
+      });
+      assert.equal(response.status, 200);
+      const payload = await response.json() as { previousWeek?: string; nextWeek?: string };
+      assert.equal(payload.previousWeek, '2026-W52');
+      assert.equal(payload.nextWeek, '2027-W02');
+    }
   });
 });
 
@@ -679,6 +829,27 @@ test('free-room hour defaults follow configured periods and skip weekends and kn
     assert.equal(weekend.date.getDate(), 21);
     assert.equal(weekend.hour, 1);
     assert.throws(() => parseFreeRoomHourEnds('08:30,09:15'), /eight HH:MM times/);
+  } finally {
+    if (previousTimezone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimezone;
+  }
+});
+
+test('VP default day uses today before the configured lesson end and the next school day after it', () => {
+  const previousTimezone = process.env.TZ;
+  process.env.TZ = 'Europe/Berlin';
+  try {
+    const data = dependencies().data;
+    const hourEnds = parseFreeRoomHourEnds('08:30,09:15,10:20,11:05,12:35,13:20,14:30,15:15');
+    const beforeEnd = defaultVpTargetDate(new Date('2026-09-14T12:00:00Z'), data, hourEnds);
+    assert.equal(beforeEnd.getDate(), 14);
+    const afterEnd = defaultVpTargetDate(new Date('2026-09-14T13:20:00Z'), data, hourEnds);
+    assert.equal(afterEnd.getDate(), 15);
+    data.getKnownFreeSchoolDates = () => new Set(['2026-09-15']);
+    const afterEndWithFreeNextDay = defaultVpTargetDate(new Date('2026-09-14T13:20:00Z'), data, hourEnds);
+    assert.equal(afterEndWithFreeNextDay.getDate(), 16);
+    const weekend = defaultVpTargetDate(new Date('2026-09-19T07:00:00Z'), data, hourEnds);
+    assert.equal(weekend.getDate(), 21);
   } finally {
     if (previousTimezone === undefined) delete process.env.TZ;
     else process.env.TZ = previousTimezone;
