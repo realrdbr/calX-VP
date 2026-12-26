@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES } from '../types';
 import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
-import { X, Trash2, Plus, Search, RotateCcw } from 'lucide-react';
+import { X, Trash2, Plus, Search, RotateCcw, Sparkles } from 'lucide-react';
 import LegalLinks from './LegalLinks';
 import CalleIcon from './CalleIcon';
 
@@ -10,6 +10,7 @@ interface Props {
   onClose: () => void;
   display?: 'modal' | 'page';
   onLogout?: () => void;
+  onStartTour?: () => void;
   onThemeModeChange?: (themeMode: 'system' | 'light' | 'dark') => void;
   onAccentColorChange?: (color: string) => void;
   preferences: UserPreferences;
@@ -35,6 +36,7 @@ export default function SettingsModal({
   onClose,
   display = 'modal',
   onLogout,
+  onStartTour,
   onThemeModeChange,
   onAccentColorChange,
   preferences,
@@ -538,6 +540,18 @@ export default function SettingsModal({
           </div>
         </div>
 
+        {onStartTour && (
+          <>
+            <h2 className="opt-heading">Einführung</h2>
+            <div className="opt-group">
+              <button type="button" className="opt-row opt-chev" onClick={() => onStartTour()}>
+                Einführung starten
+                <small>Kurze interaktive Tour</small>
+              </button>
+            </div>
+          </>
+        )}
+
         <footer className="calle-set-foot">
           <LegalLinks themeMode={isDark ? 'dark' : 'light'} />
         </footer>
@@ -757,6 +771,17 @@ export default function SettingsModal({
                   </label>
                 </div>
               </section>
+
+              {onStartTour && (
+                <section className="opt-desk-card">
+                  <h2>Einführung</h2>
+                  <p className="opt-desk-hint">Kurze interaktive Tour durch calle.</p>
+                  <button type="button" className="opt-desk-btn is-acc opt-desk-tour-btn" onClick={() => onStartTour()}>
+                    <Sparkles aria-hidden="true" />
+                    <span>Einführung starten</span>
+                  </button>
+                </section>
+              )}
             </div>
           </div>
 

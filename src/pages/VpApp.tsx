@@ -8,11 +8,13 @@ import CalleLogo from '../components/CalleLogo';
 import FreeRoomsPicker from '../components/FreeRoomsPicker';
 import InfoModal from '../components/InfoModal';
 import Onboarding from '../components/Onboarding';
+import FeatureTour from '../components/FeatureTour';
 import LegalLinks from '../components/LegalLinks';
 import PageLegalFooter from '../components/PageLegalFooter';
 import { useAccountShell } from '../components/AccountShell';
 import { courseColorInk, findCourseColor } from '../lib/courseColor';
 import { notifyOverviewRefresh } from '../lib/overviewRefresh';
+import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import { useSwipeNavigation, type SwipeDirection, type SwipeNavigationResult } from '../lib/useSwipeNavigation';
 import './vp-app.css';
 
@@ -24,6 +26,7 @@ interface VpUser {
   vpOnly: boolean;
   mustChangePin?: boolean;
   showTimes?: boolean;
+  onboardingDone?: boolean;
 }
 
 interface VpSession {
@@ -1245,6 +1248,7 @@ export default function VpApp() {
         vpOnly: Boolean(value.user.vpOnly),
         mustChangePin,
         showTimes: isRecord(value.user.displayPreferences) ? value.user.displayPreferences.vpShowTimes === true : false,
+        onboardingDone: isRecord(value.user.displayPreferences) ? value.user.displayPreferences.onboardingDone === true : false,
       },
       csrfToken: value.csrfToken,
       infoAcknowledged: Boolean(value.infoAcknowledged),
@@ -1903,6 +1907,8 @@ export default function VpApp() {
 
   const [vpOnboardingDismissed, setVpOnboardingDismissed] = useState(false);
   const [vpOnboardingStarted, setVpOnboardingStarted] = useState(false);
+  const [vpTourPromptDismissed, setVpTourPromptDismissed] = useState(false);
+  const activeTour = useFeatureTourState();
   const onboardingPlan = payloadPage === 'plan' && payload && typeof payload === 'object'
     ? payload as unknown as PlanPayload : null;
   const vpOnboardingMissingSubjects = Boolean(
@@ -1933,6 +1939,27 @@ export default function VpApp() {
     }
     setReloadKey(value => value + 1);
   };
+  const markVpOnboardingDone = async () => {
+    if (!session) return;
+    try {
+      await postApi('onboarding-done', new URLSearchParams({ csrf_token: session.csrfToken }));
+    } catch {
+      // Keep the local state so the prompt does not reopen; the flag retries on the next completion.
+    }
+    setSession(current => current ? { ...current, user: { ...current.user, onboardingDone: true } } : current);
+  };
+  useEffect(() => {
+    const sessionName = session?.user.username.toLocaleLowerCase();
+    if (!sessionName) return;
+    const onTourFinished = (event: Event) => {
+      const detail = (event as CustomEvent<{ variant?: string; username?: string }>).detail;
+      if (detail?.variant !== 'vp' || detail.username !== sessionName) return;
+      setVpTourPromptDismissed(true);
+      setSession(current => current ? { ...current, user: { ...current.user, onboardingDone: true } } : current);
+    };
+    window.addEventListener('calle-tour-finished', onTourFinished);
+    return () => window.removeEventListener('calle-tour-finished', onTourFinished);
+  }, [session?.user.username]);
   const saveOnboardingSubjects = async (className: string, keys: string[]) => {
     if (!session) throw new Error('Anmeldung erforderlich.');
     const body = new URLSearchParams({ csrf_token: session.csrfToken, class_name: className, keep_preset: '1' });
@@ -1954,33 +1981,36 @@ export default function VpApp() {
   }
   if (session && session.user.vpOnly && vpOnboardingStarted && !vpOnboardingDismissed) {
     return (
-      <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
-        <Onboarding
-          variant="vp"
-          username={session.user.username}
-          infoAcknowledged={infoAcknowledged}
-          hasPin={!session.user.mustChangePin}
-          forcePinChange={Boolean(session.user.mustChangePin)}
-          onAcknowledgeInfo={async () => { await acknowledgeInfo(); }}
-          onSavePin={async pin => { await saveOnboardingPin(pin); }}
-          onLoadSubjects={async () => {
-            const plan = await requestJson<PlanPayload>(`${API_PATH}/plan`);
-            const options = Array.isArray(plan.subjectOptions) ? plan.subjectOptions : [];
-            if (!options.length) return null;
-            return {
-              className: typeof plan.selectedClass === 'string' && plan.selectedClass ? plan.selectedClass : session.user.className,
-              options,
-              selectedKeys: Array.isArray(plan.selectedSubjectKeys) ? plan.selectedSubjectKeys : [],
-            };
-          }}
-          onSaveSubjects={async (className, keys) => { await saveOnboardingSubjects(className, keys); }}
-          onOpenNtfy={() => navigate(`${APP_PATH}/abos`)}
-          onFinish={() => {
-            setVpOnboardingDismissed(true);
-            if (page === 'pin') navigate(`${APP_PATH}/`, { replace: true });
-          }}
-        />
-      </div>
+      <Onboarding
+        variant="vp"
+        username={session.user.username}
+        infoAcknowledged={infoAcknowledged}
+        hasPin={!session.user.mustChangePin}
+        forcePinChange={Boolean(session.user.mustChangePin)}
+        onAcknowledgeInfo={async () => { await acknowledgeInfo(); }}
+        onSavePin={async pin => { await saveOnboardingPin(pin); }}
+        onLoadSubjects={async () => {
+          const plan = await requestJson<PlanPayload>(`${API_PATH}/plan`);
+          const options = Array.isArray(plan.subjectOptions) ? plan.subjectOptions : [];
+          if (!options.length) return null;
+          return {
+            className: typeof plan.selectedClass === 'string' && plan.selectedClass ? plan.selectedClass : session.user.className,
+            options,
+            selectedKeys: Array.isArray(plan.selectedSubjectKeys) ? plan.selectedSubjectKeys : [],
+          };
+        }}
+        onSaveSubjects={async (className, keys) => { await saveOnboardingSubjects(className, keys); }}
+        onFinish={async action => {
+          setVpOnboardingDismissed(true);
+          if (page === 'pin') navigate(`${APP_PATH}/`, { replace: true });
+          if (action === 'tour') {
+            setVpTourPromptDismissed(true);
+            if (session) startFeatureTour('vp', session.user.username);
+          } else {
+            await markVpOnboardingDone();
+          }
+        }}
+      />
     );
   }
   if (page === 'pin') {
@@ -2054,6 +2084,17 @@ export default function VpApp() {
   const pageHeading = page === 'subscriptions' ? 'Mitteilungen'
     : page === 'teacher' ? 'Lehrkräfte'
       : page === 'rooms' ? 'Räume' : 'Vertretungsplan';
+  const showVpTourPrompt = Boolean(
+    session.user.vpOnly
+    && session.user.onboardingDone === false
+    && !vpTourPromptDismissed
+    && !activeTour
+    && !(vpOnboardingStarted && !vpOnboardingDismissed)
+    && page === 'plan'
+    && pagePayload
+    && infoAcknowledged
+    && !session.user.mustChangePin,
+  );
 
   return (
     <div className="vp-react-app" data-theme={isDark ? 'dark' : 'light'}>
@@ -2145,6 +2186,21 @@ export default function VpApp() {
         onAcknowledge={acknowledgeInfo}
         themeMode={isDark ? 'dark' : 'light'}
       />
+      {showVpTourPrompt && (
+        <FeatureTour
+          variant="vp"
+          username={session.user.username}
+          mode="ask"
+          onStart={() => {
+            setVpTourPromptDismissed(true);
+            startFeatureTour('vp', session.user.username);
+          }}
+          onDismiss={() => {
+            setVpTourPromptDismissed(true);
+            void markVpOnboardingDone();
+          }}
+        />
+      )}
     </div>
   );
 }

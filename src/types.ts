@@ -27,6 +27,7 @@ export interface UserPreferences {
   forcePinChange?: boolean;
   vpBlockMode?: boolean;
   vpShowTimes?: boolean;
+  onboardingDone?: boolean;
 }
 
 export interface User {

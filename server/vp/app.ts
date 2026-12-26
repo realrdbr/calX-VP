@@ -57,6 +57,7 @@ export interface VPUser {
   info_acknowledged?: boolean;
   vp_block_mode?: boolean;
   vp_show_times?: boolean;
+  onboarding_done?: boolean;
 }
 
 type VPRequest = Request & { vpPathUsername?: string };
@@ -106,7 +107,7 @@ export interface VPStore {
   deleteUserSessions(username: string): void | Promise<void>;
   acknowledgeInfo(username: string): void | Promise<void>;
   changeVpOnlyPin(username: string, pin: string): void | Promise<void>;
-  saveVpDisplayPreferences?(username: string, preferences: { vpBlockMode: boolean; vpShowTimes: boolean }): void | Promise<void>;
+  saveVpDisplayPreferences?(username: string, preferences: { vpBlockMode: boolean; vpShowTimes: boolean; onboardingDone?: boolean }): void | Promise<void>;
   setRequiredCalendarPin(username: string, pin: string): void | Promise<void>;
   getCalendarEventTypes(username: string): CalendarEventTypeOption[] | Promise<CalendarEventTypeOption[]>;
   getSelectedClasses(userId: number, defaultClass: string): Promise<[readonly string[], boolean]>;
@@ -1796,7 +1797,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           username: session.user.username,
           className: session.user.class_name,
           vpOnly: session.user.vp_only,
-          displayPreferences: { vpBlockMode: session.user.vp_block_mode ?? true, vpShowTimes: session.user.vp_show_times ?? false },
+          displayPreferences: { vpBlockMode: session.user.vp_block_mode ?? true, vpShowTimes: session.user.vp_show_times ?? false, ...(session.user.vp_only ? { onboardingDone: session.user.onboarding_done === true } : {}) },
           ...(courseColors ? { courseColors } : {}),
         },
         csrfToken: session.csrf_token,
@@ -1805,7 +1806,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       return;
     }
     if (pathname === '/api/react/display-preferences') {
-      jsonResponse(response, { displayPreferences: { vpBlockMode: session.user.vp_block_mode ?? true, vpShowTimes: session.user.vp_show_times ?? false } });
+      jsonResponse(response, { displayPreferences: { vpBlockMode: session.user.vp_block_mode ?? true, vpShowTimes: session.user.vp_show_times ?? false, ...(session.user.vp_only ? { onboardingDone: session.user.onboarding_done === true } : {}) } });
       return;
     }
     if (pathname === '/api/react/plan') {
@@ -2454,6 +2455,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       '/api/react/info/acknowledge': '/info/gelesen',
       '/api/react/pin': '/pin-aendern',
       '/api/react/display-preferences': '/vp-display-preferences',
+      '/api/react/onboarding-done': '/onboarding-done',
       '/api/react/plan-filters': '/plan-filters',
       '/api/react/filter-preset': '/filter-preset',
       '/api/react/subscriptions': '/abos',
@@ -2630,6 +2632,25 @@ export function createVpApp(dependencies: VPDependencies): Express {
       sendRedirect(response, '/');
       return;
     }
+    if (pathname === '/onboarding-done') {
+      if (!session.user.vp_only) {
+        jsonResponse(response, { error: 'Diese Aktion ist nur für VP-only-Konten verfügbar.' }, 403);
+        return;
+      }
+      try {
+        if (!store.saveVpDisplayPreferences) throw new Error('Einführung konnte nicht gespeichert werden.');
+        await store.saveVpDisplayPreferences(session.user.username, {
+          vpBlockMode: session.user.vp_block_mode ?? true,
+          vpShowTimes: session.user.vp_show_times ?? false,
+          onboardingDone: true,
+        });
+        jsonResponse(response, { ok: true });
+      } catch (error) {
+        const message = isValueError(error) ? error.message : 'Einführung konnte nicht gespeichert werden.';
+        jsonResponse(response, { error: message }, isValueError(error) ? 400 : 500);
+      }
+      return;
+    }
     if (reactApi && requestedPath === '/api/react/plan-filters') {
       const className = first(dataForm, 'class_name').trim();
       const subjectKeys = [...new Set(dataForm.subject_key ?? [])];
@@ -2683,7 +2704,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const [stored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
       stored[className] = new Set(subjectKeys);
       await store.replaceSubjects(session.user.id, stored);
-      if (!session.user.vp_only) {
+      const preserveCourses = first(dataForm, 'preserve_courses') === '1';
+      if (!session.user.vp_only && !preserveCourses) {
         await store.replaceCalendarCourseIds(session.user.username, new Set(subjectKeys.map(key => removePrefix(key, 'subject:'))));
       }
       const keepPreset = first(dataForm, 'keep_preset') === '1';

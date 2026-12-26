@@ -248,7 +248,6 @@ export default function AdminModal({
       setNewUserPin('');
       setNewUserClass('11');
       setNewUserStatus('ACTIVE');
-      showToast('success', `Benutzer ${trimmed} wurde angelegt.`);
     } catch (e: any) {
       if (!handleAdminRequestError(e)) showToast('error', e?.message || 'Fehler beim Erstellen');
     }

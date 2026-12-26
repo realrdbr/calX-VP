@@ -702,6 +702,19 @@ async function startServer() {
     res.json({ success: true });
   });
 
+  app.post('/api/onboarding/done', requireAuth, async (req, res) => {
+    try {
+      const username = String((req as any).authenticatedUser);
+      const user = await dbGetUser(username);
+      if (!user) return res.status(404).json({ error: 'Benutzer nicht gefunden.' });
+      await dbSaveUser(username, { preferences: { ...(user.preferences || {}), onboardingDone: true } });
+      res.json({ success: true });
+    } catch (error) {
+      console.error('[Onboarding] Speichern fehlgeschlagen:', error);
+      res.status(500).json({ error: 'Einführung konnte nicht gespeichert werden.' });
+    }
+  });
+
   app.post('/api/logout', requireAuth, async (req, res) => {
     const tokens = cookieTokens(req);
     if (req.headers.authorization?.startsWith('Bearer ')) {

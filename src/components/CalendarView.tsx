@@ -22,6 +22,8 @@ interface Props {
   forcePinChange?: boolean;
   openSettings?: boolean;
   onLogout?: () => void;
+  onStartTour?: () => void;
+  tourResetSignal?: number;
 }
 
 function CompletionMark({ completed }: { completed?: boolean }) {
@@ -36,7 +38,7 @@ function CompletionMark({ completed }: { completed?: boolean }) {
 
 const MAX_MONTH_EVENT_LANES = 3;
 
-export default function CalendarView({ user, onUpdatePreferences, page = 'calendar', isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout }: Props) {
+export default function CalendarView({ user, onUpdatePreferences, page = 'calendar', isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout, onStartTour, tourResetSignal = 0 }: Props) {
   const navigate = useNavigate();
   const { setThemeMode, setAccentColor } = useAccountShell();
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -65,6 +67,12 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const previousAdminModeRef = useRef(false);
   const calendarRootRef = useRef<HTMLDivElement>(null);
   const [compactDisplay, setCompactDisplay] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 767);
+
+  useEffect(() => {
+    setView('month');
+    setHiddenCategories(new Set());
+    setIsMobileMonthOpen(false);
+  }, [tourResetSignal]);
 
   useEffect(() => {
     const element = calendarRootRef.current;
@@ -1032,6 +1040,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           display="page"
           onClose={() => navigate(`${accountBaseUrl}/calendar`)}
           onLogout={onLogout}
+          onStartTour={onStartTour}
           preferences={{ ...preferences, darkMode: isDark }}
           hasPin={user.hasPin}
           initialCourses={user.courses}

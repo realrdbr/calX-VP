@@ -114,6 +114,9 @@ svg.ico, svg.calle-icon {
   .center { flex: 1; min-width: 0; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
   .mobile-only { display: none !important; }
   .dock-wrap { display: none !important; }
+  .app-shell > .app-main .legal-links,
+  .app-shell > .app-main .page-legal-footer,
+  .app-shell > .app-main .calle-set-foot { display: none !important; }
 }
 @media (min-width: 901px) and (max-width: 1180px) {
   aside.side { width: 204px; padding: 14px 10px; }

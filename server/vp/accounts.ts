@@ -47,6 +47,7 @@ export interface User {
   info_acknowledged: boolean;
   vp_block_mode?: boolean;
   vp_show_times?: boolean;
+  onboarding_done?: boolean;
 }
 
 export interface Session {
@@ -716,6 +717,7 @@ export class AccountStore {
       info_acknowledged: asBoolean(row.info_acknowledged),
       vp_block_mode: displayPreferences.vpBlockMode !== false,
       vp_show_times: displayPreferences.vpShowTimes === true,
+      onboarding_done: displayPreferences.onboardingDone === true,
     };
   }
 
@@ -1028,17 +1030,23 @@ export class AccountStore {
     });
   }
 
-  async saveVpDisplayPreferences(username: string, preferences: { vpBlockMode: boolean; vpShowTimes: boolean }): Promise<void> {
+  async saveVpDisplayPreferences(username: string, preferences: { vpBlockMode: boolean; vpShowTimes: boolean; onboardingDone?: boolean }): Promise<void> {
     const normalized = validateUsername(username);
-    const value = JSON.stringify({ vpBlockMode: preferences.vpBlockMode, vpShowTimes: preferences.vpShowTimes });
     await this.withConnection(async db => {
       const existing = await db.query(
         this.backend.kind === 'sqlite'
-          ? 'SELECT 1 AS found FROM vp_only_users WHERE username=? COLLATE NOCASE'
-          : 'SELECT 1 AS found FROM vp_only_users WHERE LOWER(username)=LOWER(?)',
+          ? 'SELECT display_preferences FROM vp_only_users WHERE username=? COLLATE NOCASE'
+          : 'SELECT display_preferences FROM vp_only_users WHERE LOWER(username)=LOWER(?)',
         [normalized],
       );
       if (!existing.rows.length) throw new ValueError('VP-only-Einstellungen konnten nicht gespeichert werden.');
+      const current = parseJsonObject(existing.rows[0]?.display_preferences);
+      const value = JSON.stringify({
+        ...current,
+        vpBlockMode: preferences.vpBlockMode,
+        vpShowTimes: preferences.vpShowTimes,
+        ...(preferences.onboardingDone !== undefined ? { onboardingDone: preferences.onboardingDone === true } : {}),
+      });
       const result = await db.query(
         this.backend.kind === 'sqlite'
           ? 'UPDATE vp_only_users SET display_preferences=? WHERE username=? COLLATE NOCASE'

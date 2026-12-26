@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, Check } from 'lucide-react';
 import info from '../../public/info.json';
 import { COURSES, Course } from '../types';
 import { fetchCourses, getApiUrl } from '../lib/api';
 import './onboarding.css';
 
-type StepKey = 'info' | 'pin' | 'subjects' | 'ntfy';
+type StepKey = 'info' | 'pin' | 'courses' | 'vpSubjects' | 'intro';
 
 export interface OnboardingSubjectData {
   className: string;
@@ -24,8 +25,7 @@ interface Props {
   onSaveCourses?: (courses: string[]) => Promise<void>;
   onLoadSubjects?: () => Promise<OnboardingSubjectData | null>;
   onSaveSubjects?: (className: string, keys: string[]) => Promise<void>;
-  onOpenNtfy?: () => void;
-  onFinish: () => void;
+  onFinish: (action: 'tour' | 'done') => void;
 }
 
 const COURSE_GROUPS: Array<{ type: Course['type']; label: string }> = [
@@ -52,16 +52,15 @@ export default function Onboarding({
   onSaveCourses,
   onLoadSubjects,
   onSaveSubjects,
-  onOpenNtfy,
   onFinish,
 }: Props) {
   const [steps] = useState<StepKey[]>(() => {
     const list: StepKey[] = [];
     if (!infoAcknowledged) list.push('info');
     if (!hasPin || forcePinChange || !infoAcknowledged) list.push('pin');
-    if (variant === 'calendar' ? Boolean(onSaveCourses) : Boolean(onSaveSubjects)) list.push('subjects');
-    if (onOpenNtfy) list.push('ntfy');
-    if (!list.length) list.push('ntfy');
+    if (variant === 'calendar' && onSaveCourses) list.push('courses');
+    if (onLoadSubjects && onSaveSubjects) list.push('vpSubjects');
+    list.push('intro');
     return list;
   });
   const [stepIndex, setStepIndex] = useState(0);
@@ -77,10 +76,18 @@ export default function Onboarding({
   const [subjectData, setSubjectData] = useState<OnboardingSubjectData | null>(null);
   const [subjectKeys, setSubjectKeys] = useState<string[]>([]);
   const [subjectsLoading, setSubjectsLoading] = useState(false);
-  const [subjectsAttempted, setSubjectsAttempted] = useState(false);
+  const [subjectsRetryKey, setSubjectsRetryKey] = useState(0);
+  const subjectsRequested = useRef(false);
+  const loadSubjectsRef = useRef(onLoadSubjects);
+  loadSubjectsRef.current = onLoadSubjects;
 
   const pinOptional = hasPin && !forcePinChange;
   const needsOldPin = variant === 'calendar' && hasPin && !forcePinChange;
+
+  const goNext = () => {
+    setError('');
+    setStepIndex(index => Math.min(index + 1, steps.length - 1));
+  };
 
   useEffect(() => {
     let active = true;
@@ -105,34 +112,32 @@ export default function Onboarding({
   }, [variant]);
 
   useEffect(() => {
-    if (step !== 'subjects' || variant !== 'vp' || !onLoadSubjects || subjectData || subjectsLoading || subjectsAttempted) return;
+    if (step !== 'vpSubjects' || !loadSubjectsRef.current || subjectData || subjectsRequested.current) return;
+    subjectsRequested.current = true;
     let active = true;
-    setSubjectsAttempted(true);
     setSubjectsLoading(true);
     setError('');
-    void onLoadSubjects()
+    void loadSubjectsRef.current()
       .then(data => {
         if (!active) return;
         if (!data || data.options.length === 0) {
+          setSubjectsLoading(false);
           setStepIndex(index => Math.min(index + 1, steps.length - 1));
           return;
         }
         setSubjectData(data);
-        setSubjectKeys(data.selectedKeys);
+        setSubjectKeys(data.selectedKeys ?? []);
       })
       .catch(reason => {
-        if (active) setError(reason instanceof Error ? reason.message : 'Fächer konnten nicht geladen werden.');
+        if (!active) return;
+        subjectsRequested.current = false;
+        setError(reason instanceof Error ? reason.message : 'Fächer konnten nicht geladen werden.');
       })
       .finally(() => {
         if (active) setSubjectsLoading(false);
       });
     return () => { active = false; };
-  }, [onLoadSubjects, step, steps.length, subjectData, subjectsAttempted, subjectsLoading, variant]);
-
-  const goNext = () => {
-    setError('');
-    setStepIndex(index => Math.min(index + 1, steps.length - 1));
-  };
+  }, [step, subjectData, subjectsRetryKey, steps.length]);
 
   const handleInfo = async () => {
     setBusy(true);
@@ -221,6 +226,12 @@ export default function Onboarding({
     }
   };
 
+  const retrySubjects = () => {
+    setError('');
+    subjectsRequested.current = false;
+    setSubjectsRetryKey(key => key + 1);
+  };
+
   const support = supportMail || 'calle lädt …';
   const progress = steps.length > 1 ? (stepIndex / (steps.length - 1)) * 100 : 100;
 
@@ -261,7 +272,7 @@ export default function Onboarding({
             <p className="onboarding-lead">
               {pinOptional
                 ? 'Du kannst deine PIN jetzt ändern – oder direkt weitergehen.'
-                : 'Lege eine vierstellige PIN für dein Konto fest.'}
+                : 'Lege eine vierstellige PIN für dein Konto fest. Mit dieser PIN meldest du dich auf allen Geräten an.'}
             </p>
             <div className="onboarding-form">
               {needsOldPin && (
@@ -316,10 +327,10 @@ export default function Onboarding({
           </>
         )}
 
-        {step === 'subjects' && variant === 'calendar' && (
+        {step === 'courses' && (
           <>
-            <h1>Deine Fächer</h1>
-            <p className="onboarding-lead">Wähle alle Kurse und Fächer aus, die du hast.</p>
+            <h1>Deine Kurse</h1>
+            <p className="onboarding-lead">Wähle alle Kurse und Fächer aus, die du im Kalender sehen möchtest.</p>
             <div className="onboarding-subjects">
               {courseList.length === 0 && <p className="onboarding-note">Für diese Schule sind keine Fächer hinterlegt.</p>}
               {COURSE_GROUPS.map(group => {
@@ -352,48 +363,76 @@ export default function Onboarding({
                 );
               })}
             </div>
+            <p className="onboarding-note">Nur Termine deiner ausgewählten Kurse werden dir angezeigt. Du kannst die Auswahl später in den Optionen ändern.</p>
             <div className="onboarding-actions">
               <button type="button" className="onboarding-primary" disabled={busy || (courseList.length > 0 && selectedCourses.length === 0)} onClick={() => void handleCourses()}>
-                {busy ? 'Wird gespeichert …' : 'Fächer übernehmen & weiter'}
+                {busy ? 'Wird gespeichert …' : 'Kurse übernehmen & weiter'}
               </button>
             </div>
           </>
         )}
 
-        {step === 'subjects' && variant === 'vp' && (
+        {step === 'vpSubjects' && (
           <>
             <h1>Deine Fächer im Vertretungsplan</h1>
-            <p className="onboarding-lead">Wähle alle Fächer aus, die du im Vertretungsplan sehen möchtest.</p>
-            {subjectsLoading && <p className="onboarding-note">Fächer werden geladen …</p>}
-            {subjectData && (
-              <div className="onboarding-subjects">
-                <div className="onboarding-subject-group">
-                  <h2>{subjectData.className ? `Klasse ${subjectData.className}` : 'Fächer'}</h2>
-                  <div className="onboarding-chips">
-                    {subjectData.options.map(option => {
-                      const active = subjectKeys.includes(option.key);
-                      const [name, teacher] = subjectLabelParts(option.label);
-                      return (
-                        <button
-                          key={option.key}
-                          type="button"
-                          className={`onboarding-chip${active ? ' is-active' : ''}`}
-                          aria-pressed={active}
-                          onClick={() => setSubjectKeys(current =>
-                            current.includes(option.key)
-                              ? current.filter(key => key !== option.key)
-                              : [...current, option.key])}
-                        >
-                          <b>{name}</b>
-                          {teacher && <small>{teacher}</small>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+            <p className="onboarding-lead">
+              {variant === 'vp'
+                ? 'Wähle alle Fächer aus, die du im Vertretungsplan sehen möchtest.'
+                : 'Lege fest, welche Fächer du im Vertretungsplan und in den Mitteilungen sehen möchtest.'}
+            </p>
+            {subjectsLoading && (
+              <div className="onboarding-loading" role="status">
+                <span className="onboarding-spinner" aria-hidden="true" />
+                <span>Fächer werden geladen …</span>
               </div>
             )}
+            {!subjectsLoading && !subjectData && !error && (
+              <p className="onboarding-note">Fächer werden vorbereitet …</p>
+            )}
+            {subjectData && (
+              <>
+                <div className="onboarding-select-tools">
+                  <span>{subjectKeys.length} von {subjectData.options.length} Fächern ausgewählt</span>
+                  <div>
+                    <button type="button" className="onboarding-link-button" onClick={() => setSubjectKeys(subjectData.options.map(option => option.key))}>Alle auswählen</button>
+                    <button type="button" className="onboarding-link-button" onClick={() => setSubjectKeys([])}>Auswahl leeren</button>
+                  </div>
+                </div>
+                <div className="onboarding-subjects">
+                  <div className="onboarding-subject-group">
+                    <h2>{subjectData.className ? `Klasse ${subjectData.className}` : 'Fächer'}</h2>
+                    <div className="onboarding-chips">
+                      {subjectData.options.map(option => {
+                        const active = subjectKeys.includes(option.key);
+                        const [name, teacher] = subjectLabelParts(option.label);
+                        return (
+                          <button
+                            key={option.key}
+                            type="button"
+                            className={`onboarding-chip${active ? ' is-active' : ''}`}
+                            aria-pressed={active}
+                            onClick={() => setSubjectKeys(current =>
+                              current.includes(option.key)
+                                ? current.filter(key => key !== option.key)
+                                : [...current, option.key])}
+                          >
+                            <b>{name}</b>
+                            {teacher && <small>{teacher}</small>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+                <p className="onboarding-note">Diese Auswahl filtert deinen Vertretungsplan und deine Mitteilungen. Presets im Vertretungsplan kannst du später ergänzen.</p>
+              </>
+            )}
             <div className="onboarding-actions">
+              {error && !subjectData && !subjectsLoading && (
+                <button type="button" className="onboarding-secondary" onClick={retrySubjects}>
+                  Erneut versuchen
+                </button>
+              )}
               <button
                 type="button"
                 className="onboarding-primary"
@@ -406,26 +445,23 @@ export default function Onboarding({
           </>
         )}
 
-        {step === 'ntfy' && (
+        {step === 'intro' && (
           <>
-            <h1>Fast geschafft!</h1>
-            <p className="onboarding-lead">
-              Deine Einrichtung ist abgeschlossen. Möchtest du zusätzlich Benachrichtigungen per ntfy auf dein Handy bekommen? Das ist optional.
-            </p>
-            <div className="onboarding-actions">
-              <button type="button" className="onboarding-secondary" onClick={onFinish}>Später</button>
-              {onOpenNtfy && (
-                <button
-                  type="button"
-                  className="onboarding-primary"
-                  onClick={() => {
-                    onFinish();
-                    onOpenNtfy();
-                  }}
-                >
-                  ntfy einrichten
-                </button>
-              )}
+            <div className="onboarding-intro-head">
+              <span className="onboarding-intro-icon" aria-hidden="true"><Check size={22} /></span>
+              <div>
+                <h1>Alles eingerichtet{username ? `, ${username}` : ''}!</h1>
+                <p className="onboarding-lead">Soll ich dir kurz zeigen, wo alles ist?</p>
+              </div>
+            </div>
+            <div className="onboarding-actions onboarding-intro-actions">
+              <button type="button" className="onboarding-secondary" onClick={() => onFinish('done')}>
+                Ohne Einführung
+              </button>
+              <button type="button" className="onboarding-primary onboarding-start-tour" onClick={() => onFinish('tour')}>
+                Einführung starten
+                <ArrowRight size={16} aria-hidden="true" />
+              </button>
             </div>
           </>
         )}

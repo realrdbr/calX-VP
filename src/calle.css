@@ -1639,6 +1639,7 @@ input:-webkit-autofill:focus {
 .calle-settings-switch-row.is-on > i { border-color: var(--cal-pink); background: var(--cal-pink); }
 .calle-settings-switch-row.is-on > i > b { background: white; transform: translateX(19px); }
 .vp-only-save { width: 100%; }
+.vp-only-tour-text { margin: 0; color: var(--cal-muted); font-size: 13px; line-height: 1.5; }
 .vp-settings-feedback { margin: 0; color: var(--cal-muted); font-size: 13px; }
 .vp-only-accent-control { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 

@@ -487,7 +487,7 @@
   overscroll-behavior: contain;
 }
 @media (max-width: 900px) {
-  .app-shell > .app-main > .calle-settings-page.opt-page { padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
+  .app-shell .calle-settings-page.opt-page { padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
 }
 .opt-wrap {
   width: 100%;
@@ -922,6 +922,7 @@
   .opt-desk-btn.is-acc:hover { background: color-mix(in srgb, var(--cal-pink) 85%, #000); }
   .opt-desk-btn:disabled { opacity: .45; cursor: default; }
   .opt-desk-btn svg { width: 16px; height: 16px; flex: none; }
+  .opt-desk-tour-btn { width: 100%; margin-top: 2px; }
   .opt-desk-notice { margin: -8px 0 0; color: var(--cal-muted); font-size: 13px; }
 
   .opt-desk-layout {

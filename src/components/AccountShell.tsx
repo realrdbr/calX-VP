@@ -6,7 +6,9 @@ import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import { clearStoredSession } from '../lib/auth';
 import { normalizeCourseColors } from '../lib/courseColor';
 import { COURSE_COLORS_CHANGE_EVENT } from '../lib/overviewRefresh';
-import { exitAdminMode, fetchAdminMode, fetchCurrentSession, invalidateCurrentSessionCache } from '../lib/api';
+import { exitAdminMode, fetchAdminMode, fetchCurrentSession, invalidateCurrentSessionCache, markOnboardingDone } from '../lib/api';
+import { stopFeatureTour, useFeatureTourState } from '../lib/featureTour';
+import FeatureTour from './FeatureTour';
 import BottomDock from './BottomDock';
 import DailyOverview from './DailyOverview';
 import LegalLinks from './LegalLinks';
@@ -43,6 +45,7 @@ function isThemeMode(value: unknown): value is ThemeMode {
 export default function AccountShell() {
   const { username = '' } = useParams<{ username: string }>();
   const location = useLocation();
+  const activeTour = useFeatureTourState();
   const navigate = useNavigate();
   const encodedUsername = encodeURIComponent(username);
   const [vpOnly, setVpOnly] = useState(false);
@@ -267,6 +270,24 @@ export default function AccountShell() {
 
   const homeUrl = vpOnly ? vpUrl : calendarUrl;
 
+  const handleTourClose = useCallback(() => {
+    const finishedVariant = activeTour?.variant ?? (vpOnly ? 'vp' : 'calendar');
+    stopFeatureTour();
+    navigate(finishedVariant === 'vp' ? vpUrl : calendarUrl);
+    if (finishedVariant === 'vp') {
+      const body = new URLSearchParams();
+      if (csrfToken) body.set('csrf_token', csrfToken);
+      void fetch(`${vpUrl}api/react/onboarding-done`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      }).catch(() => undefined);
+    } else {
+      void markOnboardingDone().catch(() => undefined);
+    }
+  }, [activeTour, calendarUrl, csrfToken, navigate, vpOnly, vpUrl]);
+
   const refreshSession = useCallback(async () => {
     try {
       const response = await fetch(`${vpUrl}api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
@@ -441,6 +462,16 @@ export default function AccountShell() {
           onExitAdmin={() => void leaveAdminMode()}
         />
       </div>
+      {activeTour && accessLoaded
+        && activeTour.username === username.toLocaleLowerCase()
+        && activeTour.variant === (vpOnly ? 'vp' : 'calendar') && (
+        <FeatureTour
+          variant={activeTour.variant}
+          username={username}
+          mode="tour"
+          onClose={handleTourClose}
+        />
+      )}
     </div>
   );
 }

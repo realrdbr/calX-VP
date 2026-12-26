@@ -141,6 +141,12 @@ export async function acknowledgeInfo() {
   return res.json();
 }
 
+export async function markOnboardingDone() {
+  const res = await fetch(`${getApiUrl()}/api/onboarding/done`, { method: 'POST', headers: getHeaders(), credentials: 'same-origin' });
+  if (!res.ok) throw new Error(await readError(res, 'Einführung konnte nicht gespeichert werden.'));
+  return res.json();
+}
+
 export async function registerUser(username: string, pin?: string) {
   const res = await fetch(`${getApiUrl()}/api/register`, {
     method: 'POST',

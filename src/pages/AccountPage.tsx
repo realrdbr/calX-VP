@@ -3,13 +3,15 @@ import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { X } from 'lucide-react';
 import RequiredPin from '../components/RequiredPin';
 import CalendarView from '../components/CalendarView';
-import Onboarding from '../components/Onboarding';
+import Onboarding, { type OnboardingSubjectData } from '../components/Onboarding';
+import FeatureTour from '../components/FeatureTour';
 import LegalLinks from '../components/LegalLinks';
 import PageLegalFooter from '../components/PageLegalFooter';
 import SettingsProfileCard from '../components/SettingsProfileCard';
 import SettingsAccordion from '../components/SettingsAccordion';
 import { useAccountShell } from '../components/AccountShell';
-import { acknowledgeInfo, checkUser, fetchCurrentSession, getApiUrl, hasActiveSession, invalidateCurrentSessionCache, loginUser, saveUserSettings } from '../lib/api';
+import { acknowledgeInfo, checkUser, fetchCurrentSession, getApiUrl, hasActiveSession, invalidateCurrentSessionCache, loginUser, markOnboardingDone, saveUserSettings } from '../lib/api';
+import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import { notifyCourseColorsChange, notifyOverviewRefresh } from '../lib/overviewRefresh';
 import { clearStoredSession, saveStoredSession } from '../lib/auth';
 import { User, UserPreferences } from '../types';
@@ -52,8 +54,11 @@ export default function AccountPage() {
   const [vpPinSaving, setVpPinSaving] = useState(false);
   const [vpPinError, setVpPinError] = useState('');
   const [vpProfileNotice, setVpProfileNotice] = useState('');
-  const [openSettingsSections, setOpenSettingsSections] = useState<Record<string, boolean>>({ stundenplan: true, aussehen: false });
+  const [openSettingsSections, setOpenSettingsSections] = useState<Record<string, boolean>>({ stundenplan: true, aussehen: false, einfuehrung: false });
   const [keepOnboardingOpen, setKeepOnboardingOpen] = useState(false);
+  const [localOnboardingDone, setLocalOnboardingDone] = useState(false);
+  const [calendarTourReset, setCalendarTourReset] = useState(0);
+  const activeTour = useFeatureTourState();
   const needsOnboarding = Boolean(user) && (!user!.infoAcknowledged || !user!.hasPin || !!user!.preferences.forcePinChange || user!.courses.length === 0);
   useEffect(() => {
     if (needsOnboarding) setKeepOnboardingOpen(true);
@@ -62,6 +67,16 @@ export default function AccountPage() {
 
   useEffect(() => { setVpBlockSetting(vpBlockMode); }, [vpBlockMode]);
   useEffect(() => { setVpTimesSetting(vpShowTimes); }, [vpShowTimes]);
+  useEffect(() => {
+    const onTourFinished = (event: Event) => {
+      const detail = (event as CustomEvent<{ variant?: string; username?: string }>).detail;
+      if (detail?.variant === 'calendar' && detail.username === username.toLocaleLowerCase()) {
+        setLocalOnboardingDone(true);
+      }
+    };
+    window.addEventListener('calle-tour-finished', onTourFinished);
+    return () => window.removeEventListener('calle-tour-finished', onTourFinished);
+  }, [username]);
   useEffect(() => {
     if (!vpPinOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -224,6 +239,69 @@ export default function AccountPage() {
     }
   };
 
+  const loadVpSubjects = async (): Promise<OnboardingSubjectData | null> => {
+    const vpBase = `/${encodeURIComponent(username)}/vp`;
+    const response = await fetch(`${vpBase}/api/react/plan`, { credentials: 'same-origin', cache: 'no-store' });
+    const plan = await response.json().catch(() => ({})) as {
+      error?: string;
+      selectedClass?: unknown;
+      subjectOptions?: unknown;
+      subjectOptionsByClass?: Record<string, unknown>;
+      selectedSubjectKeys?: unknown;
+    };
+    if (!response.ok) throw new Error(plan.error || 'Fächer konnten nicht geladen werden.');
+    const className = typeof plan.selectedClass === 'string' && plan.selectedClass ? plan.selectedClass : accountClassName;
+    let options = Array.isArray(plan.subjectOptions)
+      ? plan.subjectOptions as Array<{ key: string; label: string }>
+      : [];
+    if (!options.length && plan.subjectOptionsByClass && typeof plan.subjectOptionsByClass === 'object') {
+      const byClass = plan.subjectOptionsByClass[className];
+      if (Array.isArray(byClass)) options = byClass as Array<{ key: string; label: string }>;
+    }
+    if (!options.length) return null;
+    const validKeys = new Set(options.map(option => option.key));
+    let selectedKeys = Array.isArray(plan.selectedSubjectKeys)
+      ? plan.selectedSubjectKeys.filter((key): key is string => typeof key === 'string')
+      : [];
+    if (!selectedKeys.length) {
+      selectedKeys = (user?.courses ?? [])
+        .map(id => `subject:${id === 'Chor' ? 'CHO' : id}`)
+        .filter(key => validKeys.has(key));
+    }
+    return { className, options, selectedKeys };
+  };
+
+  const saveVpSubjects = async (className: string, keys: string[]) => {
+    const vpBase = `/${encodeURIComponent(username)}/vp`;
+    const sessionResponse = await fetch(`${vpBase}/api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
+    const sessionData = await sessionResponse.json().catch(() => ({})) as { csrfToken?: string; error?: string };
+    if (!sessionResponse.ok || typeof sessionData.csrfToken !== 'string') {
+      throw new Error(sessionData.error || 'Anmeldung für den Vertretungsplan konnte nicht geprüft werden.');
+    }
+    const body = new URLSearchParams({
+      csrf_token: sessionData.csrfToken,
+      class_name: className,
+      keep_preset: '1',
+      preserve_courses: '1',
+    });
+    keys.forEach(key => body.append('subject_key', key));
+    const saveResponse = await fetch(`${vpBase}/api/react/plan-filters`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    const saveData = await saveResponse.json().catch(() => ({})) as { error?: string };
+    if (!saveResponse.ok) throw new Error(saveData.error || 'Fächer konnten nicht gespeichert werden.');
+    invalidateCurrentSessionCache();
+    notifyOverviewRefresh();
+  };
+
+  const dismissCalendarTourPrompt = () => {
+    setLocalOnboardingDone(true);
+    void markOnboardingDone().catch(() => undefined);
+  };
+
   if (loading) {
     return <div className="calle-loading" role="status">calle lädt …</div>;
   }
@@ -298,6 +376,7 @@ export default function AccountPage() {
       }
     };
     return (
+      <>
       <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor, '--cal-edge': accentColor } as CSSProperties}>
         <div className="calle-settings-wrap">
           <header className="page-header cal-page-header"><h1>Optionen</h1></header>
@@ -355,6 +434,18 @@ export default function AccountPage() {
                       <input type="color" className="calle-color-input" value={accentColor} onChange={event => saveAccent(event.target.value)} title="Eigene Farbe" aria-label="Eigene Akzentfarbe" />
                     </div>
                   </label>
+                </SettingsAccordion>
+                <SettingsAccordion
+                  eyebrow="Hilfe"
+                  title="Einführung"
+                  open={openSettingsSections.einfuehrung}
+                  onToggle={() => setOpenSettingsSections(prev => ({ ...prev, einfuehrung: !prev.einfuehrung }))}
+                >
+                  <p className="vp-only-tour-text">Kurze interaktive Tour durch calle.</p>
+                  <button type="button" className="calle-primary-pill vp-only-save" onClick={() => {
+                    navigate(`/${encodeURIComponent(username)}/vp/`);
+                    startFeatureTour('vp', username);
+                  }}>Einführung starten</button>
                 </SettingsAccordion>
               </div>
             </div>
@@ -415,6 +506,7 @@ export default function AccountPage() {
           </div>
         )}
       </div>
+      </>
     );
   }
 
@@ -440,6 +532,7 @@ export default function AccountPage() {
     );
   }
   if (!user) return null;
+  const onboardingDone = Boolean(user.preferences.onboardingDone) || localOnboardingDone;
   if (needsOnboarding || keepOnboardingOpen) {
     return (
       <Onboarding
@@ -474,23 +567,53 @@ export default function AccountPage() {
         onSaveCourses={async courses => {
           await updatePreferences(user.preferences, undefined, courses);
         }}
-        onOpenNtfy={() => navigate(`/${encodeURIComponent(username)}/vp/abos`)}
-        onFinish={() => setKeepOnboardingOpen(false)}
+        onLoadSubjects={loadVpSubjects}
+        onSaveSubjects={saveVpSubjects}
+        onFinish={action => {
+          setKeepOnboardingOpen(false);
+          if (action === 'tour') {
+            setCalendarTourReset(value => value + 1);
+            navigate(`/${encodeURIComponent(username)}/calendar`);
+            startFeatureTour('calendar', username);
+          } else {
+            setLocalOnboardingDone(true);
+            void markOnboardingDone().catch(() => undefined);
+          }
+        }}
       />
     );
   }
   if (!user.hasPin || user.preferences.forcePinChange) return <RequiredPin preferences={user.preferences} />;
 
-  const page = location.pathname.endsWith('/settings') ? 'settings'
-    : location.pathname.endsWith('/admin') ? 'admin' : 'calendar';
+  const normalizedPath = location.pathname.replace(/\/+$/, '');
+  const page = normalizedPath.endsWith('/settings') ? 'settings'
+    : normalizedPath.endsWith('/admin') ? 'admin' : 'calendar';
+  const showTourPrompt = !onboardingDone && !activeTour && (normalizedPath.endsWith('/calendar') || normalizedPath === '');
   return (
-    <CalendarView
-      user={user}
-      page={page}
-      onUpdatePreferences={updatePreferences}
-      isInitialSetup={user.courses.length === 0}
-      forcePinChange={!!user.preferences.forcePinChange}
-      onLogout={() => void logout()}
-    />
+    <>
+      <CalendarView
+        user={user}
+        page={page}
+        onUpdatePreferences={updatePreferences}
+        isInitialSetup={user.courses.length === 0}
+        forcePinChange={!!user.preferences.forcePinChange}
+        tourResetSignal={calendarTourReset}
+        onLogout={() => void logout()}
+        onStartTour={() => {
+          setCalendarTourReset(value => value + 1);
+          navigate(`/${encodeURIComponent(username)}/calendar`);
+          startFeatureTour('calendar', username);
+        }}
+      />
+      {showTourPrompt && (
+        <FeatureTour
+          variant="calendar"
+          username={username}
+          mode="ask"
+          onStart={() => startFeatureTour('calendar', username)}
+          onDismiss={dismissCalendarTourPrompt}
+        />
+      )}
+    </>
   );
 }
