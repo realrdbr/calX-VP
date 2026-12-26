@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Link, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import CalleIcon from './CalleIcon';
 import CalleLogo from './CalleLogo';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
@@ -14,6 +14,14 @@ import DailyOverview from './DailyOverview';
 import ExtrasMenu from './ExtrasMenu';
 import LegalLinks from './LegalLinks';
 import { LogOut, Shield } from 'lucide-react';
+import type { UserFeatures } from '../types';
+import {
+  defaultClientFeatures,
+  getAccountHomePath,
+  isFeatureEnabled,
+  normalizeUserFeatures,
+  requiredFeatureForAccountPath,
+} from '../lib/userFeatures';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -30,6 +38,7 @@ export interface AccountShellContext {
   vpBlockMode: boolean;
   vpShowTimes: boolean;
   courseColors: Record<string, string>;
+  features: UserFeatures;
   setVPDisplayPreferences: (blockMode: boolean, showTimes: boolean) => void;
   refreshSession: () => Promise<boolean>;
   shellLogout: () => Promise<void>;
@@ -50,6 +59,7 @@ export default function AccountShell() {
   const navigate = useNavigate();
   const encodedUsername = encodeURIComponent(username);
   const [vpOnly, setVpOnly] = useState(false);
+  const [features, setFeatures] = useState<UserFeatures>(() => defaultClientFeatures());
   const [className, setClassName] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminModeActive, setAdminModeActive] = useState(false);
@@ -88,9 +98,10 @@ export default function AccountShell() {
   const settingsUrl = `/${encodedUsername}/settings`;
   const accountSettingsRoute = location.pathname.startsWith(settingsUrl);
   const notesRoute = location.pathname === `/${encodedUsername}/notes` || location.pathname.startsWith(`/${encodedUsername}/notes/`);
+  const converterRoute = location.pathname === `/${encodedUsername}/converter` || location.pathname.startsWith(`/${encodedUsername}/converter/`);
   const vpRoute = useMemo(() => location.pathname.startsWith(`/${encodedUsername}/vp`), [encodedUsername, location.pathname]);
   const notificationRoute = location.pathname.startsWith(notificationsUrl);
-  const calActive = !vpRoute && !notesRoute && !location.pathname.startsWith(settingsUrl) && !location.pathname.startsWith(`/${encodedUsername}/admin`);
+  const calActive = !vpRoute && !notesRoute && !converterRoute && !location.pathname.startsWith(settingsUrl) && !location.pathname.startsWith(`/${encodedUsername}/admin`);
   const vpActive = vpRoute && !notificationRoute;
   const ntfyActive = notificationRoute;
   const setActive = location.pathname.startsWith(settingsUrl) || location.pathname.startsWith(`/${encodedUsername}/admin`);
@@ -105,11 +116,13 @@ export default function AccountShell() {
     setAccountStatusError('');
     const loadAccount = async () => {
       try {
-        const calendarSession = await fetchCurrentSession() as { user?: { className?: unknown; preferences?: { themeMode?: unknown; accentColor?: unknown; vpBlockMode?: unknown; vpShowTimes?: unknown; courseColors?: unknown }; status?: unknown; vpOnly?: unknown; isAdmin?: unknown } } | null;
+        const calendarSession = await fetchCurrentSession() as { user?: { className?: unknown; preferences?: { themeMode?: unknown; accentColor?: unknown; vpBlockMode?: unknown; vpShowTimes?: unknown; courseColors?: unknown }; status?: unknown; vpOnly?: unknown; isAdmin?: unknown; features?: unknown } } | null;
         if (calendarSession?.user) {
           const value = calendarSession;
           if (!active) return;
-          setVpOnly(value.user?.status === 'VP_ONLY' || value.user?.vpOnly === true);
+          const calendarVpOnly = value.user?.status === 'VP_ONLY' || value.user?.vpOnly === true;
+          setVpOnly(calendarVpOnly);
+          setFeatures(normalizeUserFeatures(value.user?.features, defaultClientFeatures({ vpOnly: calendarVpOnly })));
           setClassName(typeof value.user?.className === 'string' ? value.user.className : '');
           setIsAdmin(value.user?.status === 'ADMIN' || value.user?.isAdmin === true);
           setAccessLoaded(true);
@@ -130,9 +143,11 @@ export default function AccountShell() {
           return;
         }
         if (!active) return;
-        const value = await vpResponse.json() as { user?: { className?: unknown; vpOnly?: boolean; preferences?: { accentColor?: unknown }; displayPreferences?: { vpBlockMode?: unknown; vpShowTimes?: unknown }; courseColors?: unknown; isAdmin?: boolean; status?: string }; csrfToken?: string };
+        const value = await vpResponse.json() as { user?: { className?: unknown; vpOnly?: boolean; preferences?: { accentColor?: unknown }; displayPreferences?: { vpBlockMode?: unknown; vpShowTimes?: unknown }; courseColors?: unknown; isAdmin?: boolean; status?: string; features?: unknown }; csrfToken?: string };
         if (!active) return;
-        setVpOnly(Boolean(value.user?.vpOnly));
+        const vpSessionVpOnly = Boolean(value.user?.vpOnly);
+        setVpOnly(vpSessionVpOnly);
+        setFeatures(normalizeUserFeatures(value.user?.features, defaultClientFeatures({ vpOnly: vpSessionVpOnly })));
         setClassName(typeof value.user?.className === 'string' ? value.user.className : '');
         setIsAdmin(value.user?.isAdmin === true || value.user?.status === 'ADMIN');
         if (typeof value.user?.preferences?.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(value.user.preferences.accentColor)) setAccentColor(value.user.preferences.accentColor);
@@ -266,16 +281,18 @@ export default function AccountShell() {
     setVpShowTimes(showTimes);
   }, []);
 
-  useEffect(() => {
-    if (accessLoaded && vpOnly && !vpRoute && !accountSettingsRoute && !notesRoute) navigate(vpUrl, { replace: true });
-  }, [accessLoaded, accountSettingsRoute, navigate, notesRoute, vpOnly, vpRoute, vpUrl]);
-
-  const homeUrl = vpOnly ? vpUrl : calendarUrl;
+  const vpFeatureEnabled = isFeatureEnabled('vp', features, vpOnly);
+  const notifyFeatureEnabled = isFeatureEnabled('notify', features, vpOnly);
+  const calendarFeatureEnabled = isFeatureEnabled('calendar', features, vpOnly);
+  const homeUrl = getAccountHomePath(username, features, VERTRETUNGSPLAN_ENABLED, vpOnly);
+  const requiredRouteFeature = requiredFeatureForAccountPath(username, location.pathname);
+  const routeBlocked = accessLoaded && requiredRouteFeature !== null
+    && !isFeatureEnabled(requiredRouteFeature, features, vpOnly);
 
   const handleTourClose = useCallback(() => {
     const finishedVariant = activeTour?.variant ?? (vpOnly ? 'vp' : 'calendar');
     stopFeatureTour();
-    navigate(finishedVariant === 'vp' ? vpUrl : calendarUrl);
+    navigate(finishedVariant === 'vp' && vpFeatureEnabled ? vpUrl : calendarFeatureEnabled ? calendarUrl : homeUrl);
     if (finishedVariant === 'vp') {
       const body = new URLSearchParams();
       if (csrfToken) body.set('csrf_token', csrfToken);
@@ -288,7 +305,7 @@ export default function AccountShell() {
     } else {
       void markOnboardingDone().catch(() => undefined);
     }
-  }, [activeTour, calendarUrl, csrfToken, navigate, vpOnly, vpUrl]);
+  }, [activeTour, calendarFeatureEnabled, calendarUrl, csrfToken, homeUrl, navigate, vpFeatureEnabled, vpOnly, vpUrl]);
 
   const refreshSession = useCallback(async () => {
     try {
@@ -321,8 +338,11 @@ export default function AccountShell() {
     finally { setLogoutBusy(false); }
   };
 
+  if (routeBlocked) return <Navigate to={homeUrl} replace />;
+
   const mobilePageTitle = accountSettingsRoute
     ? 'Optionen'
+    : converterRoute ? 'Dateikonverter'
     : notesRoute ? 'Notizen'
     : location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'Admin'
       : location.pathname.startsWith(`${vpUrl}abos`) ? 'Mitteilungen'
@@ -346,18 +366,14 @@ export default function AccountShell() {
           planHoverTimer.current = null;
           setPlanHoverOpen(false);
         }}>
-          <div className="nav-group">
-            {vpOnly ? (
-              <span className="nav-btn is-disabled" aria-disabled="true">
-                <CalleIcon name="calendar" />Kalender
-              </span>
-            ) : (
+          {calendarFeatureEnabled && (
+            <div className="nav-group">
               <Link to={calendarUrl} className={`nav-btn ${calActive ? 'on' : ''}`}>
                 <CalleIcon name="calendar" />Kalender
               </Link>
-            )}
-          </div>
-          {VERTRETUNGSPLAN_ENABLED && (
+            </div>
+          )}
+          {vpFeatureEnabled && (
             <div className="nav-group"
               onMouseEnter={() => {
                 if (planHoverTimer.current !== null) window.clearTimeout(planHoverTimer.current);
@@ -377,7 +393,7 @@ export default function AccountShell() {
               </div>
             </div>
           )}
-          {VERTRETUNGSPLAN_ENABLED && (
+          {notifyFeatureEnabled && (
             <div className="nav-group">
               <Link to={notificationsUrl} className={`nav-btn ${ntfyActive ? 'on' : ''}`}>
                 <CalleIcon name="notifications" />Mitteilungen
@@ -412,7 +428,7 @@ export default function AccountShell() {
           )}
         </nav>
         <div className="side-bottom">
-          <ExtrasMenu username={username} />
+          <ExtrasMenu username={username} features={features} />
           <div className="user-bar">
             <button className="user-btn">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
@@ -438,11 +454,11 @@ export default function AccountShell() {
       {/* MAIN CONTENT */}
       <main className="app-main">
         {accountStatusError && <div style={{padding:'8px 16px',color:'#9d174d',fontSize:13,fontWeight:600}}>{accountStatusError}</div>}
-        <Outlet context={{ username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, courseColors, setVPDisplayPreferences, refreshSession, shellLogout: logout } satisfies AccountShellContext} />
+        <Outlet context={{ username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, courseColors, features, setVPDisplayPreferences, refreshSession, shellLogout: logout } satisfies AccountShellContext} />
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
-      {!notesRoute && (
+      {!notesRoute && !converterRoute && (calendarFeatureEnabled || vpFeatureEnabled) && (
         <aside className={`rail desktop-only ${railCollapsed ? 'collapsed' : ''}`} onClick={() => { if (railCollapsed) setRailCollapsed(false); }}>
           <div className="rail-head">
             <span className="rail-title">Zusammenfassung</span>
@@ -452,7 +468,7 @@ export default function AccountShell() {
           </div>
           <span className="rail-collapsed-label">Zusammenfassung</span>
           <div className="rail-body" id="railBody">
-            {accessLoaded && <DailyOverview vpOnly={vpOnly} blockMode={vpBlockMode} courseColors={courseColors} />}
+            {accessLoaded && <DailyOverview vpOnly={vpOnly} vpEnabled={vpFeatureEnabled} calendarEnabled={calendarFeatureEnabled} blockMode={vpBlockMode} courseColors={courseColors} />}
           </div>
         </aside>
       )}
@@ -462,6 +478,7 @@ export default function AccountShell() {
         <BottomDock
           username={username}
           vpOnly={vpOnly}
+          features={features}
           isAdmin={isAdmin}
           adminModeActive={adminModeActive}
           adminCountdownLabel={adminCountdownLabel}
@@ -470,7 +487,7 @@ export default function AccountShell() {
       </div>
       {activeTour && accessLoaded
         && activeTour.username === username.toLocaleLowerCase()
-        && activeTour.variant === (vpOnly ? 'vp' : 'calendar') && (
+        && ((activeTour.variant === 'calendar' && calendarFeatureEnabled) || (activeTour.variant === 'vp' && vpFeatureEnabled)) && (
         <FeatureTour
           variant={activeTour.variant}
           username={username}

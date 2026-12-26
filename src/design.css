@@ -448,7 +448,7 @@ table.vp-tbl { width: 100%; border-collapse: collapse; table-layout: fixed; min-
 @media (max-width: 900px) {
   .side, .rail { display: none !important; }
   .dock-wrap { position: relative; display: flex; justify-content: center; padding: 0 12px calc(12px + env(safe-area-inset-bottom)); pointer-events: none; z-index: 40; }
-  .dock { pointer-events: auto; width: 100%; max-width: 416px; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 5px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; box-shadow: 0 12px 30px rgba(0,0,0,.22); }
+  .dock { pointer-events: auto; width: 100%; max-width: 416px; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 5px; display: grid; grid-template-columns: repeat(var(--dock-count, 4), 1fr); gap: 3px; box-shadow: 0 12px 30px rgba(0,0,0,.22); }
   .dock-btn { border-radius: 999px; padding: 7px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--muted); font-size: 10.5px; font-weight: 600; --cut-c: var(--surface); }
   .dock-btn.on { background: var(--accent); color: #fff; --cut-c: var(--accent); }
   .dock-btn.on .ico .ac, .dock-btn.on .calle-icon .ac { stroke: #fff; }

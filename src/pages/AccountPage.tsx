@@ -14,6 +14,8 @@ import { acknowledgeInfo, checkUser, fetchCurrentSession, getApiUrl, hasActiveSe
 import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import { notifyCourseColorsChange, notifyOverviewRefresh } from '../lib/overviewRefresh';
 import { clearStoredSession, saveStoredSession } from '../lib/auth';
+import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+import { getAccountHomePath, isFeatureEnabled } from '../lib/userFeatures';
 import { Course, User, UserPreferences } from '../types';
 
 function loginUrl(username: string, next: string): string {
@@ -36,10 +38,13 @@ export default function AccountPage() {
     csrfToken,
     vpBlockMode,
     vpShowTimes,
+    features,
     setVPDisplayPreferences,
     refreshSession,
     shellLogout,
   } = useAccountShell();
+  const calendarFeatureEnabled = isFeatureEnabled('calendar', features, vpOnly);
+  const vpFeatureEnabled = isFeatureEnabled('vp', features, vpOnly);
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
@@ -49,6 +54,7 @@ export default function AccountPage() {
   const [vpSettingsSaving, setVpSettingsSaving] = useState(false);
   const [vpSettingsMessage, setVpSettingsMessage] = useState('');
   const [vpPinOpen, setVpPinOpen] = useState(false);
+  const [vpOldPin, setVpOldPin] = useState('');
   const [vpPin, setVpPin] = useState('');
   const [vpPinConfirm, setVpPinConfirm] = useState('');
   const [vpPinSaving, setVpPinSaving] = useState(false);
@@ -336,8 +342,10 @@ export default function AccountPage() {
     return <div className="calle-loading" role="status">calle lädt …</div>;
   }
 
-  if (vpOnly) {
-    if (!location.pathname.endsWith('/settings')) return <Navigate to={`/${encodeURIComponent(username)}/vp/`} replace />;
+  if (!calendarFeatureEnabled) {
+    if (!location.pathname.endsWith('/settings')) {
+      return <Navigate to={getAccountHomePath(username, features, VERTRETUNGSPLAN_ENABLED, vpOnly)} replace />;
+    }
     const saveAccent = (color: string) => {
       setAccentColor(color);
       localStorage.setItem(`calle-accent:${username}`, color);
@@ -394,18 +402,25 @@ export default function AccountPage() {
       setVpSettingsSaving(true);
       setVpSettingsMessage('');
       try {
-        const body = new URLSearchParams({ csrf_token: csrfToken, vp_block_mode: vpBlockSetting ? '1' : '0', vp_show_times: vpTimesSetting ? '1' : '0' });
-        const response = await fetch(`/${encodeURIComponent(username)}/vp/api/react/display-preferences`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
-        const result = await response.json().catch(() => ({})) as { error?: string };
-        if (!response.ok) throw new Error(result.error || 'VP-Einstellungen konnten nicht gespeichert werden.');
-        setVPDisplayPreferences(vpBlockSetting, vpTimesSetting);
-        setVpSettingsMessage('Einstellungen gespeichert.');
-        notifyOverviewRefresh();
+        if (vpOnly) {
+          const body = new URLSearchParams({ csrf_token: csrfToken, vp_block_mode: vpBlockSetting ? '1' : '0', vp_show_times: vpTimesSetting ? '1' : '0' });
+          const response = await fetch(`/${encodeURIComponent(username)}/vp/api/react/display-preferences`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+          const result = await response.json().catch(() => ({})) as { error?: string };
+          if (!response.ok) throw new Error(result.error || 'VP-Einstellungen konnten nicht gespeichert werden.');
+          setVPDisplayPreferences(vpBlockSetting, vpTimesSetting);
+          setVpSettingsMessage('Einstellungen gespeichert.');
+          notifyOverviewRefresh();
+        } else {
+          if (!user) throw new Error('Anmeldung erforderlich.');
+          await updatePreferences({ ...user.preferences, vpBlockMode: vpBlockSetting, vpShowTimes: vpTimesSetting });
+          setVpSettingsMessage('Einstellungen gespeichert.');
+        }
       } catch (reason) {
         setVpSettingsMessage(reason instanceof Error ? reason.message : 'VP-Einstellungen konnten nicht gespeichert werden.');
       } finally { setVpSettingsSaving(false); }
     };
     const openVpPinModal = () => {
+      setVpOldPin('');
       setVpPin('');
       setVpPinConfirm('');
       setVpPinError('');
@@ -415,6 +430,7 @@ export default function AccountPage() {
     const closeVpPinModal = () => {
       setVpPinOpen(false);
       setVpPinError('');
+      setVpOldPin('');
       setVpPin('');
       setVpPinConfirm('');
     };
@@ -428,24 +444,50 @@ export default function AccountPage() {
         setVpPinError('Die PIN-Wiederholung stimmt nicht überein.');
         return;
       }
+      const requiresOldPin = !vpOnly && Boolean(user?.hasPin) && !user?.preferences.forcePinChange;
+      if (requiresOldPin && !/^\d{4}$/.test(vpOldPin)) {
+        setVpPinError('Bitte gib deine aktuelle PIN ein.');
+        return;
+      }
       setVpPinSaving(true);
       setVpPinError('');
       try {
-        const body = new URLSearchParams({ csrf_token: csrfToken, pin: vpPin, pin_confirm: vpPinConfirm });
-        const response = await fetch(`/${encodeURIComponent(username)}/vp/api/react/pin`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body,
-        });
-        const result = await response.json().catch(() => ({})) as { error?: string };
-        if (!response.ok) throw new Error(result.error || 'PIN konnte nicht gespeichert werden.');
-        const refreshed = await refreshSession();
+        if (vpOnly) {
+          const body = new URLSearchParams({ csrf_token: csrfToken, pin: vpPin, pin_confirm: vpPinConfirm });
+          const response = await fetch(`/${encodeURIComponent(username)}/vp/api/react/pin`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body,
+          });
+          const result = await response.json().catch(() => ({})) as { error?: string };
+          if (!response.ok) throw new Error(result.error || 'PIN konnte nicht gespeichert werden.');
+          const refreshed = await refreshSession();
+          setVpProfileNotice('PIN geändert.');
+          if (!refreshed) window.location.reload();
+        } else {
+          if (!user) throw new Error('Anmeldung erforderlich.');
+          if (!user.hasPin || user.preferences.forcePinChange) {
+            const response = await fetch(`${getApiUrl()}/api/pin`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin: vpPin, pinConfirm: vpPinConfirm }),
+            });
+            const result = await response.json().catch(() => ({})) as { user?: User; error?: string };
+            if (!response.ok) throw new Error(result.error || 'PIN konnte nicht gespeichert werden.');
+            invalidateCurrentSessionCache();
+            if (result.user) setUser(result.user);
+            else setUser(prev => prev ? { ...prev, hasPin: true, preferences: { ...prev.preferences, forcePinChange: false } } : prev);
+          } else {
+            await updatePreferences({ ...user.preferences, forcePinChange: false }, vpPin, undefined, vpOldPin);
+          }
+          setVpProfileNotice('PIN geändert.');
+        }
         setVpPinOpen(false);
+        setVpOldPin('');
         setVpPin('');
         setVpPinConfirm('');
-        setVpProfileNotice('PIN geändert.');
-        if (!refreshed) window.location.reload();
       } catch (reason) {
         setVpPinError(reason instanceof Error ? reason.message : 'PIN konnte nicht gespeichert werden.');
       } finally {
@@ -460,6 +502,8 @@ export default function AccountPage() {
           <SettingsProfileCard
             username={username}
             className={accountClassName}
+            features={features}
+            pinLabel={vpOnly || user?.hasPin ? 'PIN ändern' : 'PIN festlegen'}
             onPinChange={openVpPinModal}
             onLogout={() => void shellLogout()}
             notice={vpProfileNotice}
@@ -467,7 +511,7 @@ export default function AccountPage() {
           <div className="calle-set-scroll">
             <div className="calle-set-layout is-simple">
               <div className="calle-set-side">
-                <SettingsAccordion
+                {vpOnly && (<SettingsAccordion
                   eyebrow="Unterricht"
                   title="Meine Kurse"
                   summary={vpCoursesLoading ? 'Lädt …' : `${vpSelectedCourses.size} gewählt`}
@@ -538,8 +582,8 @@ export default function AccountPage() {
                       {vpCoursesMessage && <p className="vp-settings-feedback" role="status">{vpCoursesMessage}</p>}
                     </>
                   )}
-                </SettingsAccordion>
-                <SettingsAccordion
+                </SettingsAccordion>)}
+                {vpFeatureEnabled && (<SettingsAccordion
                   eyebrow="Unterricht"
                   title="Stundenplan"
                   open={openSettingsSections.stundenplan}
@@ -555,7 +599,7 @@ export default function AccountPage() {
                   </div>
                   <button type="button" className="calle-primary-pill vp-only-save" onClick={() => void saveVpSettings()} disabled={vpSettingsSaving}>{vpSettingsSaving ? 'Speichert …' : 'Änderungen speichern'}</button>
                   {vpSettingsMessage && <p className="vp-settings-feedback" role="status">{vpSettingsMessage}</p>}
-                </SettingsAccordion>
+                </SettingsAccordion>)}
                 <SettingsAccordion
                   eyebrow="Darstellung"
                   title="Aussehen"
@@ -584,7 +628,7 @@ export default function AccountPage() {
                     </div>
                   </label>
                 </SettingsAccordion>
-                <SettingsAccordion
+                {vpFeatureEnabled && (<SettingsAccordion
                   eyebrow="Hilfe"
                   title="Einführung"
                   open={openSettingsSections.einfuehrung}
@@ -594,7 +638,7 @@ export default function AccountPage() {
                     navigate(`/${encodeURIComponent(username)}/vp/`);
                     startFeatureTour('vp', username);
                   }}>Einführung starten</button>
-                </SettingsAccordion>
+                </SettingsAccordion>)}
               </div>
             </div>
             <footer className="calle-set-foot">
@@ -616,6 +660,21 @@ export default function AccountPage() {
               </header>
               <form className="calle-set-form" onSubmit={saveVpPin}>
                 <div className="calle-pin-fields">
+                  {!vpOnly && user?.hasPin && !user.preferences.forcePinChange && (
+                    <label className="calle-field">
+                      <span>Aktuelle PIN</span>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        pattern="[0-9]{4}"
+                        autoComplete="current-password"
+                        maxLength={4}
+                        value={vpOldPin}
+                        onChange={event => setVpOldPin(event.target.value.replace(/\D/g, '').slice(0, 4))}
+                        placeholder="••••"
+                      />
+                    </label>
+                  )}
                   <label className="calle-field">
                     <span>Neue PIN</span>
                     <input

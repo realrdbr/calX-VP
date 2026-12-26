@@ -1,3 +1,5 @@
+import type { UserFeatures } from '../userFeatures.ts';
+
 export interface Lesson {
   fach?: string | null;
   fachmeta?: string | null;
@@ -43,6 +45,7 @@ export interface User {
   ntfy_username: string;
   ntfy_password: string;
   vp_only?: boolean;
+  features?: UserFeatures;
 }
 
 export interface SavedPlanFilter {

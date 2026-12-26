@@ -1,5 +1,6 @@
 import CalleIcon from './CalleIcon';
 import ExtrasMenu from './ExtrasMenu';
+import type { UserFeatures } from '../types';
 
 interface Props {
   username: string;
@@ -8,6 +9,7 @@ interface Props {
   onLogout?: () => void;
   pinLabel?: string;
   notice?: string;
+  features?: UserFeatures;
 }
 
 export default function SettingsProfileCard({
@@ -17,6 +19,7 @@ export default function SettingsProfileCard({
   onLogout,
   pinLabel = 'PIN ändern',
   notice,
+  features,
 }: Props) {
   const classLabel = className?.trim() ? `Klasse ${className.trim()}` : 'Konto';
   return (
@@ -30,7 +33,7 @@ export default function SettingsProfileCard({
           <span>{classLabel}</span>
         </div>
         <div className="extras-profile-slot">
-          <ExtrasMenu username={username} variant="compact" />
+          <ExtrasMenu username={username} variant="compact" features={features} />
         </div>
       </div>
       <div className="calle-profile-actions">

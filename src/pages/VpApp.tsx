@@ -13,6 +13,8 @@ import LegalLinks from '../components/LegalLinks';
 import PageLegalFooter from '../components/PageLegalFooter';
 import { useAccountShell } from '../components/AccountShell';
 import { courseColorInk, findCourseColor } from '../lib/courseColor';
+import { defaultClientFeatures, isFeatureEnabled, normalizeUserFeatures } from '../lib/userFeatures';
+import type { UserFeatures } from '../types';
 import { notifyOverviewRefresh } from '../lib/overviewRefresh';
 import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import { useSwipeNavigation, type SwipeDirection, type SwipeNavigationResult } from '../lib/useSwipeNavigation';
@@ -27,6 +29,7 @@ interface VpUser {
   mustChangePin?: boolean;
   showTimes?: boolean;
   onboardingDone?: boolean;
+  features?: UserFeatures;
 }
 
 interface VpSession {
@@ -1241,12 +1244,14 @@ export default function VpApp() {
 
   const setSessionFromPayload = useCallback((value: JsonRecord, mustChangePin = false) => {
     if (!isRecord(value.user) || typeof value.csrfToken !== 'string') return;
+    const vpOnly = Boolean(value.user.vpOnly);
     setSession({
       user: {
         username: String(value.user.username ?? ''),
         className: String(value.user.className ?? ''),
-        vpOnly: Boolean(value.user.vpOnly),
+        vpOnly,
         mustChangePin,
+        features: normalizeUserFeatures(value.user.features, defaultClientFeatures({ vpOnly })),
         showTimes: isRecord(value.user.displayPreferences) ? value.user.displayPreferences.vpShowTimes === true : false,
         onboardingDone: isRecord(value.user.displayPreferences) ? value.user.displayPreferences.onboardingDone === true : false,
       },
@@ -1502,11 +1507,16 @@ export default function VpApp() {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const epoch = cacheEpoch.current;
     const username = session.user.username.toLocaleLowerCase();
+    const sessionFeatures = normalizeUserFeatures(session.user.features, defaultClientFeatures({ vpOnly: session.user.vpOnly }));
+    const canPrefetchPlan = isFeatureEnabled('vp', sessionFeatures, session.user.vpOnly);
+    const canPrefetchNotify = isFeatureEnabled('notify', sessionFeatures, session.user.vpOnly);
     const allTargets: Array<{ endpoint: 'plan' | 'teacher' | 'rooms' | 'subscriptions'; query: string }> = [
-      { endpoint: 'plan', query: '' },
-      { endpoint: 'teacher', query: '' },
-      { endpoint: 'rooms', query: '' },
-      { endpoint: 'subscriptions', query: '' },
+      ...(canPrefetchPlan ? [
+        { endpoint: 'plan' as const, query: '' },
+        { endpoint: 'teacher' as const, query: '' },
+        { endpoint: 'rooms' as const, query: '' },
+      ] : []),
+      ...(canPrefetchNotify ? [{ endpoint: 'subscriptions' as const, query: '' }] : []),
     ];
     const targets = allTargets.filter(target => target.endpoint !== page);
     const warm = () => {
@@ -1542,7 +1552,7 @@ export default function VpApp() {
   }, [API_PATH, page, session, rememberCachedPayload]);
 
   useEffect(() => {
-    if (!session || page === 'login' || page === 'pin') return;
+    if (!session || page === 'login' || page === 'pin' || page === 'subscriptions') return;
     let timer: number | null = null;
     let stopped = false;
     let fastPollsRemaining = 15;

@@ -28,6 +28,8 @@ import {
   verifyAdminModeToken,
 } from '../adminMode.ts';
 import type { SavedPlanFilter } from './types.ts';
+import { resolveUserFeatures } from '../userFeatures.ts';
+import type { UserFeatureKey, UserFeatureOverrides, UserFeatures } from '../userFeatures.ts';
 import {
   buildFreeRoomDetails,
   findClassLessonRoomsInPlan,
@@ -58,6 +60,7 @@ export interface VPUser {
   vp_block_mode?: boolean;
   vp_show_times?: boolean;
   onboarding_done?: boolean;
+  features?: UserFeatures;
 }
 
 type VPRequest = Request & { vpPathUsername?: string };
@@ -98,6 +101,7 @@ export interface LoginLockError extends Error {
 export interface VPStore {
   isAdmin?(username: string): boolean | Promise<boolean>;
   getSession(token: string): VPSession | null | Promise<VPSession | null>;
+  getUserFeatures?(username: string): UserFeatureOverrides | Promise<UserFeatureOverrides>;
   ipLockRemainingSeconds(ip: string): number | Promise<number>;
   getLoginIdentity(username: string): Promise<[resolvedUsername: string, requiresPin: boolean]>;
   recordFailedLoginAttempt(username: string, ip: string): void | Promise<void>;
@@ -1188,10 +1192,43 @@ export function createVpApp(dependencies: VPDependencies): Express {
     next();
   });
 
+  const FEATURE_DISABLED_MESSAGE = 'Diese Funktion ist für dein Konto deaktiviert.';
+  const featureOptionsFor = (user: VPUser) => ({
+    vpOnly: user.vp_only,
+    vpEnabled: env.VP_APP_ENABLED !== 'false',
+    calendarEnabled: env.CALENDAR_APP_ENABLED !== 'false',
+  });
+  const resolveFeaturesForUser = async (user: VPUser): Promise<UserFeatures> => {
+    const overrides = store.getUserFeatures ? await store.getUserFeatures(user.username) : (user.features ?? {});
+    return resolveUserFeatures(overrides, featureOptionsFor(user));
+  };
+  const enrichSession = async (session: VPSession | null): Promise<VPSession | null> => {
+    if (!session) return null;
+    const features = await resolveFeaturesForUser(session.user);
+    return { ...session, user: { ...session.user, features } };
+  };
+  const canUseCalendar = (user: VPUser): boolean => user.features ? user.features.calendar : !user.vp_only;
+  const denyFeature = (response: Response, asJson: boolean): void => {
+    if (asJson) jsonResponse(response, { error: FEATURE_DISABLED_MESSAGE, code: 'FEATURE_DISABLED' }, 403);
+    else errorResponse(response, 403, FEATURE_DISABLED_MESSAGE);
+  };
+  const requiredGetFeature = (pathname: string): UserFeatureKey | null => {
+    if (pathname === '/abos' || pathname === '/api/react/subscriptions') return 'notify';
+    if (['/', '/lehrer', '/raeume', '/api/react/plan', '/api/react/teacher', '/api/react/rooms', '/api/plan-version', '/api/room-version'].includes(pathname)) return 'vp';
+    return null;
+  };
+  const requiredPostFeature = (pathname: string): UserFeatureKey | null => {
+    if (pathname === '/abos' || pathname === '/abos/test') return 'notify';
+    if (pathname === '/plan-filters' || pathname === '/filter-preset' || pathname === '/onboarding-done') return 'vp';
+    return null;
+  };
+
   const getSession = async (request: Request): Promise<VPSession | null> => {
     const pathUsername = (request as VPRequest).vpPathUsername;
     for (const token of sessionTokensFromCookieHeader(request.headers.cookie)) {
-      const session = await store.getSession(token);
+      const rawSession = await store.getSession(token);
+      if (!rawSession) continue;
+      const session = await enrichSession(rawSession);
       if (session && (!pathUsername || session.user.username.toLowerCase() === pathUsername.toLowerCase())) return session;
     }
     return null;
@@ -1392,7 +1429,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         const [stored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
         stored[selectedClass] = selectedKeys;
         await store.replaceSubjects(session.user.id, stored);
-        if (!session.user.vp_only) {
+        if (canUseCalendar(session.user)) {
           await store.replaceCalendarCourseIds(session.user.username, new Set([...selectedKeys].map((key) => removePrefix(key, 'subject:'))));
         }
       }
@@ -1577,7 +1614,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         store.getSelectedTeachers(user.id),
         store.getSubjectSelections(user.id, user.class_name),
         store.loadNotifySettings(user.id),
-        user.vp_only ? Promise.resolve<readonly CalendarEventTypeOption[]>([]) : store.getCalendarEventTypes(user.username),
+        !canUseCalendar(user) ? Promise.resolve<readonly CalendarEventTypeOption[]>([]) : store.getCalendarEventTypes(user.username),
       ]);
       [selectedClasses, hasSelectedClasses] = selectedClassesState;
       selectedTeachers = selectedTeachersState;
@@ -1597,7 +1634,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           selectedSubjectsByClass[className] = new Set([...calendarCourses].map(data.subjectKey).filter((key) => allowed.has(key)));
         }
       }
-      if (user.vp_only) {
+      if (!canUseCalendar(user)) {
         settings = { ...settings, calendar_notifications_enabled: false, calendar_notification_types: [] };
       } else if (!hasSettings && !settings.calendar_notification_types.length) {
         settings = {
@@ -1622,7 +1659,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     await credentialsTask;
     if (asJson) {
       jsonResponse(response, {
-        user: { username: user.username, className: user.class_name, vpOnly: user.vp_only },
+        user: { username: user.username, className: user.class_name, vpOnly: user.vp_only, features: user.features },
         classOptions,
         selectedClasses,
         subjectOptionsByClass,
@@ -1722,7 +1759,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     }
     if (pathname === '/api/session') {
       const session = await getSession(request);
-      if (session) jsonResponse(response, { user: { username: session.user.username, vpOnly: session.user.vp_only } });
+      if (session) jsonResponse(response, { user: { username: session.user.username, vpOnly: session.user.vp_only, features: session.user.features } });
       else sendUnauthorized(response);
       return;
     }
@@ -1769,11 +1806,16 @@ export function createVpApp(dependencies: VPDependencies): Express {
           error: 'Bitte ändere zuerst deine PIN.',
           mustChangePin: true,
           csrfToken: session.csrf_token,
-          user: { username: session.user.username, className: session.user.class_name, vpOnly: session.user.vp_only },
+          user: { username: session.user.username, className: session.user.class_name, vpOnly: session.user.vp_only, features: session.user.features },
         }, 428);
         return;
       }
       await sendHtml(response, request, pages.renderRequiredPin(session));
+      return;
+    }
+    const requiredFeature = requiredGetFeature(pathname);
+    if (requiredFeature && session.user.features && !session.user.features[requiredFeature]) {
+      denyFeature(response, pathname.startsWith('/api/react/'));
       return;
     }
     if (['/api/react/plan', '/api/react/teacher', '/api/react/rooms'].includes(pathname)) {
@@ -1789,7 +1831,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       }
     }
     if (pathname === '/api/react/session') {
-      const courseColors = !session.user.vp_only && store.getCalendarCourseColors
+      const courseColors = canUseCalendar(session.user) && store.getCalendarCourseColors
         ? await store.getCalendarCourseColors(session.user.username)
         : null;
       jsonResponse(response, {
@@ -1797,6 +1839,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           username: session.user.username,
           className: session.user.class_name,
           vpOnly: session.user.vp_only,
+          features: session.user.features,
           displayPreferences: { vpBlockMode: session.user.vp_block_mode ?? true, vpShowTimes: session.user.vp_show_times ?? false, ...(session.user.vp_only ? { onboardingDone: session.user.onboarding_done === true } : {}) },
           ...(courseColors ? { courseColors } : {}),
         },
@@ -2340,6 +2383,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
           className: user.class_name,
           vpOnly: user.vp_only,
           mustChangePin: user.must_change_pin,
+          features: await resolveFeaturesForUser(user),
         },
         csrfToken,
         infoAcknowledged,
@@ -2377,6 +2421,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
         className: user.class_name,
         vpOnly: user.vp_only,
         mustChangePin: user.must_change_pin,
+        features: await resolveFeaturesForUser(user),
       },
       csrfToken,
       infoAcknowledged,
@@ -2443,7 +2488,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     response.status(200).set({
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
-    }).json({ user: { username: user.username } });
+    }).json({ user: { username: user.username, features: await resolveFeaturesForUser(user) } });
   };
 
   const handlePost = async (request: Request, response: Response, dataForm: FormData): Promise<void> => {
@@ -2483,7 +2528,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
     }
     let session: VPSession | null = null;
     for (const token of sessionTokensFromCookieHeader(request.headers.cookie)) {
-      session = await store.getSession(token);
+      session = await enrichSession(await store.getSession(token));
       if (session) break;
     }
     const pathUsername = (request as VPRequest).vpPathUsername;
@@ -2632,6 +2677,11 @@ export function createVpApp(dependencies: VPDependencies): Express {
       sendRedirect(response, '/');
       return;
     }
+    const requiredFeature = requiredPostFeature(pathname);
+    if (requiredFeature && session.user.features && !session.user.features[requiredFeature]) {
+      denyFeature(response, reactApi);
+      return;
+    }
     if (pathname === '/onboarding-done') {
       if (!session.user.vp_only) {
         jsonResponse(response, { error: 'Diese Aktion ist nur für VP-only-Konten verfügbar.' }, 403);
@@ -2705,7 +2755,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       stored[className] = new Set(subjectKeys);
       await store.replaceSubjects(session.user.id, stored);
       const preserveCourses = first(dataForm, 'preserve_courses') === '1';
-      if (!session.user.vp_only && !preserveCourses) {
+      if (canUseCalendar(session.user) && !preserveCourses) {
         await store.replaceCalendarCourseIds(session.user.username, new Set(subjectKeys.map(key => removePrefix(key, 'subject:'))));
       }
       const keepPreset = first(dataForm, 'keep_preset') === '1';
@@ -3062,12 +3112,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
         if (!lessonTimes.length) lessonTimes = splitTimeList(first(dataForm, 'lesson_notification_times'));
         if (!lessonTimes.length) throw new Error('Bitte hinterlege mindestens eine Uhrzeit für Stundenbenachrichtigungen.');
 
-        const eventTypeOptions = session.user.vp_only ? [] : await store.getCalendarEventTypes(session.user.username);
+        const eventTypeOptions = !canUseCalendar(session.user) ? [] : await store.getCalendarEventTypes(session.user.username);
         let selectedEventTypes: string[] = [];
         let categoryTimes: Record<string, string> = {};
         let categoryDays: Record<string, number> = {};
         let calendarNotificationsEnabled = false;
-        if (!session.user.vp_only) {
+        if (canUseCalendar(session.user)) {
           const allowed = new Set(eventTypeOptions.map((option) => option.id));
           selectedEventTypes = [...new Set(dataForm.calendar_event_type ?? [])];
           if (selectedEventTypes.some((type) => !allowed.has(type))) throw new Error('Die ausgewählten Kalender-Kategorien sind ungültig.');

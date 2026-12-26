@@ -40,7 +40,7 @@ const MAX_MONTH_EVENT_LANES = 3;
 
 export default function CalendarView({ user, onUpdatePreferences, page = 'calendar', isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout, onStartTour, tourResetSignal = 0 }: Props) {
   const navigate = useNavigate();
-  const { setThemeMode, setAccentColor } = useAccountShell();
+  const { setThemeMode, setAccentColor, features, vpOnly } = useAccountShell();
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState<'month' | 'week'>('month');
   const eventLoadVersion = useRef(0);
@@ -1053,6 +1053,8 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           onAccentColorChange={setAccentColor}
           username={user.username}
           className={user.className}
+          vpOnly={vpOnly}
+          features={features}
           onCategoriesChanged={async () => { await Promise.all([loadCategories(), loadEvents()]); }}
         />
       )}

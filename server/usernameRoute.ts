@@ -13,7 +13,7 @@ const vpReactPages = new Set(['/', '/lehrer', '/raeume', '/abos', '/login', '/pi
 export function isAccountReactPageRoute(requestUrl: string): boolean {
   const pathname = requestUrl.split('?', 1)[0]!;
   if (/^\/notes\/join\/[A-Za-z0-9_-]{16,96}\/?$/.test(pathname)) return true;
-  const match = /^\/([^/]+)(?:\/(calendar|settings|admin|notes)(?:\/([^/]+))?)?\/?$/.exec(pathname);
+  const match = /^\/([^/]+)(?:\/(calendar|settings|admin|notes|converter)(?:\/([^/]+))?)?\/?$/.exec(pathname);
   if (!match) return false;
   if (match[3] && (match[2] !== 'notes' || !/^[a-f0-9]{32}$/.test(match[3]))) return false;
   try {

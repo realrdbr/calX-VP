@@ -156,6 +156,7 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
   let requester: net.Socket | undefined;
   let backupWorker: ChildProcess | undefined;
   let etherpadWorker: ChildProcess | undefined;
+  let converterWorker: ChildProcess | undefined;
   let status = 0;
   const requestStop = () => {
     stopping = true;
@@ -227,6 +228,24 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
         etherpadWorker = undefined;
       }
     }
+    if (options.mode !== "vp-only") {
+      try {
+        converterWorker = spawn(process.execPath, [
+          "--import", "tsx", join(ROOT, "ops-ts", "converter_runtime.ts"), "--loop",
+        ], { cwd: ROOT, detached: true, stdio: ["ignore", 1, 2] });
+        await new Promise<void>((resolvePromise, reject) => {
+          converterWorker!.once("spawn", () => resolvePromise());
+          converterWorker!.once("error", reject);
+        });
+        converterWorker.once("error", (error) => {
+          console.log(`WARNUNG: Konverter-Updateprüfung unerwartet beendet: ${formatError(error)}`);
+          converterWorker = undefined;
+        });
+      } catch (error) {
+        console.log(`WARNUNG: Konverter-Updateprüfung konnte nicht gestartet werden: ${formatError(error)}`);
+        converterWorker = undefined;
+      }
+    }
     writeReady(readyFd);
     if (readyFd !== undefined) closeSync(readyFd);
     console.log("Hintergrundbetrieb aktiv.");
@@ -238,6 +257,10 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
       if (etherpadWorker && etherpadWorker.exitCode !== null) {
         console.log("WARNUNG: Etherpad-Updateprüfung unerwartet beendet.");
         etherpadWorker = undefined;
+      }
+      if (converterWorker && converterWorker.exitCode !== null) {
+        console.log("WARNUNG: Konverter-Updateprüfung unerwartet beendet.");
+        converterWorker = undefined;
       }
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_000));
     }
@@ -258,6 +281,14 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
       await new Promise<void>((resolvePromise) => etherpadWorker!.once("exit", () => resolvePromise()));
+    }
+    if (converterWorker && converterWorker.exitCode === null) {
+      try {
+        process.kill(-converterWorker.pid!, "SIGTERM");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+      await new Promise<void>((resolvePromise) => converterWorker!.once("exit", () => resolvePromise()));
     }
     if (options.backups) {
       console.log("Erstelle Abschlussbackup...");

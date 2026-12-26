@@ -52,12 +52,17 @@ ETHERPAD_ENABLED=0
 case "$MODE" in
   docker|docker-proxy|calendar-only) ETHERPAD_ENABLED=1 ;;
 esac
+CONVERTER_ENABLED=0
+case "$MODE" in
+  docker|docker-proxy|calendar-only|local) CONVERTER_ENABLED=1 ;;
+esac
 COMPOSE_FILES=(-f "$ROOT_DIR/docker-compose.yml")
 if (( ETHERPAD_ENABLED )); then
   COMPOSE_FILES+=(-f "$ROOT_DIR/.local-state/etherpad/compose.yml")
 fi
 BACKUP_PID=""
 ETHERPAD_PID=""
+CONVERTER_PID=""
 CHILD_PID=""
 SHUTTING_DOWN=0
 STARTUP_COMPLETE=0
@@ -87,6 +92,10 @@ shutdown() {
   if [[ -n "$ETHERPAD_PID" ]]; then
     kill -TERM -- "-$ETHERPAD_PID" 2>/dev/null || kill -TERM "$ETHERPAD_PID" 2>/dev/null || true
     wait "$ETHERPAD_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$CONVERTER_PID" ]]; then
+    kill -TERM -- "-$CONVERTER_PID" 2>/dev/null || kill -TERM "$CONVERTER_PID" 2>/dev/null || true
+    wait "$CONVERTER_PID" 2>/dev/null || true
   fi
   if (( exit_code != 0 && STARTUP_COMPLETE == 0 )) && [[ "$MODE" != local ]]; then
     echo "[start-all] Start fehlgeschlagen (Exit $exit_code). Container bleiben für die Diagnose erhalten."
@@ -139,6 +148,14 @@ if (( ETHERPAD_ENABLED )); then
   fi
 fi
 
+if (( CONVERTER_ENABLED )); then
+  mkdir -p "$ROOT_DIR/.local-state/converter"
+  chmod 700 "$ROOT_DIR/.local-state/converter"
+  if ! node --import tsx "$ROOT_DIR/ops-ts/converter_runtime.ts" --prepare; then
+    echo "[start-all] WARNUNG: Konverter-Engines konnten nicht vorbereitet werden. CALLE startet trotzdem; der Dateikonverter bleibt ggf. nicht verfügbar." >&2
+  fi
+fi
+
 trap shutdown INT TERM EXIT
 
 # Preserve attachments from older containers before Compose recreates them.
@@ -180,6 +197,10 @@ finish_docker_start() {
     setsid node --import tsx "$ROOT_DIR/ops-ts/etherpad_runtime.ts" --loop --mode "$MODE" &
     ETHERPAD_PID=$!
   fi
+  if (( CONVERTER_ENABLED )); then
+    setsid node --import tsx "$ROOT_DIR/ops-ts/converter_runtime.ts" --loop &
+    CONVERTER_PID=$!
+  fi
   STARTUP_COMPLETE=1
 }
 
@@ -214,6 +235,10 @@ case "$MODE" in
     ;;
   local)
     echo "[start-all] Starte Kalender und Vertretungsplan gemeinsam..."
+    if (( CONVERTER_ENABLED )); then
+      setsid node --import tsx "$ROOT_DIR/ops-ts/converter_runtime.ts" --loop &
+      CONVERTER_PID=$!
+    fi
     setsid npm run dev:all &
     CHILD_PID=$!
     wait "$CHILD_PID"

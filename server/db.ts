@@ -2,6 +2,14 @@ import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
 import { Course, COURSES as DEFAULT_COURSES } from '../src/types';
+import {
+  allFeaturesEnabled,
+  parseUserFeatureOverrides,
+  resolveUserFeatures,
+  type UserFeatureOptions,
+  type UserFeatureOverrides,
+  type UserFeatures,
+} from './userFeatures';
 
 dotenv.config();
 
@@ -297,8 +305,10 @@ const memoryStore: {
   courses: Course[];
   admins: string[];
   categories: any[];
+  userFeatures: Record<string, UserFeatureOverrides>;
 } = {
   users: {},
+  userFeatures: {},
   events: [],
   courses: [...DEFAULT_COURSES],
   admins: [],
@@ -368,6 +378,13 @@ export async function initDatabase() {
           class_name VARCHAR(64) NOT NULL DEFAULT '11',
           info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,
           updated_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `);
+
+      await conn.query(`
+        CREATE TABLE IF NOT EXISTS user_features (
+          username VARCHAR(64) PRIMARY KEY,
+          features LONGTEXT NOT NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `);
 
@@ -612,6 +629,73 @@ export function getDbPool(): mysql.Pool | null {
   return isConnected ? pool : null;
 }
 
+function userFeatureOptions(vpOnly: boolean): UserFeatureOptions {
+  return {
+    vpOnly,
+    vpEnabled: process.env.VP_APP_ENABLED !== 'false',
+    calendarEnabled: process.env.CALENDAR_APP_ENABLED !== 'false',
+  };
+}
+
+function resolveStoredUserFeatures(rawOverrides: unknown, status: string, vpOnly: boolean): UserFeatures {
+  if (status === 'ADMIN') return allFeaturesEnabled();
+  return resolveUserFeatures(rawOverrides, userFeatureOptions(vpOnly || status === 'VP_ONLY'));
+}
+
+async function readUserFeatureOverrides(uname: string): Promise<UserFeatureOverrides> {
+  const key = uname.trim().toLowerCase();
+  if (isConnected && pool) {
+    try {
+      const [rows]: any = await pool.query('SELECT features FROM user_features WHERE LOWER(username) = LOWER(?) LIMIT 1', [key]);
+      return parseUserFeatureOverrides(rows[0]?.features);
+    } catch (error: any) {
+      if (error?.code === 'ER_NO_SUCH_TABLE') return {};
+      throw error;
+    }
+  }
+  return memoryStore.userFeatures[key] || {};
+}
+
+async function readAllUserFeatureOverrides(): Promise<Map<string, UserFeatureOverrides>> {
+  const overrides = new Map<string, UserFeatureOverrides>();
+  if (isConnected && pool) {
+    try {
+      const [rows]: any = await pool.query('SELECT username, features FROM user_features');
+      for (const row of rows) {
+        overrides.set(String(row.username || '').trim().toLowerCase(), parseUserFeatureOverrides(row.features));
+      }
+    } catch (error: any) {
+      if (error?.code !== 'ER_NO_SUCH_TABLE') throw error;
+    }
+    return overrides;
+  }
+  for (const [username, value] of Object.entries(memoryStore.userFeatures || {})) {
+    overrides.set(username.toLowerCase(), value);
+  }
+  return overrides;
+}
+
+export async function dbSetUserFeatureOverrides(username: string, overrides: UserFeatureOverrides): Promise<UserFeatureOverrides> {
+  const key = username.trim().toLowerCase();
+  if (!key) throw new Error('Ungültiger Benutzername.');
+  const normalized = parseUserFeatureOverrides(overrides);
+  const hasOverrides = Object.keys(normalized).length > 0;
+  if (isConnected && pool) {
+    if (!hasOverrides) {
+      await pool.query('DELETE FROM user_features WHERE LOWER(username) = LOWER(?)', [key]);
+    } else {
+      await pool.query(
+        'INSERT INTO user_features (username, features) VALUES (?, ?) ON DUPLICATE KEY UPDATE features = VALUES(features)',
+        [key, JSON.stringify(normalized)],
+      );
+    }
+    return normalized;
+  }
+  if (!hasOverrides) delete memoryStore.userFeatures[key];
+  else memoryStore.userFeatures[key] = normalized;
+  return normalized;
+}
+
 // User Operations
 export async function dbGetUser(username: string) {
   const uname = username.toLowerCase();
@@ -623,7 +707,18 @@ export async function dbGetUser(username: string) {
       if (!onlyTables.length || !vpTables.length) return null;
       const [vpRows]: any = await pool.query(`SELECT vp.username, vp.class_name, IF(vp.active = 1 AND only_users.active = 1, 'VP_ONLY', 'BLOCKED') AS status, only_users.pin_hash AS pin, only_users.info_acknowledged FROM vp_users vp JOIN vp_only_users only_users ON only_users.user_id = vp.id LEFT JOIN users calendar_user ON LOWER(calendar_user.username) = LOWER(vp.username) WHERE LOWER(vp.username) = LOWER(?) AND calendar_user.username IS NULL`, [uname]);
       if (!vpRows.length) return null;
-      return { username: vpRows[0].username, courses: [], pin: vpRows[0].pin || undefined, status: vpRows[0].status, vpOnly: true, className: String(vpRows[0].class_name || '11'), infoAcknowledged: !!vpRows[0].info_acknowledged, preferences: { ...DEFAULT_PREFERENCES } };
+      const legacyStatus = vpRows[0].status || 'VP_ONLY';
+      return {
+        username: vpRows[0].username,
+        courses: [],
+        pin: vpRows[0].pin || undefined,
+        status: legacyStatus,
+        vpOnly: true,
+        className: String(vpRows[0].class_name || '11'),
+        infoAcknowledged: !!vpRows[0].info_acknowledged,
+        preferences: { ...DEFAULT_PREFERENCES },
+        features: resolveStoredUserFeatures(await readUserFeatureOverrides(vpRows[0].username || uname), legacyStatus, true),
+      };
     }
     const row = rows[0];
     const rawCourses = typeof row.courses === 'string' ? JSON.parse(row.courses || '[]') : (row.courses || []);
@@ -634,26 +729,30 @@ export async function dbGetUser(username: string) {
         ? (parsedPreferences.darkMode ? 'dark' : 'light')
         : 'system'
     );
+    const status = row.status || 'ACTIVE';
     return {
       username: row.username,
       courses: normalizedCourses,
       pin: row.pin || undefined,
-      status: row.status || 'ACTIVE',
+      status,
       infoAcknowledged: !!row.info_acknowledged,
       className: String(row.class_name || '11'),
-      preferences: { ...DEFAULT_PREFERENCES, ...parsedPreferences, themeMode }
+      preferences: { ...DEFAULT_PREFERENCES, ...parsedPreferences, themeMode },
+      features: resolveStoredUserFeatures(await readUserFeatureOverrides(row.username || uname), status, false),
     };
   }
   const memoryUser = memoryStore.users[uname];
   if (!memoryUser) return null;
+  const memoryStatus = memoryUser.status || 'ACTIVE';
   return {
     username: uname,
     courses: memoryUser.courses || [],
     pin: memoryUser.pin || undefined,
-    status: memoryUser.status || 'ACTIVE',
+    status: memoryStatus,
     infoAcknowledged: !!memoryUser.infoAcknowledged,
     className: memoryUser.className || '11',
-    preferences: { ...DEFAULT_PREFERENCES, ...(memoryUser.preferences || {}) }
+    preferences: { ...DEFAULT_PREFERENCES, ...(memoryUser.preferences || {}) },
+    features: resolveStoredUserFeatures(memoryStore.userFeatures[uname], memoryStatus, false),
   };
 }
 
@@ -834,16 +933,38 @@ export async function dbGetUsers() {
         WHERE u.username IS NULL
         ORDER BY username ASC
       `);
-      return rows.map((r: any) => ({ username: r.username, status: r.status || 'ACTIVE', vpOnly: !!r.vpOnly }));
+      const overrides = await readAllUserFeatureOverrides();
+      return rows.map((r: any) => {
+        const status = r.status || 'ACTIVE';
+        return {
+          username: r.username,
+          status,
+          vpOnly: !!r.vpOnly,
+          features: resolveStoredUserFeatures(overrides.get(String(r.username || '').toLowerCase()), status, !!r.vpOnly),
+        };
+      });
     }
     const [rows]: any = await pool.query('SELECT username, status, 0 AS vpOnly FROM users ORDER BY username ASC');
-    return rows.map((r: any) => ({ username: r.username, status: r.status || 'ACTIVE', vpOnly: false }));
+    const overrides = await readAllUserFeatureOverrides();
+    return rows.map((r: any) => {
+      const status = r.status || 'ACTIVE';
+      return {
+        username: r.username,
+        status,
+        vpOnly: false,
+        features: resolveStoredUserFeatures(overrides.get(String(r.username || '').toLowerCase()), status, false),
+      };
+    });
   }
-  return Object.keys(memoryStore.users).sort().map(uname => ({
-    username: uname,
-    status: memoryStore.users[uname].status || 'ACTIVE',
-    vpOnly: false,
-  }));
+  return Object.keys(memoryStore.users).sort().map(uname => {
+    const status = memoryStore.users[uname].status || 'ACTIVE';
+    return {
+      username: uname,
+      status,
+      vpOnly: false,
+      features: resolveStoredUserFeatures(memoryStore.userFeatures[uname], status, false),
+    };
+  });
 }
 
 export async function dbAcknowledgeInfo(username: string) {
@@ -1155,6 +1276,11 @@ export async function dbDeleteUser(username: string) {
   completionMemoryStore.delete(username.trim().toLowerCase());
   const uname = username.toLowerCase();
   if (isConnected && pool) {
+    try {
+      await pool.query('DELETE FROM user_features WHERE LOWER(username) = LOWER(?)', [uname]);
+    } catch (error: any) {
+      if (error?.code !== 'ER_NO_SUCH_TABLE') throw error;
+    }
     const [vpRows]: any = await pool.query("SHOW TABLES LIKE 'vp_users'");
     if (vpRows.length) {
       await pool.query('DELETE FROM vp_users WHERE LOWER(username) = LOWER(?)', [uname]);
@@ -1163,6 +1289,7 @@ export async function dbDeleteUser(username: string) {
   } else {
     delete memoryStore.users[uname];
   }
+  delete memoryStore.userFeatures[uname];
 }
 
 // Course Operations

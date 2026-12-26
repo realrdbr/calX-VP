@@ -6,6 +6,8 @@ import mysql from 'mysql2/promise';
 import argon2 from 'argon2';
 import { notificationAppliesAtFromEventKey } from './notifications.ts';
 import type { SavedPlanFilter } from './types.ts';
+import { parseUserFeatureOverrides, resolveUserFeatures } from '../userFeatures.ts';
+import type { UserFeatureOverrides, UserFeatures } from '../userFeatures.ts';
 
 export const LOGIN_WINDOW_MS = 15 * 60_000;
 export const LOGIN_LOCK_BASE_MS = 5 * 60_000;
@@ -48,6 +50,7 @@ export interface User {
   vp_block_mode?: boolean;
   vp_show_times?: boolean;
   onboarding_done?: boolean;
+  features?: UserFeatures;
 }
 
 export interface Session {
@@ -557,6 +560,7 @@ export class AccountStore {
       CREATE INDEX IF NOT EXISTS idx_login_attempts_lookup ON login_attempts(username,ip_address,attempted_at);
       CREATE TABLE IF NOT EXISTS notification_deliveries(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,event_key TEXT NOT NULL,delivered_at TEXT NOT NULL,applies_at TEXT DEFAULT NULL,deleted_at TEXT DEFAULT NULL,PRIMARY KEY(user_id,event_key));
       CREATE TABLE IF NOT EXISTS user_event_completions(username TEXT NOT NULL COLLATE NOCASE,event_id TEXT NOT NULL,PRIMARY KEY(username,event_id));
+      CREATE TABLE IF NOT EXISTS user_features(username TEXT PRIMARY KEY COLLATE NOCASE,features TEXT NOT NULL DEFAULT '{}');
       CREATE TABLE IF NOT EXISTS calendar_users(username TEXT PRIMARY KEY COLLATE NOCASE,courses TEXT NOT NULL DEFAULT '[]',pin TEXT DEFAULT NULL,preferences TEXT NOT NULL DEFAULT '{}',status TEXT NOT NULL DEFAULT 'ACTIVE',info_acknowledged INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS calendar_events(id TEXT PRIMARY KEY,title TEXT NOT NULL,date TEXT NOT NULL,end_date TEXT DEFAULT NULL,start_time TEXT DEFAULT NULL,end_time TEXT DEFAULT NULL,course_id TEXT NOT NULL,type TEXT NOT NULL,description TEXT DEFAULT '',author TEXT DEFAULT '',deleted_at TEXT DEFAULT NULL);
       CREATE TABLE IF NOT EXISTS calendar_event_categories(id TEXT PRIMARY KEY,name TEXT NOT NULL,color TEXT NOT NULL,sort_order INTEGER NOT NULL DEFAULT 0);
@@ -611,6 +615,7 @@ export class AccountStore {
   private async initializeMysql(connection: DbConnection): Promise<void> {
     const statements = [
       `CREATE TABLE IF NOT EXISTS vp_users(id BIGINT AUTO_INCREMENT PRIMARY KEY,username VARCHAR(64) NOT NULL UNIQUE,pin_hash VARCHAR(255) NOT NULL DEFAULT '',class_name VARCHAR(64) NOT NULL,active TINYINT(1) NOT NULL DEFAULT 1,ntfy_topic VARCHAR(255) NOT NULL UNIQUE,ntfy_username VARCHAR(255) NOT NULL UNIQUE,ntfy_password_encrypted LONGBLOB NOT NULL,info_acknowledged TINYINT(1) NOT NULL DEFAULT 0,created_at VARCHAR(40) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS user_features(username VARCHAR(64) PRIMARY KEY,features LONGTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS vp_user_selected_classes(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,class_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS vp_user_subject_selections(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,subject_key VARCHAR(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,PRIMARY KEY(user_id,class_name,subject_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS vp_user_named_plan_filters(user_id BIGINT NOT NULL,name VARCHAR(32) NOT NULL,class_name VARCHAR(64) NOT NULL,subject_keys_json LONGTEXT NOT NULL,PRIMARY KEY(user_id,name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -1115,10 +1120,12 @@ export class AccountStore {
     const normalized = validateUsername(username);
     await this.withConnection(async db => {
       if (this.backend.kind === 'sqlite') {
+        await db.query('DELETE FROM user_features WHERE username=? COLLATE NOCASE', [normalized]);
         await db.query('DELETE FROM users WHERE username=? COLLATE NOCASE', [normalized]);
         await db.query('DELETE FROM calendar_users WHERE username=? COLLATE NOCASE', [normalized]);
         await db.query('DELETE FROM vp_only_sessions WHERE username=? COLLATE NOCASE', [normalized]);
       } else {
+        await db.query('DELETE FROM user_features WHERE LOWER(username)=LOWER(?)', [normalized]);
         await db.query('DELETE FROM vp_users WHERE LOWER(username)=LOWER(?)', [normalized]);
         await db.query('DELETE FROM users WHERE LOWER(username)=LOWER(?)', [normalized]);
         await db.query('DELETE FROM vp_only_sessions WHERE LOWER(username)=LOWER(?)', [normalized]);
@@ -1693,6 +1700,20 @@ export class AccountStore {
     });
   }
 
+  async getUserFeatures(username: string): Promise<UserFeatureOverrides> {
+    const normalized = username.trim().toLowerCase();
+    if (!normalized) return {};
+    return this.withConnection(async db => {
+      const result = await db.query(
+        this.backend.kind === 'sqlite'
+          ? 'SELECT features FROM user_features WHERE username=? COLLATE NOCASE'
+          : 'SELECT features FROM user_features WHERE LOWER(username)=LOWER(?)',
+        [normalized],
+      );
+      return parseUserFeatureOverrides(result.rows[0]?.features);
+    });
+  }
+
   async getNotificationRecipients(username?: string): Promise<NotificationRecipient[]> {
     const rows = await this.withConnection(async db => {
       const filter = username === undefined ? '' : ` AND LOWER(p.username)=LOWER(?)`;
@@ -1703,6 +1724,9 @@ export class AccountStore {
     const recipients: NotificationRecipient[] = [];
     for (const row of rows) {
       const user = await this.userFromRow(row);
+      const features = resolveUserFeatures(await this.getUserFeatures(user.username), { vpOnly: user.vp_only });
+      if (!features.notify) continue;
+      user.features = features;
       const [selectedClasses, hasClasses] = await this.getSelectedClasses(user.id, user.class_name);
       const [subjectSelections] = await this.getSubjectSelections(user.id);
       const [notifySettings] = await this.loadNotifySettings(user.id);
@@ -1711,7 +1735,7 @@ export class AccountStore {
         selected_classes: hasClasses ? selectedClasses : [user.class_name],
         subject_selections: subjectSelections,
         notify_settings: notifySettings,
-        calendar_courses: user.vp_only ? new Set() : await this.getCalendarCourseIds(user.username),
+        calendar_courses: user.vp_only || !features.calendar ? new Set() : await this.getCalendarCourseIds(user.username),
         selected_teachers: await this.getSelectedTeachers(user.id),
       });
     }

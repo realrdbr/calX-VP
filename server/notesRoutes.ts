@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type express from 'express';
 import { dbGetCourses, dbGetUser, dbGetUserCourseIds, dbGetUsersWithCourses } from './db';
+import { resolveUserFeatures } from './userFeatures';
 import {
   createEtherpadNoteDocument,
   createEtherpadSession,
@@ -291,6 +292,13 @@ export function registerNotesRoutes(app: express.Express, requireWriteAuth: expr
     return notesGetGuestByTokenHash(notesGuestTokenHash(token));
   };
 
+  const ownerCanUseNotes = async (ownerUsername: string): Promise<boolean> => {
+    const owner = await dbGetUser(ownerUsername);
+    if (!owner || owner.status === 'BLOCKED') return false;
+    const features = owner.features ?? resolveUserFeatures(null, { vpOnly: owner.vpOnly === true || owner.status === 'VP_ONLY' });
+    return features.notes;
+  };
+
   const ensureGuestSession = async (guest: SharedNoteGuest, note: SharedNoteRecord): Promise<string> => {
     if (guest.etherpadSessionId) return guest.etherpadSessionId;
     const sessionId = await createEtherpadSession(`guest-${guest.id}`, note.etherpadGroupId, guest.displayName);
@@ -305,6 +313,7 @@ export function registerNotesRoutes(app: express.Express, requireWriteAuth: expr
     if (!NOTE_TOKEN_PATTERN.test(token)) return res.status(404).json({ error: 'Dieser Einladungslink ist ungültig oder wurde erneuert.' });
     const note = await notesFindByInviteToken(token);
     if (!note) return res.status(404).json({ error: 'Dieser Einladungslink ist ungültig oder wurde erneuert.' });
+    if (!(await ownerCanUseNotes(note.owner))) return res.status(404).json({ error: 'Diese Notiz ist derzeit nicht verfügbar.' });
     const guest = await guestFromRequest(req);
     if (guest && guest.noteId === note.id) {
       if (guest.blocked) return res.status(403).json({ error: 'Du wurdest aus dieser Notiz entfernt.' });
@@ -319,6 +328,7 @@ export function registerNotesRoutes(app: express.Express, requireWriteAuth: expr
     if (!NOTE_TOKEN_PATTERN.test(token)) return res.status(404).json({ error: 'Dieser Einladungslink ist ungültig oder wurde erneuert.' });
     const note = await notesFindByInviteToken(token);
     if (!note) return res.status(404).json({ error: 'Dieser Einladungslink ist ungültig oder wurde erneuert.' });
+    if (!(await ownerCanUseNotes(note.owner))) return res.status(404).json({ error: 'Diese Notiz ist derzeit nicht verfügbar.' });
     const displayName = cleanGuestName(req.body?.displayName);
     if (!displayName) return res.status(400).json({ error: `Bitte gib einen Namen mit ${GUEST_NAME_MIN} bis ${GUEST_NAME_MAX} Zeichen ein.` });
     let guest = await guestFromRequest(req);
@@ -357,6 +367,7 @@ export function registerNotesRoutes(app: express.Express, requireWriteAuth: expr
     }
     const note = await notesGetNote(noteId);
     if (!note) return res.status(404).json({ error: 'Diese Notiz existiert nicht mehr.' });
+    if (!(await ownerCanUseNotes(note.owner))) return res.status(404).json({ error: 'Diese Notiz ist derzeit nicht verfügbar.' });
     await ensureGuestSession(guest, note);
     await notesTouchGuest(guest.id);
     res.setHeader('Cache-Control', 'no-store');

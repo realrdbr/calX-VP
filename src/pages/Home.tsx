@@ -8,6 +8,7 @@ import LoginLockNotice from '../components/LoginLockNotice';
 import CalleLogo from '../components/CalleLogo';
 import LegalLinks from '../components/LegalLinks';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+import type { UserFeatures } from '../types';
 
 export default function Home() {
   const location = useLocation();
@@ -68,19 +69,19 @@ export default function Home() {
       if (checking || disposed) return;
       checking = true;
       try {
-        const session = await fetchCurrentSession();
+        const session = await fetchCurrentSession() as { user?: { username?: string; status?: string; vpOnly?: boolean; features?: UserFeatures } } | null;
         if (!disposed && session?.user?.username
           && (!requestedUsername || session.user.username.toLocaleLowerCase() === requestedUsername)) {
-          navigate(getAccountDestination(session.user.username, requestedPath, session.user.status === 'VP_ONLY', VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+          navigate(getAccountDestination(session.user.username, requestedPath, session.user.status === 'VP_ONLY' || session.user.vpOnly === true, VERTRETUNGSPLAN_ENABLED, window.location.origin, session.user.features), { replace: true });
           return;
         }
         if (requestedUsername) {
           const vpResponse = await fetch(`/${encodeURIComponent(requestedUsername)}/vp/api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
           if (vpResponse.ok) {
-            const value = await vpResponse.json() as { user?: { username?: string; vpOnly?: boolean } };
+            const value = await vpResponse.json() as { user?: { username?: string; vpOnly?: boolean; features?: UserFeatures } };
             if (!disposed && value.user?.username
               && value.user.username.toLocaleLowerCase() === requestedUsername) {
-              navigate(getAccountDestination(value.user.username, requestedPath, Boolean(value.user.vpOnly), VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+              navigate(getAccountDestination(value.user.username, requestedPath, Boolean(value.user.vpOnly), VERTRETUNGSPLAN_ENABLED, window.location.origin, value.user.features), { replace: true });
             }
           }
         }
@@ -104,9 +105,9 @@ export default function Home() {
     const isVp = accountIsVpOnly ?? vpOnlyRef.current;
     const result = isVp
       ? await loginVpUser(username, password)
-      : await loginUser(username, password);
+      : await loginUser(username, password) as { user: { username: string; features?: UserFeatures }; sessionToken?: string };
     saveStoredSession(result.user.username, result.sessionToken);
-    navigate(getAccountDestination(result.user.username, requestedPath, isVp, VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+    navigate(getAccountDestination(result.user.username, requestedPath, isVp, VERTRETUNGSPLAN_ENABLED, window.location.origin, result.user.features), { replace: true });
   };
 
   const handleNext = async (e: FormEvent) => {
@@ -157,9 +158,9 @@ export default function Home() {
     setError('');
     setLoading(true);
     try {
-      const res = await registerUser(name.trim(), pin);
+      const res = await registerUser(name.trim(), pin) as { user: { username: string; features?: UserFeatures }; sessionToken?: string };
       saveStoredSession(res.user.username, res.sessionToken);
-      navigate(getAccountDestination(res.user.username, requestedPath, false, VERTRETUNGSPLAN_ENABLED, window.location.origin), { replace: true });
+      navigate(getAccountDestination(res.user.username, requestedPath, false, VERTRETUNGSPLAN_ENABLED, window.location.origin, res.user.features), { replace: true });
     } catch (err: any) {
       setError(err.message || 'Registrierung fehlgeschlagen');
     } finally { setLoading(false); }

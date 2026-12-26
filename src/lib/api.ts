@@ -1,4 +1,5 @@
 import { normalizeUsernameRoute } from '../../server/usernameRoute';
+import type { UserFeatureKey, UserFeatures } from '../types';
 
 const calendarEventsCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
 const calendarCategoriesCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
@@ -55,7 +56,7 @@ export function getApiUrl(pathname = typeof window === 'undefined' ? '/' : windo
   if (calendarRoute) return calendarRoute.prefix;
   const vpRoute = normalizeUsernameRoute(pathname, 'vp');
   if (vpRoute) return `/${encodeURIComponent(vpRoute.username)}/calendar`;
-  const accountRoute = /^\/([^/]+)\/(?:settings|admin|notes)(?:\/|$)/.exec(pathname);
+  const accountRoute = /^\/([^/]+)\/(?:settings|admin|notes|converter)(?:\/|$)/.exec(pathname);
   if (accountRoute) {
     return normalizeUsernameRoute(`/${accountRoute[1]}/calendar`, 'calendar')?.prefix ?? '';
   }
@@ -191,7 +192,7 @@ export async function loginVpUser(username: string, pin?: string) {
     throw new ApiError(error.error || 'Anmeldung am Vertretungsplan fehlgeschlagen', retryAfter);
   }
   invalidateCurrentSessionCache();
-  return res.json() as Promise<{ user: { username: string }; sessionToken?: string }>;
+  return res.json() as Promise<{ user: { username: string; features?: UserFeatures }; sessionToken?: string }>;
 }
 
 export async function loginWithSessionToken(username: string, sessionToken: string) {
@@ -491,15 +492,37 @@ export async function adminAddUser(
   adminToken?: string,
   status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY' = 'ACTIVE',
   className?: string,
+  features?: Partial<UserFeatures>,
 ) {
   const res = await fetch(`${getApiUrl()}/api/admin/users`, {
     method: 'POST',
     headers: getHeaders(adminToken),
     credentials: 'same-origin',
-    body: JSON.stringify({ username, pin, status, vpOnly: status === 'VP_ONLY', className })
+    body: JSON.stringify({ username, pin, status, vpOnly: status === 'VP_ONLY', className, ...(features ? { features } : {}) })
   });
   if (!res.ok) throw new Error(await readError(res, 'Benutzer konnte nicht angelegt werden.'));
-  return res.json();
+  return res.json() as Promise<{ success: boolean; username: string; isTeacher?: boolean; status?: string; features?: UserFeatures }>;
+}
+
+export async function adminUpdateUserFeatures(
+  username: string,
+  features: Partial<Record<UserFeatureKey, boolean>>,
+  adminToken?: string,
+) {
+  const res = await fetch(`${getApiUrl()}/api/admin/users/${encodeURIComponent(username)}/features`, {
+    method: 'PUT',
+    headers: getHeaders(adminToken),
+    credentials: 'same-origin',
+    body: JSON.stringify({ features }),
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Features konnten nicht gespeichert werden.'));
+  return res.json() as Promise<{
+    success: boolean;
+    username: string;
+    features: UserFeatures;
+    status?: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY';
+    vpOnly?: boolean;
+  }>;
 }
 
 export async function adminDeleteUser(username: string, adminToken?: string) {

@@ -3,6 +3,7 @@ import {
   adminElevate,
   adminFetchUsers,
   adminUpdateUserStatus,
+  adminUpdateUserFeatures,
   adminResetUserPin,
   adminSetUserPin,
   adminAddUser,
@@ -15,7 +16,9 @@ import {
   saveCourse,
   deleteCourse,
 } from '../lib/api';
-import type { EventCategory, UserPreferences, Course } from '../types';
+import { USER_FEATURE_KEYS, USER_FEATURE_LABELS, type EventCategory, type UserPreferences, type Course, type UserFeatureKey, type UserFeatures } from '../types';
+import { defaultClientFeatures, normalizeUserFeatures } from '../lib/userFeatures';
+import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import {
   X,
   Search,
@@ -35,6 +38,7 @@ import {
   EyeOff,
   LogOut,
   ShieldAlert,
+  ChevronDown,
 } from 'lucide-react';
 import PageLegalFooter from './PageLegalFooter';
 
@@ -54,9 +58,10 @@ type AdminUser = {
   status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'ADMIN' | 'VP_ONLY';
   isAdmin?: boolean;
   vpOnly?: boolean;
+  features?: Partial<UserFeatures> | null;
 };
 
-type UserStatus = 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY';
+type UserStatus = 'ACTIVE' | 'READ_ONLY' | 'BLOCKED';
 type UserStatusFilter = 'all' | UserStatus;
 type AdminTab = 'users' | 'categories' | 'courses';
 type Toast = { kind: 'success' | 'error'; message: string };
@@ -95,6 +100,10 @@ export default function AdminModal({
   const [newUserPin, setNewUserPin] = useState('');
   const [newUserClass, setNewUserClass] = useState('11');
   const [newUserStatus, setNewUserStatus] = useState<UserStatus>('ACTIVE');
+  const [newUserFeatures, setNewUserFeatures] = useState<UserFeatures>(() => defaultClientFeatures());
+  const [newFeaturesOpen, setNewFeaturesOpen] = useState(false);
+  const [expandedFeatures, setExpandedFeatures] = useState<Record<string, boolean>>({});
+  const [featureSaving, setFeatureSaving] = useState<Record<string, boolean>>({});
   const [pinEdits, setPinEdits] = useState<Record<string, string>>({});
   const [userQuery, setUserQuery] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<UserStatusFilter>('all');
@@ -160,6 +169,10 @@ export default function AdminModal({
       setSelectedUsers([]);
       setUserQuery('');
       setUserStatusFilter('all');
+      setNewUserFeatures(defaultClientFeatures());
+      setNewFeaturesOpen(false);
+      setExpandedFeatures({});
+      setFeatureSaving({});
     }
   }, [isOpen]);
 
@@ -175,6 +188,10 @@ export default function AdminModal({
     setSelectedUsers([]);
     setUserQuery('');
     setUserStatusFilter('all');
+    setNewUserFeatures(defaultClientFeatures());
+    setNewFeaturesOpen(false);
+    setExpandedFeatures({});
+    setFeatureSaving({});
     onClose();
   };
 
@@ -241,13 +258,15 @@ export default function AdminModal({
     }
     try {
       const trimmed = newUserName.trim();
-      await adminAddUser(trimmed, newUserPin.trim() || undefined, adminToken, newUserStatus, newUserClass.trim() || '11');
+      await adminAddUser(trimmed, newUserPin.trim() || undefined, adminToken, newUserStatus, newUserClass.trim() || '11', newUserFeatures);
       const fetchedUsers = await adminFetchUsers(adminToken);
       setUsers(fetchedUsers);
       setNewUserName('');
       setNewUserPin('');
       setNewUserClass('11');
       setNewUserStatus('ACTIVE');
+      setNewUserFeatures(defaultClientFeatures());
+      setNewFeaturesOpen(false);
     } catch (e: any) {
       if (!handleAdminRequestError(e)) showToast('error', e?.message || 'Fehler beim Erstellen');
     }
@@ -277,7 +296,7 @@ export default function AdminModal({
       for (const uname of selectedUsers) {
         await adminUpdateUserStatus(uname, status, adminToken);
       }
-      setUsers(prev => prev.map(u => selectedUsers.includes(u.username) ? { ...u, status } : u));
+      setUsers(prev => prev.map(u => selectedUsers.includes(u.username) ? { ...u, status, vpOnly: false } : u));
       setSelectedUsers([]);
       showToast('success', `${selectedUsers.length} Benutzer aktualisiert.`);
     } catch (err) {
@@ -298,6 +317,48 @@ export default function AdminModal({
       if (pin) setPinEdits(prev => ({ ...prev, [uname]: '' }));
     } catch (err) {
       if (!handleAdminRequestError(err)) showToast('error', err instanceof Error ? err.message : 'Fehler beim Speichern');
+    }
+  };
+
+  const featuresOf = (user: AdminUser): UserFeatures => {
+    if (user.isAdmin || user.status === 'ADMIN') {
+      return { vp: true, calendar: true, notify: true, notes: true, converter: true };
+    }
+    const legacyVpOnly = Boolean(user.vpOnly || user.status === 'VP_ONLY');
+    return normalizeUserFeatures(user.features, defaultClientFeatures({ vpOnly: legacyVpOnly }));
+  };
+
+  const isFeatureUnavailable = (feature: UserFeatureKey): boolean => (
+    !VERTRETUNGSPLAN_ENABLED && (feature === 'vp' || feature === 'notify')
+  );
+
+  const countEnabledFeatures = (features: UserFeatures): number => USER_FEATURE_KEYS.filter(key => features[key]).length;
+
+  const handleToggleUserFeature = async (user: AdminUser, feature: UserFeatureKey) => {
+    if (featureSaving[user.username] || isFeatureUnavailable(feature)) return;
+    const features = featuresOf(user);
+    const nextValue = !features[feature];
+    setFeatureSaving(prev => ({ ...prev, [user.username]: true }));
+    try {
+      const result = await adminUpdateUserFeatures(user.username, { [feature]: nextValue }, adminToken);
+      const saved = normalizeUserFeatures(result.features, { ...features, [feature]: nextValue });
+      setUsers(prev => prev.map(item => item.username === user.username ? {
+        ...item,
+        features: saved,
+        ...(result.status ? { status: result.status } : {}),
+        ...(typeof result.vpOnly === 'boolean' ? { vpOnly: result.vpOnly } : {}),
+      } : item));
+      showToast('success', `${USER_FEATURE_LABELS[feature]} für ${user.username} ${saved[feature] ? 'aktiviert' : 'deaktiviert'}.`);
+    } catch (error) {
+      if (!handleAdminRequestError(error)) {
+        showToast('error', error instanceof Error ? error.message : 'Feature konnte nicht geändert werden.');
+      }
+    } finally {
+      setFeatureSaving(prev => {
+        const next = { ...prev };
+        delete next[user.username];
+        return next;
+      });
     }
   };
 
@@ -667,17 +728,15 @@ export default function AdminModal({
 
   const statusOf = (user: AdminUser): 'ADMIN' | UserStatus => {
     if (user.isAdmin || user.status === 'ADMIN') return 'ADMIN';
-    if (user.vpOnly || user.status === 'VP_ONLY') return 'VP_ONLY';
     if (user.status === 'BLOCKED') return 'BLOCKED';
     if (user.status === 'READ_ONLY') return 'READ_ONLY';
     return 'ACTIVE';
   };
   const statusLabel = (status: 'ADMIN' | UserStatus) => (
     status === 'ADMIN' ? 'Admin'
-      : status === 'VP_ONLY' ? 'VP-only'
-        : status === 'BLOCKED' ? 'Gesperrt'
-          : status === 'READ_ONLY' ? 'Nur Lesen'
-            : 'Aktiv'
+      : status === 'BLOCKED' ? 'Gesperrt'
+        : status === 'READ_ONLY' ? 'Nur Lesen'
+          : 'Aktiv'
   );
   const statusCounts = users.reduce<Record<string, number>>((acc, user) => {
     const key = statusOf(user);
@@ -690,10 +749,7 @@ export default function AdminModal({
     if (normalizedQuery && !user.username.toLocaleLowerCase('de').includes(normalizedQuery)) return false;
     return true;
   });
-  const filteredMutableUsers = filteredUsers.filter(user => {
-    const status = statusOf(user);
-    return status !== 'ADMIN' && status !== 'VP_ONLY';
-  });
+  const filteredMutableUsers = filteredUsers.filter(user => statusOf(user) !== 'ADMIN');
   const allFilteredSelected = filteredMutableUsers.length > 0
     && filteredMutableUsers.every(user => selectedUsers.includes(user.username));
 
@@ -714,7 +770,6 @@ export default function AdminModal({
     { id: 'all', label: 'Alle', count: users.length },
     { id: 'ACTIVE', label: 'Aktiv', count: statusCounts.ACTIVE || 0 },
     { id: 'READ_ONLY', label: 'Nur Lesen', count: statusCounts.READ_ONLY || 0 },
-    { id: 'VP_ONLY', label: 'VP-only', count: statusCounts.VP_ONLY || 0 },
     { id: 'BLOCKED', label: 'Gesperrt', count: statusCounts.BLOCKED || 0 },
   ];
 
@@ -850,20 +905,61 @@ export default function AdminModal({
                         value={newUserStatus}
                         onChange={e => setNewUserStatus(e.target.value as UserStatus)}
                       >
-                        <option value="ACTIVE">Kalender + VP</option>
+                        <option value="ACTIVE">Aktiv</option>
                         <option value="READ_ONLY">Nur Lesen</option>
-                        <option value="VP_ONLY">VP-only</option>
                         <option value="BLOCKED">Gesperrt</option>
                       </select>
                     </label>
                     <button
                       type="submit"
                       className="calle-admin-primary calle-admin-add-submit"
-                      disabled={!newUserName.trim() || ((newUserStatus === 'VP_ONLY' || isNewUserTeacher) && newUserPin.length !== 4)}
+                      disabled={!newUserName.trim() || (isNewUserTeacher && newUserPin.length !== 4)}
                     >
                       <Plus aria-hidden="true" />
                       Hinzufügen
                     </button>
+                  </div>
+                  <div className="calle-admin-add-features">
+                    <button
+                      type="button"
+                      className="calle-admin-features-toggle"
+                      aria-expanded={newFeaturesOpen}
+                      onClick={() => setNewFeaturesOpen(value => !value)}
+                    >
+                      <span>Features</span>
+                      <small>{countEnabledFeatures(newUserFeatures)}/5 aktiv</small>
+                      <ChevronDown aria-hidden="true" />
+                    </button>
+                    {newFeaturesOpen && (
+                      <div className="calle-admin-features-panel">
+                        <div className="calle-admin-features-list" role="group" aria-label="Features für neuen Benutzer">
+                          {USER_FEATURE_KEYS.map(key => {
+                            const checked = newUserFeatures[key];
+                            const unavailable = isFeatureUnavailable(key);
+                            return (
+                              <label
+                                className={`calle-admin-feature-option${checked ? ' is-checked' : ''}${unavailable ? ' is-disabled' : ''}`}
+                                key={key}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="calle-admin-feature-checkbox"
+                                  checked={checked}
+                                  disabled={unavailable}
+                                  onChange={event => setNewUserFeatures(prev => ({ ...prev, [key]: event.target.checked }))}
+                                  aria-label={`${USER_FEATURE_LABELS[key]} für neuen Benutzer`}
+                                />
+                                <span className="calle-admin-feature-check" aria-hidden="true"><Check size={13} strokeWidth={3} /></span>
+                                <span className="calle-admin-feature-text">
+                                  <span className="calle-admin-feature-label">{USER_FEATURE_LABELS[key]}</span>
+                                  <span className="calle-admin-feature-state">{unavailable ? 'Nicht verfügbar' : checked ? 'Aktiv' : 'Inaktiv'}</span>
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </form>
 
@@ -906,7 +1002,9 @@ export default function AdminModal({
                     ) : filteredUsers.map(u => {
                       const statusKey = statusOf(u);
                       const isUserAdmin = statusKey === 'ADMIN';
-                      const isVpOnly = statusKey === 'VP_ONLY';
+                      const userFeatures = featuresOf(u);
+                      const featuresOpen = Boolean(expandedFeatures[u.username]);
+                      const featureBusy = Boolean(featureSaving[u.username]);
                       return (
                         <div className="calle-admin-user" key={u.username}>
                           <div className="calle-admin-user-main">
@@ -915,7 +1013,7 @@ export default function AdminModal({
                               className="calle-admin-checkbox"
                               checked={selectedUsers.includes(u.username)}
                               onChange={() => handleSelectUser(u.username)}
-                              disabled={isUserAdmin || isVpOnly}
+                              disabled={isUserAdmin}
                               aria-label={`${u.username} auswählen`}
                             />
                             <div className="calle-admin-user-info">
@@ -933,9 +1031,8 @@ export default function AdminModal({
                                 onChange={e => void handleUpdateStatus(u.username, e.target.value as UserStatus)}
                                 aria-label={`Status von ${u.username}`}
                               >
-                                <option value="ACTIVE">Kalender + VP</option>
+                                <option value="ACTIVE">Aktiv</option>
                                 <option value="READ_ONLY">Nur Lesen</option>
-                                <option value="VP_ONLY">VP-only</option>
                                 <option value="BLOCKED">Gesperrt</option>
                               </select>
                               <div className="calle-admin-pin-box">
@@ -984,6 +1081,51 @@ export default function AdminModal({
                                 <Trash2 aria-hidden="true" />
                                 Löschen
                               </button>
+                            </div>
+                          )}
+                          {!isUserAdmin && (
+                            <div className="calle-admin-user-features">
+                              <button
+                                type="button"
+                                className="calle-admin-features-toggle"
+                                aria-expanded={featuresOpen}
+                                onClick={() => setExpandedFeatures(prev => ({ ...prev, [u.username]: !prev[u.username] }))}
+                              >
+                                <span>Features</span>
+                                <small>{featureBusy ? 'Speichert …' : `${countEnabledFeatures(userFeatures)}/5 aktiv`}</small>
+                                <ChevronDown aria-hidden="true" />
+                              </button>
+                              {featuresOpen && (
+                                <div className="calle-admin-features-panel">
+                                  <div className="calle-admin-features-list" role="group" aria-label={`Features von ${u.username}`}>
+                                    {USER_FEATURE_KEYS.map(key => {
+                                      const checked = userFeatures[key];
+                                      const unavailable = isFeatureUnavailable(key);
+                                      const disabled = featureBusy || unavailable;
+                                      return (
+                                        <label
+                                          className={`calle-admin-feature-option${checked ? ' is-checked' : ''}${disabled ? ' is-disabled' : ''}`}
+                                          key={key}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            className="calle-admin-feature-checkbox"
+                                            checked={checked}
+                                            disabled={disabled}
+                                            onChange={() => void handleToggleUserFeature(u, key)}
+                                            aria-label={`${USER_FEATURE_LABELS[key]} für ${u.username} ${checked ? 'deaktivieren' : 'aktivieren'}`}
+                                          />
+                                          <span className="calle-admin-feature-check" aria-hidden="true"><Check size={13} strokeWidth={3} /></span>
+                                          <span className="calle-admin-feature-text">
+                                            <span className="calle-admin-feature-label">{USER_FEATURE_LABELS[key]}</span>
+                                            <span className="calle-admin-feature-state">{unavailable ? 'Nicht verfügbar' : checked ? 'Aktiv' : 'Inaktiv'}</span>
+                                          </span>
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>

@@ -27,6 +27,8 @@ test('VP-only accounts always return to the VP and honor feature availability', 
   assert.equal(getAccountDestination('Mia', '/Mia/vp/abos', true, true, origin), '/Mia/vp/');
   assert.equal(getAccountDestination('Mia', '/Mia/vp', true, false, origin), '/Mia/vp/');
   assert.equal(getAccountDestination('Mia', '/notes?join=abc', true, true, origin), '/Mia/notes?join=abc');
+  assert.equal(getAccountDestination('Mia', '/Mia/converter', true, true, origin), '/Mia/converter');
+  assert.equal(getAccountDestination('mia', '/Mia/converter/', true, true, origin), '/mia/converter/');
   const noteId = '0123456789abcdef0123456789abcdef';
   assert.equal(getAccountDestination('mia', `/Mia/notes/${noteId}`, true, true, origin), `/mia/notes/${noteId}`);
   assert.equal(getAccountDestination('mia', '/Other/notes', true, true, origin), '/mia/vp/');
@@ -41,11 +43,64 @@ test('notes join links and note routes keep their account prefix and query', () 
   assert.equal(getAccountDestination('mia', '/Other/notes', false, true, origin), '/mia/calendar');
 });
 
+test('converter return paths stay on the same account', () => {
+  assert.equal(getAccountDestination('Mia', '/Mia/converter', false, true, origin), '/Mia/converter');
+  assert.equal(getAccountDestination('mia', '/Mia/converter/', false, true, origin), '/mia/converter/');
+  assert.equal(getAccountDestination('Mia', '/Other/converter', false, true, origin), '/Mia/calendar');
+  assert.equal(getAccountDestination('Mia', 'https://evil.example/Mia/converter', false, true, origin), '/Mia/calendar');
+});
+
+test('feature settings pick the first enabled area and block disabled paths', () => {
+  const allEnabled = { vp: true, calendar: true, notify: true, notes: true, converter: true };
+  assert.equal(getAccountDestination('Mia', null, false, true, origin, allEnabled), '/Mia/calendar');
+  assert.equal(
+    getAccountDestination('Mia', null, false, true, origin, { ...allEnabled, calendar: false }),
+    '/Mia/vp/',
+  );
+  assert.equal(
+    getAccountDestination('Mia', null, false, true, origin, { ...allEnabled, calendar: false, vp: false }),
+    '/Mia/vp/abos',
+  );
+  assert.equal(
+    getAccountDestination('Mia', null, false, true, origin, { ...allEnabled, calendar: false, vp: false, notify: false }),
+    '/Mia/notes',
+  );
+  assert.equal(
+    getAccountDestination('Mia', null, false, true, origin, { ...allEnabled, calendar: false, vp: false, notify: false, notes: false }),
+    '/Mia/converter',
+  );
+  assert.equal(
+    getAccountDestination('Mia', null, false, true, origin, { vp: false, calendar: false, notify: false, notes: false, converter: false }),
+    '/Mia/settings',
+  );
+  assert.equal(
+    getAccountDestination('Mia', '/Mia/calendar', false, true, origin, { ...allEnabled, calendar: false }),
+    '/Mia/vp/',
+  );
+  assert.equal(
+    getAccountDestination('Mia', '/Mia/vp/abos?x=1', false, true, origin, { ...allEnabled, notify: false }),
+    '/Mia/calendar',
+  );
+  assert.equal(
+    getAccountDestination('Mia', '/Mia/notes', false, true, origin, { ...allEnabled, notes: false }),
+    '/Mia/calendar',
+  );
+  assert.equal(
+    getAccountDestination('Mia', '/Mia/converter', false, true, origin, { ...allEnabled, converter: false }),
+    '/Mia/calendar',
+  );
+  assert.equal(
+    getAccountDestination('Mia', '/Mia/settings', false, true, origin, { ...allEnabled, calendar: false, vp: false, notify: false, notes: false, converter: false }),
+    '/Mia/settings',
+  );
+});
+
 test('calendar API requests keep the username prefix across client-side app routes', () => {
   assert.equal(getApiUrl('/Mia/calendar'), '/Mia/calendar');
   assert.equal(getApiUrl('/Mia/settings'), '/Mia/calendar');
   assert.equal(getApiUrl('/Mia/vp/abos'), '/Mia/calendar');
   assert.equal(getApiUrl('/Mia/notes'), '/Mia/calendar');
+  assert.equal(getApiUrl('/Mia/converter'), '/Mia/calendar');
   assert.equal(getApiUrl('/Mia/notes/0123456789abcdef0123456789abcdef'), '/Mia/calendar');
   assert.equal(getApiUrl('/login'), '');
 });

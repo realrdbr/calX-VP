@@ -145,11 +145,67 @@ test('React VP API returns JSON auth errors and session metadata without exposin
         username: 'student',
         className: '10a',
         vpOnly: false,
+        features: { vp: true, calendar: true, notify: true, notes: true, converter: true },
         displayPreferences: { vpBlockMode: true, vpShowTimes: false },
       },
       csrfToken: 'csrf-token',
       infoAcknowledged: true,
     });
+  });
+});
+
+test('disabled account features block VP and notify APIs without breaking session reads or logout', async () => {
+  const deps = dependencies();
+  let overrides: Record<string, boolean> = { vp: false, notify: false, calendar: true, notes: true, converter: true };
+  deps.store.getUserFeatures = async () => overrides;
+
+  await withDependencies(deps, async (baseUrl) => {
+    const sessionResponse = await fetch(`${baseUrl}/api/react/session`, {
+      headers: { Cookie: 'calle_session=valid-session' },
+    });
+    assert.equal(sessionResponse.status, 200);
+    const sessionBody = await sessionResponse.json() as { user?: { features?: Record<string, boolean> } };
+    assert.deepEqual(sessionBody.user?.features, overrides);
+
+    for (const path of ['/api/react/plan', '/api/react/teacher', '/api/react/rooms', '/api/react/subscriptions', '/api/plan-version', '/api/room-version']) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        headers: { Cookie: 'calle_session=valid-session' },
+      });
+      assert.equal(response.status, 403, path);
+      if (path.startsWith('/api/react/')) {
+        assert.deepEqual(await response.json(), {
+          error: 'Diese Funktion ist für dein Konto deaktiviert.',
+          code: 'FEATURE_DISABLED',
+        });
+      } else {
+        await response.text();
+      }
+    }
+
+    const blockedPost = await fetch(`${baseUrl}/api/react/plan-filters`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'calle_session=valid-session',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'csrf_token=csrf-token&class_name=10a',
+    });
+    assert.equal(blockedPost.status, 403);
+    assert.deepEqual(await blockedPost.json(), {
+      error: 'Diese Funktion ist für dein Konto deaktiviert.',
+      code: 'FEATURE_DISABLED',
+    });
+
+    overrides = { vp: true, notify: false, calendar: false, notes: false, converter: false };
+    const planResponse = await fetch(`${baseUrl}/api/react/plan`, {
+      headers: { Cookie: 'calle_session=valid-session' },
+    });
+    assert.notEqual(planResponse.status, 403);
+    const notifyResponse = await fetch(`${baseUrl}/api/react/subscriptions`, {
+      headers: { Cookie: 'calle_session=valid-session' },
+    });
+    assert.equal(notifyResponse.status, 403);
+    assert.equal((await notifyResponse.json() as { code?: string }).code, 'FEATURE_DISABLED');
   });
 });
 
@@ -382,7 +438,7 @@ test('React VP login keeps the username step, authenticates the PIN, and returns
     assert.equal(login.status, 200);
     assert.match(login.headers.get('set-cookie') ?? '', /calle_vp_session=new-session/);
     assert.deepEqual(await login.json(), {
-      user: { username: 'student', className: '10a', vpOnly: false, mustChangePin: false },
+      user: { username: 'student', className: '10a', vpOnly: false, mustChangePin: false, features: { vp: true, calendar: true, notify: true, notes: true, converter: true } },
       csrfToken: 'new-csrf',
       infoAcknowledged: true,
     });
@@ -408,7 +464,7 @@ test('React PIN setup receives the session CSRF token and acknowledgement still 
       error: 'Bitte ändere zuerst deine PIN.',
       mustChangePin: true,
       csrfToken: 'setup-csrf',
-      user: { username: 'student', className: '10a', vpOnly: false },
+      user: { username: 'student', className: '10a', vpOnly: false, features: { vp: true, calendar: true, notify: true, notes: true, converter: true } },
     });
 
     const rejected = await fetch(`${baseUrl}/api/react/info/acknowledge`, {
@@ -506,7 +562,7 @@ test('VP login API binds the account to its username route and establishes the s
       body: new URLSearchParams({ username: 'student', pin: '1234' }),
     });
     assert.equal(success.status, 200);
-    assert.deepEqual(await success.json(), { user: { username: 'student' } });
+    assert.deepEqual(await success.json(), { user: { username: 'student', features: { vp: true, calendar: true, notify: true, notes: true, converter: true } } });
     assert.match(success.headers.get('set-cookie') ?? '', /calle_vp_session=new-session/);
     assert.match(success.headers.get('set-cookie') ?? '', /calle_session=;.*Max-Age=0/);
     assert.deepEqual(observedCredentials, { username: 'student', pin: '1234' });

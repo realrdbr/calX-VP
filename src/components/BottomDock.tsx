@@ -2,10 +2,13 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerE
 import { useLocation, useNavigate } from 'react-router-dom';
 import { LogOut, Shield } from 'lucide-react';
 import CalleIcon from './CalleIcon';
+import type { UserFeatures } from '../types';
+import { isFeatureEnabled } from '../lib/userFeatures';
 
 export default function BottomDock({
   username,
   vpOnly,
+  features,
   isAdmin = false,
   adminModeActive = false,
   adminCountdownLabel = null,
@@ -13,6 +16,7 @@ export default function BottomDock({
 }: {
   username: string;
   vpOnly: boolean;
+  features: UserFeatures;
   isAdmin?: boolean;
   adminModeActive?: boolean;
   adminCountdownLabel?: string | null;
@@ -31,7 +35,6 @@ export default function BottomDock({
   const base = `/${encodeURIComponent(username)}`;
   const canUseSettingsMenu = isAdmin && !vpOnly;
   const showAdminEntry = canUseSettingsMenu && expandedMenu === 'settings';
-  const showPlanSubnav = expandedMenu === 'plan';
   const vpWeekValue = location.pathname.startsWith(`${base}/vp`) ? new URLSearchParams(location.search).get('woche') : null;
   const vpWeekQuery = vpWeekValue ? `?woche=${encodeURIComponent(vpWeekValue)}` : '';
   const planSubpages = [
@@ -43,12 +46,15 @@ export default function BottomDock({
     : location.pathname.endsWith('/raeume') ? 'Räume' : 'Klassen';
 
   const tabs = useMemo(() => [
-    { path: `${base}/calendar`, label: 'Kalender', icon: 'calendar', match: (p: string) => p.startsWith(`${base}/calendar`), disabled: vpOnly },
-    { path: `${base}/vp/`, label: 'Plan', icon: 'plan', match: (p: string) => p.startsWith(`${base}/vp`) && !p.startsWith(`${base}/vp/abos`), disabled: false },
-    { path: `${base}/vp/abos`, label: 'Mitteilungen', icon: 'notifications', match: (p: string) => p.startsWith(`${base}/vp/abos`), disabled: false },
-    { path: `${base}/settings`, label: 'Optionen', icon: 'settings', match: (p: string) => p.startsWith(`${base}/settings`) || p.startsWith(`${base}/admin`), disabled: false },
-  ], [base, vpOnly]);
-  const activeTabIndex = tabs.findIndex(tab => !tab.disabled && tab.match(location.pathname));
+    { key: 'calendar', path: `${base}/calendar`, label: 'Kalender', icon: 'calendar', match: (p: string) => p.startsWith(`${base}/calendar`), disabled: !isFeatureEnabled('calendar', features, vpOnly) },
+    { key: 'vp', path: `${base}/vp/`, label: 'Plan', icon: 'plan', match: (p: string) => p.startsWith(`${base}/vp`) && !p.startsWith(`${base}/vp/abos`), disabled: !isFeatureEnabled('vp', features, vpOnly) },
+    { key: 'notify', path: `${base}/vp/abos`, label: 'Mitteilungen', icon: 'notifications', match: (p: string) => p.startsWith(`${base}/vp/abos`), disabled: !isFeatureEnabled('notify', features, vpOnly) },
+    { key: 'settings', path: `${base}/settings`, label: 'Optionen', icon: 'settings', match: (p: string) => p.startsWith(`${base}/settings`) || p.startsWith(`${base}/admin`), disabled: false },
+  ].filter(tab => !tab.disabled), [base, features, vpOnly]);
+  const activeTabIndex = tabs.findIndex(tab => tab.match(location.pathname));
+  const planTabIndex = tabs.findIndex(tab => tab.key === 'vp');
+  const showPlanSubnav = expandedMenu === 'plan' && planTabIndex >= 0;
+  const planSubnavLeft = planTabIndex >= 0 ? `${((planTabIndex + 0.5) / Math.max(1, tabs.length)) * 100}%` : '25%';
 
   const clearHoldTimer = () => {
     if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
@@ -131,6 +137,7 @@ export default function BottomDock({
       className={`dock${isAdmin && !vpOnly && showAdminEntry ? ' has-admin' : ''}${showPlanSubnav ? ' has-plan-subnav' : ''}${vpOnly ? ' vp-only' : ''}`}
       role="navigation"
       aria-label="Hauptnavigation"
+      style={{ gridTemplateColumns: `repeat(${Math.max(1, tabs.length)}, minmax(0, 1fr))`, '--plan-left': planSubnavLeft } as CSSProperties}
       onPointerEnter={event => {
         if (event.pointerType === 'mouse' && hoverCloseTimer.current !== null) {
           window.clearTimeout(hoverCloseTimer.current);
@@ -154,6 +161,7 @@ export default function BottomDock({
         aria-hidden="true"
         style={{
           '--i': Math.max(0, activeTabIndex),
+          width: `calc((100% - 12px) / ${Math.max(1, tabs.length)})`,
           opacity: activeTabIndex < 0 ? 0 : 1,
         } as CSSProperties}
       />

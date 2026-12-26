@@ -4,6 +4,7 @@ import CalleIcon from './CalleIcon';
 import CalleLogo from './CalleLogo';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import { clearStoredSession } from '../lib/auth';
+import { defaultClientFeatures } from '../lib/userFeatures';
 import BottomDock from './BottomDock';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -214,7 +215,7 @@ export default function AccountShell() {
         <Outlet context={{ username, vpOnly, themeMode, setThemeMode } satisfies AccountShellContext} />
       </main>
 
-      <BottomDock username={username} vpOnly={vpOnly} />
+      <BottomDock username={username} vpOnly={vpOnly} features={defaultClientFeatures({ vpOnly })} />
     </div>
   );
 }

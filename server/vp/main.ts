@@ -89,6 +89,7 @@ function createStoreAdapter(accountStore: AccountStore): VPStore {
   return {
     isAdmin: username => accountStore.isAdmin(username),
     getSession: token => accountStore.getSession(token),
+    getUserFeatures: username => accountStore.getUserFeatures(username),
     ipLockRemainingSeconds: ip => accountStore.ipLockRemainingSeconds(ip),
     async getLoginIdentity(username) {
       const identity = await accountStore.getLoginIdentity(username);

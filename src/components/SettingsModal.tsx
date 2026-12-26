@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
-import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES } from '../types';
+import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES, type UserFeatures } from '../types';
 import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
 import { X, Trash2, Plus, Search, RotateCcw, Sparkles } from 'lucide-react';
 import LegalLinks from './LegalLinks';
@@ -22,6 +22,7 @@ interface Props {
   defaultTab?: 'vp' | 'allgemein' | 'design' | 'kurse';
   forcePinChange?: boolean;
   vpOnly?: boolean;
+  features?: UserFeatures;
   onSave: (prefs: UserPreferences, newPin?: string, newCourses?: string[], oldPin?: string) => void | Promise<void>;
   username: string;
   className?: string;
@@ -52,6 +53,7 @@ export default function SettingsModal({
   ],
   forcePinChange = false,
   vpOnly = false,
+  features,
   onSave,
   username,
   className,
@@ -70,6 +72,8 @@ export default function SettingsModal({
   const lastSavedRef = useRef<string | null>(null);
 
   const isPage = display === 'page';
+  const showCalendar = !vpOnly && (features?.calendar ?? true);
+  const showSchedule = features?.vp ?? true;
 
   const [darkMode, setDarkMode] = useState(preferences.darkMode);
   const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>(preferences.themeMode || 'system');
@@ -167,7 +171,7 @@ export default function SettingsModal({
     }
     if (snapshot === lastSavedRef.current) return;
     if (forcePinChange) return;
-    if (!vpOnly && selectedCourses.size === 0) {
+    if (showCalendar && selectedCourses.size === 0) {
       setSaveState('error');
       setSaveError('Bitte wähle Kurse aus.');
       return;
@@ -198,7 +202,7 @@ export default function SettingsModal({
   }, [snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const retrySave = async () => {
-    if (!vpOnly && selectedCourses.size === 0) {
+    if (showCalendar && selectedCourses.size === 0) {
       setSaveError('Bitte wähle Kurse aus.');
       return;
     }
@@ -453,7 +457,7 @@ export default function SettingsModal({
             <b>{username}</b>
             <small>{classLabel}</small>
           </div>
-          <ExtrasMenu username={username} variant="compact" />
+          <ExtrasMenu username={username} variant="compact" features={features} />
           <div className="opt-acts">
             <button type="button" onClick={openPinModal}>{hasPin ? 'PIN ändern' : 'PIN festlegen'}</button>
             {onLogout && <button type="button" className="out" onClick={() => onLogout()}>Abmelden</button>}
@@ -461,7 +465,7 @@ export default function SettingsModal({
           {profileNotice && <p className="opt-notice" role="status">{profileNotice}</p>}
         </section>
 
-        {!vpOnly && (
+        {showCalendar && (
           <>
             <h2 className="opt-heading">Kalender</h2>
             <div className="opt-group">
@@ -476,27 +480,31 @@ export default function SettingsModal({
           </>
         )}
 
-        <h2 className="opt-heading">Stundenplan</h2>
-        <div className="opt-group">
-          <label className="opt-row">
-            Blöcke zusammenfassen
-            <input
-              type="checkbox"
-              className="opt-sw"
-              checked={vpBlockMode}
-              onChange={e => setVpBlockMode(e.target.checked)}
-            />
-          </label>
-          <label className="opt-row">
-            Uhrzeiten anzeigen
-            <input
-              type="checkbox"
-              className="opt-sw"
-              checked={vpShowTimes}
-              onChange={e => setVpShowTimes(e.target.checked)}
-            />
-          </label>
-        </div>
+        {showSchedule && (
+          <>
+            <h2 className="opt-heading">Stundenplan</h2>
+            <div className="opt-group">
+              <label className="opt-row">
+                Blöcke zusammenfassen
+                <input
+                  type="checkbox"
+                  className="opt-sw"
+                  checked={vpBlockMode}
+                  onChange={e => setVpBlockMode(e.target.checked)}
+                />
+              </label>
+              <label className="opt-row">
+                Uhrzeiten anzeigen
+                <input
+                  type="checkbox"
+                  className="opt-sw"
+                  checked={vpShowTimes}
+                  onChange={e => setVpShowTimes(e.target.checked)}
+                />
+              </label>
+            </div>
+          </>
+        )}
 
         <h2 className="opt-heading">Aussehen</h2>
         <div className="opt-group">
@@ -576,7 +584,7 @@ export default function SettingsModal({
           {profileNotice && <p className="opt-desk-notice" role="status">{profileNotice}</p>}
 
           <div className="opt-desk-layout">
-            {!vpOnly && (
+            {showCalendar && (
               <section className="opt-desk-card opt-desk-courses">
                 <header className="opt-desk-card-head">
                   <h2>Meine Kurse</h2>
@@ -613,7 +621,7 @@ export default function SettingsModal({
             )}
 
             <div className="opt-desk-side">
-              {!vpOnly && (
+              {showCalendar && (
                 <section className="opt-desk-card">
                   <h2>Kategorien</h2>
                   <div className="opt-desk-cats">
@@ -708,7 +716,7 @@ export default function SettingsModal({
                 </section>
               )}
 
-              <section className="opt-desk-card">
+              {showSchedule && <section className="opt-desk-card">
                 <h2>Stundenplan</h2>
                 <label className="opt-desk-row">
                   Blöcke zusammenfassen
@@ -728,7 +736,7 @@ export default function SettingsModal({
                     onChange={e => setVpShowTimes(e.target.checked)}
                   />
                 </label>
-              </section>
+              </section>}
 
               <section className="opt-desk-card">
                 <h2>Aussehen</h2>

@@ -574,10 +574,14 @@ export class SubscriptionNotifier {
     throw new Error("Unbekannter Benachrichtigungstyp.");
   }
 
+  private canUseCalendarNotifications(user: User): boolean {
+    return !user.vp_only && user.features?.calendar !== false;
+  }
+
   private eventMatchesRecipient(
     recipient: NotificationRecipient, event: CalendarEvent, selectedTypes: Set<string>,
   ): boolean {
-    if (recipient.user.vp_only || !selectedTypes.has(event.event_type)) return false;
+    if (!this.canUseCalendarNotifications(recipient.user) || !selectedTypes.has(event.event_type)) return false;
     if (!event.course_id || event.course_id === "ALLGEMEIN") return true;
     return recipient.calendar_courses.has(event.course_id);
   }
@@ -758,14 +762,14 @@ export class SubscriptionNotifier {
         }
       }
 
-      if (!user.vp_only && settings.calendar_notifications_enabled && settings.calendar_notification_types?.length) {
+      if (this.canUseCalendarNotifications(user) && settings.calendar_notifications_enabled && settings.calendar_notification_types?.length) {
         const selectedTypes = new Set(settings.calendar_notification_types);
         for (const eventSnapshot of await this.store.getCalendarEvents(user.username)) {
           if (!this.eventMatchesRecipient(recipient, eventSnapshot, selectedTypes)
             || !this.calendarNotificationIsDue(eventSnapshot, settings, now)) continue;
           const currentRecipient = (await getRecipients(this.store, user.username))
             .find(item => item.user.id === user.id);
-          if (!currentRecipient || currentRecipient.user.vp_only) continue;
+          if (!currentRecipient || !this.canUseCalendarNotifications(currentRecipient.user)) continue;
           const currentSettings = currentRecipient.notify_settings;
           if (!currentSettings.calendar_notifications_enabled) continue;
           const currentEvent = (await this.store.getCalendarEvents(user.username)).find(item => item.id === eventSnapshot.id);

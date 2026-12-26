@@ -7,6 +7,7 @@ const AccountPage = lazy(() => import('./pages/AccountPage'));
 const AccountShell = lazy(() => import('./components/AccountShell'));
 const VpApp = lazy(() => import('./pages/VpApp'));
 const NotesPage = lazy(() => import('./pages/NotesPage'));
+const ConverterPage = lazy(() => import('./pages/ConverterPage'));
 const NotesEntry = lazy(() => import('./pages/NotesPage').then(module => ({ default: module.NotesEntry })));
 const NotesGuestPage = lazy(() => import('./pages/NotesPage').then(module => ({ default: module.NotesGuestPage })));
 
@@ -62,6 +63,7 @@ export default function App() {
             <Route path="admin" element={<AccountPage />} />
             <Route path="notes" element={<NotesPage />} />
             <Route path="notes/:noteId" element={<NotesPage />} />
+            <Route path="converter" element={<ConverterPage />} />
             <Route path="vp/*" element={<VpRoute />} />
           </Route>
           <Route path="*" element={<Navigate to="/login" replace />} />

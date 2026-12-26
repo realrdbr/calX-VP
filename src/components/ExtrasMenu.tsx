@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ChevronDown } from 'lucide-react';
 import CalleIcon, { type CalleIconName } from './CalleIcon';
+import type { UserFeatures } from '../types';
 import './extras-menu.css';
 
 interface ExtrasItem {
@@ -12,18 +13,23 @@ interface ExtrasItem {
 }
 
 // Weitere Extras hier ergänzen – sie erscheinen automatisch im Popup.
-function buildExtrasItems(baseUrl: string): ExtrasItem[] {
-  return [
+function buildExtrasItems(baseUrl: string, features?: UserFeatures): ExtrasItem[] {
+  const items: ExtrasItem[] = [
     { id: 'notes', label: 'Notizen', icon: 'notes', path: `${baseUrl}/notes` },
+    { id: 'converter', label: 'Dateikonverter', icon: 'converter', path: `${baseUrl}/converter` },
   ];
+  if (!features) return items;
+  return items.filter(item => features[item.id as 'notes' | 'converter']);
 }
 
 export default function ExtrasMenu({
   username,
   variant = 'sidebar',
+  features,
 }: {
   username: string;
   variant?: 'sidebar' | 'compact';
+  features?: UserFeatures;
 }) {
   const location = useLocation();
   const [open, setOpen] = useState(false);
@@ -31,7 +37,7 @@ export default function ExtrasMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
   const baseUrl = `/${encodeURIComponent(username)}`;
-  const items = buildExtrasItems(baseUrl);
+  const items = buildExtrasItems(baseUrl, features);
   const isItemActive = (path: string) => location.pathname === path || location.pathname.startsWith(`${path}/`);
   const hasActiveItem = items.some(item => isItemActive(item.path));
 
@@ -57,6 +63,8 @@ export default function ExtrasMenu({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
+
+  if (items.length === 0) return null;
 
   return (
     <div ref={rootRef} className={`extras-menu extras-menu--${variant}`}>

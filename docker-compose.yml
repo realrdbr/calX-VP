@@ -102,6 +102,7 @@ services:
     volumes:
       - ./uploads:/app/uploads
       - ./data/ntfy:/var/lib/ntfy
+      - ./.local-state/converter:/app/.local-state/converter:ro
       - vp_plan_cache:/app/.vp_cache
     ports:
       - "${APP_BIND_HOST:-127.0.0.1}:${CALLE_PORT:-3000}:${CALLE_PORT:-3000}"

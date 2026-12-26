@@ -92,6 +92,7 @@ Hinweise:
 - Die Host-Systemjournal-Konfiguration wird auf einem passenden Linux-Host eingerichtet; in einer Container-Umgebung wird sie übersprungen.
 - `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`).
 - `./start-all.sh` bezieht Etherpad für die geteilten Notizen aus dem neuesten GitHub-Release (`ether/etherpad`) und prüft einmal pro Woche, ob eine neuere Version vorliegt. Im Repository liegt keine Etherpad-Version und keine Etherpad-Konfiguration; die Laufzeitdateien werden nur lokal unter `.local-state/etherpad/` erzeugt.
+- Der Dateikonverter unter Extras → Dateikonverter nutzt lokale Browser-Engines (ImageMagick, Pandoc, FFmpeg). `./start-all.sh` lädt die Engines passend zur App nach `.local-state/converter/` und prüft wöchentlich auf neue npm-Versionen; Dateien werden nie an den Server übertragen.
 - In Notify können Nutzer mehrere Klassen, individuelle Stunden-Uhrzeiten sowie Kalender-Erinnerungen pro Kategorie konfigurieren.
 
 ## 5) Nutzer/Benachrichtigungen verwalten
@@ -177,6 +178,7 @@ Neben Caddy sind Templates für weitere Proxies vorhanden:
 - ntfy läuft standardmäßig mit `deny-all`; Nutzer dürfen nur ihr eigenes Topic lesen/schreiben, der Server nutzt einen separaten Systemzugang.
 - Für öffentliche Instanzen immer HTTPS + `COOKIE_SECURE=true`.
 - Geteilte Notizen laufen über einen internen Etherpad-Container ohne veröffentlichten Host-Port. Der Zugriff ist an die CALLE- oder VP-only-Anmeldung, PIN-Pflicht und Schreibrechte gekoppelt; Etherpad-Sitzungen bleiben im Proxy und werden nicht an den Browser ausgegeben.
+- Der Dateikonverter verarbeitet Dateien ausschließlich im Browser. Es gibt keine Upload-API und keine Server- oder Daemon-Verarbeitung; der Server liefert nur die signaturgeprüften Engine-Dateien unter `/api/converter/engine/…` aus.
 
 ### Geteilte Notizen (Etherpad)
 
@@ -187,6 +189,18 @@ Unter `/<benutzername>/notes` (und global über `/notes`) steht allen Kalender-K
 - Etherpad nutzt eine SQLite-Datenbank im Named Volume `ETHERPAD_VOLUME_NAME` (Standard `calle_etherpad_data`).
 - Die Einladungsbenachrichtigungen erscheinen nur auf der Notizen-Seite.
 - Beim Löschen eines Kontos werden die eigenen Notizen samt Etherpad-Gruppen aufgeräumt.
+
+### Dateikonverter
+
+Unter `/<benutzername>/converter` (Extras → Dateikonverter) können Bilder, Dokumente, Audio und kleine Videos vollständig lokal im Browser umgewandelt werden. Die Seite ist wie die Notizen über das Extras-Menü in der Sidebar, die mobilen Optionen und die Profilkarte erreichbar. Große Videos und alles, was einen Server-Daemon bräuchte, sind bewusst deaktiviert: Bilder bis 25 MB, Dokumente bis 20 MB, Audio bis 60 MB sowie Videos bis 50 MB und 2 Minuten. Videos können auch nur als Tonspur ausgegeben werden. Größere Dateien werden mit einem Hinweis abgelehnt.
+
+- Die Engines sind npm-Pakete und werden nicht im Repository mitgeliefert: ImageMagick (`@imagemagick/magick-wasm`, x86-WASM), Pandoc (`pandoc-wasm` mit `@bjorn3/browser_wasi_shim`) und FFmpeg (`@ffmpeg/ffmpeg` mit Single-Thread-`@ffmpeg/core`).
+- `ops-ts/converter_runtime.ts` löst die neuesten kompatiblen Versionen auf, prüft die SHA-512-Integrität der npm-Tarballs, extrahiert nur die benötigten Dateien samt Lizenzen nach `.local-state/converter/versions/<runtimeId>/`, validiert die Modulstruktur und schreibt den Stand atomar in `.local-state/converter/state.json`. Schlägt ein Update fehl, bleibt die vorhandene Version aktiv.
+- Die App liest das Verzeichnis im Container schreibgeschützt unter `/app/.local-state/converter` und liefert die Dateien mit langem Cache über `/api/converter/engine/…` aus. Im Entwicklungsmodus (`npm run dev`) wird die Engine beim ersten Start automatisch im Hintergrund vorbereitet.
+- Manuell prüfen oder erzwingen: `node --import tsx ops-ts/converter_runtime.ts --prepare` beziehungsweise `--prepare --force`. Im Docker-Betrieb läuft zusätzlich der stündliche Update-Loop mit wöchentlicher Prüfung; er wird von `./start-all` und `./start-all -d` mitgestartet und mitgestoppt.
+- Im Browser laufen die Umwandlungen in Web Workern; FFmpeg nutzt einen lokalen Modul-Worker mit Single-Thread-Core. Die CSP erlaubt dafür `worker-src 'self'` und `'wasm-unsafe-eval'`.
+- Metadaten: Bilder werden automatisch gedreht und von Profilen befreit, Audio/Video ohne Metadaten geschrieben. GIF→WebP behält Animationen bei; andere GIF-Ausgaben verwenden das erste Bild.
+- Nicht als Eingabe unterstützt: SVG, PDF, AVIF (nur Ausgabe), HEIC, Office-Altformate. Dokumentmedien werden bei Bedarf als ZIP gebündelt.
 
 ## 9) Tests
 

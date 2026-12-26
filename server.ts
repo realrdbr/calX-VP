@@ -8,6 +8,7 @@ import { isAccountReactPageRoute, isSharedVpBootstrapRoute, isVpReactPageRequest
 import { attachLocalProxyUpgrades, createLocalServiceProxy } from './server/localServiceProxy';
 import { registerNotesPadNonOwnerSocket } from './server/notesPadConnections';
 import { registerNotesRoutes, cleanupNotesForDeletedUser, notesGuestTokenFromCookieHeader, notesGuestTokenHash } from './server/notesRoutes';
+import { registerConverterRuntimeRoutes } from './server/converterRuntime';
 import { initNotesSchema, notesGetByPadId, notesGetGuestByTokenHash, notesGetGuestSessionContext, notesGetSessionIdsForUser } from './server/notesStore';
 import { getEtherpadReadOnlyPadId, injectEtherpadSessionCookie, transformEtherpadPadHtml } from './server/etherpad';
 import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from './server/sessionCookies';
@@ -24,6 +25,7 @@ import { uploadDownloads } from './server/uploadDownloads';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { spawn } from 'node:child_process';
 import { createServer as createViteServer } from 'vite';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -44,6 +46,7 @@ import {
   dbResetUserPin,
   dbCreateVpOnlyUser,
   dbDeleteUser,
+  dbSetUserFeatureOverrides,
   dbGetEvents,
   dbGetCompletedEventIds,
   dbGetPrivateCalendar,
@@ -95,6 +98,14 @@ import { buildFreeRoomDetails, findClassLessonRoomsInPlan, roomCategorySetsFromE
 import { responseCompression } from './server/responseCompression';
 import { lessonMatchesCourseIds, lessonMatchesSubjectKeys } from './server/vp/subjectFilter';
 import { monday } from './server/vp/date';
+import {
+  allFeaturesEnabled,
+  defaultUserFeatures,
+  featureOverridesFromResolved,
+  parseUserFeaturePatch,
+  resolveUserFeatures,
+  type UserFeatureKey,
+} from './server/userFeatures';
 
 function sanitizeUser(user: any) {
   if (!user) return null;
@@ -323,7 +334,7 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-      res.setHeader('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'nonce-${scriptNonce}'`);
+      res.setHeader('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'nonce-${scriptNonce}' 'wasm-unsafe-eval'; worker-src 'self'`);
     }
     next();
   });
@@ -357,10 +368,12 @@ async function startServer() {
   ): Promise<string[] | null> => {
     if (session.kind === 'guest') return [session.sessionId];
     const user = await dbGetUser(session.username);
-    const isVpOnly = session.vpOnly || user?.status === 'VP_ONLY';
+    const isVpOnly = session.vpOnly || user?.status === 'VP_ONLY' || user?.vpOnly === true;
     if (!user || user.status === 'BLOCKED' || user.status === 'READ_ONLY' || (!isVpOnly && requiresPersonalPin(user))) {
       return null;
     }
+    const features = user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly });
+    if (!features.notes) return null;
     return notesGetSessionIdsForUser(session.username);
   };
   if (calendarEnabled) {
@@ -390,6 +403,13 @@ async function startServer() {
         let padId = notesPadIdFromTargetPath(route.targetPath);
         if (!padId && isSocketIoRequest) padId = (new URLSearchParams(rawQuery).get('padId') || '').trim() || null;
         const note = padId ? await notesGetByPadId(padId) : null;
+        if (access.kind === 'guest' && note) {
+          const owner = await dbGetUser(note.owner);
+          const ownerFeatures = owner?.features ?? resolveUserFeatures(null, { vpOnly: Boolean(owner && (owner.vpOnly === true || owner.status === 'VP_ONLY')) });
+          if (!owner || owner.status === 'BLOCKED' || !ownerFeatures.notes) {
+            return res.status(403).type('text/plain').send('Kein Zugriff auf Notizen.');
+          }
+        }
         const isReadOnlyPad = Boolean(padId && padId.startsWith('r.'));
         const isOwner = access.kind === 'user' && Boolean(note && note.owner.toLowerCase() === access.username.toLowerCase());
         const lockedForUser = Boolean(note?.editLocked) && !isOwner;
@@ -688,32 +708,60 @@ async function startServer() {
     return null;
   };
 
-  const requireNotesWriteAuth = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const session = await resolveNotesSessionUser(req);
-    if (!session) {
-      return res.status(401).json({ error: 'Nicht authentifiziert (Session-Token fehlt).' });
-    }
-    const routeUsername = (req as CalendarRequest).calendarPathUsername;
-    if (routeUsername && session.username.toLowerCase() !== routeUsername.toLowerCase()) {
-      return res.status(404).json({ error: 'Not Found' });
-    }
-    const user = await dbGetUser(session.username);
-    if (!user) return res.status(401).json({ error: 'Konto nicht gefunden.' });
-    const isVpOnly = session.vpOnly || user.status === 'VP_ONLY';
-    if (user.status === 'BLOCKED') {
-      return res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
-    }
-    if (user.status === 'READ_ONLY') {
-      return res.status(403).json({ error: 'Dein Konto hat aufgrund unangemessener Aktivitäten nur Leserechte.' });
-    }
-    if (!isVpOnly && requiresPersonalPin(user) && !permitsPinSetupRequest(req.method, req.path, session.username)) {
-      return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
-    }
-    (req as any).authenticatedUser = session.username;
-    (req as any).authUserStatus = user.status;
-    (req as any).notesVpOnly = isVpOnly;
-    next();
+  const featureDisabledMessage = (feature: UserFeatureKey): string => {
+    if (feature === 'notes') return 'Notizen sind für dieses Konto deaktiviert.';
+    if (feature === 'converter') return 'Der Dateikonverter ist für dieses Konto deaktiviert.';
+    if (feature === 'vp') return 'Der Vertretungsplan ist für dieses Konto deaktiviert.';
+    if (feature === 'notify') return 'Notify ist für dieses Konto deaktiviert.';
+    return 'Der Kalender ist für dieses Konto deaktiviert.';
   };
+
+  const requireAccountFeature = (feature: UserFeatureKey | null, options: { write?: boolean } = {}) =>
+    async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const session = await resolveNotesSessionUser(req);
+      if (!session) {
+        return res.status(401).json({ error: 'Nicht authentifiziert (Session-Token fehlt).' });
+      }
+      const routeUsername = (req as CalendarRequest).calendarPathUsername;
+      if (routeUsername && session.username.toLowerCase() !== routeUsername.toLowerCase()) {
+        return res.status(404).json({ error: 'Not Found' });
+      }
+      const user = await dbGetUser(session.username);
+      if (!user) return res.status(401).json({ error: 'Konto nicht gefunden.' });
+      const isVpOnly = session.vpOnly || user.status === 'VP_ONLY' || user.vpOnly === true;
+      if (user.status === 'BLOCKED') {
+        return res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+      }
+      if (user.status === 'VP_ONLY' && !session.vpOnly) {
+        return res.status(403).json({ error: 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
+      }
+      if (feature) {
+        const features = (await dbIsAdmin(session.username))
+          ? allFeaturesEnabled()
+          : (user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly }));
+        if (!features[feature] || (feature === 'calendar' && isVpOnly)) {
+          return res.status(403).json({ code: 'FEATURE_DISABLED', error: featureDisabledMessage(feature) });
+        }
+      }
+      if (options.write && user.status === 'READ_ONLY') {
+        return res.status(403).json({ error: 'Dein Konto hat aufgrund unangemessener Aktivitäten nur Leserechte.' });
+      }
+      if (!isVpOnly && requiresPersonalPin(user) && !permitsPinSetupRequest(req.method, req.path, session.username)) {
+        return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
+      }
+      (req as any).authenticatedUser = session.username;
+      (req as any).authUserStatus = user.status;
+      (req as any).notesVpOnly = isVpOnly;
+      next();
+    };
+
+  const requireFeatureAuth = (feature: UserFeatureKey | null) => requireAccountFeature(feature);
+  const requireFeatureWriteAuth = (feature: UserFeatureKey) => requireAccountFeature(feature, { write: true });
+  const requireNotesWriteAuth = requireFeatureWriteAuth('notes');
+  const requireVpOnlyCoursesAuth = requireFeatureAuth(null);
+  const requireVpOnlyCoursesWriteAuth = requireAccountFeature(null, { write: true });
+  const requireCalendarAuth = requireFeatureAuth('calendar');
+  const requireCalendarWriteAuth = requireFeatureWriteAuth('calendar');
 
   const requireAdmin = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     requireAuth(req, res, async () => {
@@ -732,11 +780,22 @@ async function startServer() {
         const session = await resolveNotesSessionUser(req);
         if (session) {
           const user = await dbGetUser(session.username);
-          if (user && user.status !== 'BLOCKED') {
-            const isVpOnly = session.vpOnly || user.status === 'VP_ONLY';
-            res.json({ actor: isVpOnly ? 'vp' : 'user', username: user.username, vpOnly: isVpOnly, status: user.status });
+          if (!user) {
+            res.status(401).json({ error: 'Konto nicht gefunden.' });
             return;
           }
+          const isVpOnly = session.vpOnly || user.status === 'VP_ONLY' || user.vpOnly === true;
+          if (user.status === 'BLOCKED') {
+            res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+            return;
+          }
+          const features = user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly });
+          if (!features.notes) {
+            res.status(403).json({ code: 'FEATURE_DISABLED', error: 'Notizen sind für dieses Konto deaktiviert.' });
+            return;
+          }
+          res.json({ actor: isVpOnly ? 'vp' : 'user', username: user.username, vpOnly: isVpOnly, status: user.status, features });
+          return;
         }
         const guestToken = notesGuestTokenFromCookieHeader(req.headers.cookie);
         if (guestToken) {
@@ -752,7 +811,7 @@ async function startServer() {
         res.status(500).json({ error: 'Sitzung konnte nicht geprüft werden.' });
       }
     });
-    app.get('/api/vp-only/courses', requireNotesWriteAuth, async (req, res) => {
+    app.get('/api/vp-only/courses', requireVpOnlyCoursesAuth, async (req, res) => {
       try {
         if (!(req as any).notesVpOnly) return res.status(403).json({ error: 'Nur für VP-only-Konten verfügbar.' });
         const username = String((req as any).authenticatedUser || '');
@@ -764,7 +823,7 @@ async function startServer() {
         res.status(500).json({ error: 'Kurse konnten nicht geladen werden.' });
       }
     });
-    app.put('/api/vp-only/courses', requireNotesWriteAuth, async (req, res) => {
+    app.put('/api/vp-only/courses', requireVpOnlyCoursesWriteAuth, async (req, res) => {
       try {
         if (!(req as any).notesVpOnly) return res.status(403).json({ error: 'Nur für VP-only-Konten verfügbar.' });
         const username = String((req as any).authenticatedUser || '');
@@ -811,6 +870,8 @@ async function startServer() {
     });
   };
 
+  if (calendarEnabled) registerConverterRuntimeRoutes(app, requireFeatureAuth('converter'));
+
   const calendarStreams = new Map<express.Response, string>();
   const calendarEventsResponseCache = new Map<string, { body: string; etag: string; expiresAt: number }>();
   const CALENDAR_EVENTS_RESPONSE_TTL_MS = 15_000;
@@ -830,7 +891,7 @@ async function startServer() {
     }
   };
 
-  app.get('/api/events/stream', requireAuth, (req, res) => {
+  app.get('/api/events/stream', requireCalendarAuth, (req, res) => {
     const username = String((req as any).authenticatedUser).toLowerCase();
     const openStreams = Array.from(calendarStreams.values()).filter(value => value === username).length;
     if (openStreams >= 4) return res.status(429).json({ error: 'Zu viele Live-Verbindungen für dieses Konto.' });
@@ -917,7 +978,7 @@ async function startServer() {
       const token = await generateSessionToken(username);
       res.setHeader('Set-Cookie', sessionCookies(token));
       const currentUser = await dbGetUser(username);
-      res.json({ user: sanitizeUser({ ...updated, infoAcknowledged: !!currentUser?.infoAcknowledged }) });
+      res.json({ user: sanitizeUser(currentUser ?? { ...updated, infoAcknowledged: false }) });
     } catch (error) {
       console.error('[Settings] Speichern fehlgeschlagen:', error);
       if (!res.headersSent) res.status(500).json({ error: 'Einstellungen konnten nicht gespeichert werden.' });
@@ -979,7 +1040,7 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  app.get('/api/events', requireAuth, async (req, res) => {
+  app.get('/api/events', requireCalendarAuth, async (req, res) => {
     const username = String((req as any).authenticatedUser).toLowerCase();
     const now = Date.now();
     const user = await dbGetUser(username);
@@ -1026,7 +1087,7 @@ async function startServer() {
     res.type('application/json; charset=utf-8').send(cached.body);
   });
 
-  app.put('/api/events/:id/completion', requireAuth, async (req, res) => {
+  app.put('/api/events/:id/completion', requireCalendarAuth, async (req, res) => {
     if (!req.is('application/json')) return res.status(415).json({ error: 'JSON erforderlich.' });
     try {
       const owner = String((req as any).authenticatedUser).toLowerCase();
@@ -1040,7 +1101,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/events', requireWriteAuth, async (req, res) => {
+  app.post('/api/events', requireCalendarWriteAuth, async (req, res) => {
     const { title, date, endDate, startTime, endTime, courseId, type, description, author, attachments } = req.body;
     const currentUser = (req as any).authenticatedUser;
     if (typeof title !== 'string' || !title.trim() || title.length > 255 || !validCalendarDate(date)
@@ -1084,7 +1145,7 @@ async function startServer() {
     res.status(201).json(saved);
   });
 
-  app.put('/api/events/:id', requireWriteAuth, async (req, res) => {
+  app.put('/api/events/:id', requireCalendarWriteAuth, async (req, res) => {
     const id = req.params.id as string;
     const currentUser = (req as any).authenticatedUser;
     const expectedUpdatedAt = typeof req.body?.expectedUpdatedAt === 'string' ? req.body.expectedUpdatedAt : undefined;
@@ -1144,7 +1205,7 @@ async function startServer() {
     res.json(updated);
   });
 
-  app.delete('/api/events/:id', requireWriteAuth, async (req, res) => {
+  app.delete('/api/events/:id', requireCalendarWriteAuth, async (req, res) => {
     const id = req.params.id as string;
     const currentUser = (req as any).authenticatedUser;
     if (await dbDeletePrivateEvent(currentUser, id)) {
@@ -1263,7 +1324,7 @@ async function startServer() {
   });
 
   // File Upload API Route (Saves files to disk instead of DB, max 10MB)
-  app.post('/api/upload', requireWriteAuth, async (req, res) => {
+  app.post('/api/upload', requireCalendarWriteAuth, async (req, res) => {
     try {
       const { filename, mimeType, data, privateAttachment } = req.body;
       if (!data) return res.status(400).json({ error: 'Data is required' });
@@ -1364,10 +1425,14 @@ async function startServer() {
     const users = await dbGetUsers();
     
     // Add isAdmin flag to each user for the frontend
-    const usersWithAdminFlag = await Promise.all(users.map(async (u) => ({
-      ...u,
-      isAdmin: await dbIsAdmin(u.username)
-    })));
+    const usersWithAdminFlag = await Promise.all(users.map(async (u) => {
+      const isAdmin = await dbIsAdmin(u.username);
+      return {
+        ...u,
+        isAdmin,
+        features: isAdmin ? allFeaturesEnabled() : u.features,
+      };
+    }));
     
     res.json(usersWithAdminFlag);
   });
@@ -1385,6 +1450,14 @@ async function startServer() {
     if (pin !== undefined && pin !== '' && (typeof pin !== 'string' || !/^\d{4}$/.test(pin))) {
       return res.status(400).json({ error: 'Die PIN muss leer sein oder exakt vier Ziffern enthalten.' });
     }
+    const featureInput = parseUserFeaturePatch(req.body?.features);
+    if ('error' in featureInput) return res.status(400).json({ error: featureInput.error });
+    if (isVpOnly && featureInput.patch.calendar === true) {
+      return res.status(400).json({ error: 'Der Kalender kann für VP-only-Konten nicht aktiviert werden.' });
+    }
+    const defaultFeatures = defaultUserFeatures({ vpOnly: isVpOnly });
+    const desiredFeatures = resolveUserFeatures({ ...defaultFeatures, ...featureInput.patch }, { vpOnly: isVpOnly });
+    const featureOverrides = featureOverridesFromResolved(desiredFeatures, defaultFeatures);
     
     const existing = await dbGetUser(uname);
     if (existing) return res.status(400).json({ error: 'Username bereits vergeben' });
@@ -1414,7 +1487,13 @@ async function startServer() {
           ntfyUsername,
           ntfyPassword,
         });
-        return res.status(201).json({ success: true, username: created.username, vpOnly: true, isTeacher });
+        try {
+          await dbSetUserFeatureOverrides(created.username, featureOverrides);
+        } catch (featureError) {
+          await dbDeleteUser(created.username).catch(() => undefined);
+          throw featureError;
+        }
+        return res.status(201).json({ success: true, username: created.username, vpOnly: true, isTeacher, status: created.status, features: desiredFeatures });
       } catch (error: any) {
         await deleteNtfyReader(ntfyUsername).catch(() => undefined);
         return res.status(400).json({ error: error.message || 'VP-only-Nutzer konnte nicht angelegt werden.' });
@@ -1436,7 +1515,13 @@ async function startServer() {
       }
     });
     if (isTeacher) await dbSetInfoAcknowledged(uname, false);
-    res.status(201).json({ success: true, username: uname.toLowerCase(), isTeacher, status });
+    try {
+      await dbSetUserFeatureOverrides(uname.toLowerCase(), featureOverrides);
+    } catch (featureError) {
+      await dbDeleteUser(uname).catch(() => undefined);
+      throw featureError;
+    }
+    res.status(201).json({ success: true, username: uname.toLowerCase(), isTeacher, status, features: desiredFeatures });
   });
 
   app.delete('/api/admin/users/:username', requireElevatedAdmin, async (req, res) => {
@@ -1466,26 +1551,62 @@ async function startServer() {
       return res.status(400).json({ error: 'Eine Start-PIN muss leer sein oder exakt vier Ziffern enthalten.' });
     }
     const statusChanged = status !== existing.status;
-    const switchingBetweenCalendarModes = !existing.vpOnly
-      && ['ACTIVE', 'READ_ONLY', 'BLOCKED'].includes(existing.status)
-      && ['ACTIVE', 'READ_ONLY', 'BLOCKED'].includes(status);
-    const requirePinSetup = statusChanged && !switchingBetweenCalendarModes;
-    if (existing.vpOnly && (status === 'VP_ONLY' || status === 'BLOCKED')) {
-      await dbSetVpOnlyAccountActive(target, status === 'VP_ONLY');
+    // Legacy VP-only accounts become regular feature-managed accounts as soon
+    // as their admin status is changed. Keep their PIN unless a new one is given.
+    if (existing.vpOnly && status === 'VP_ONLY') {
+      await dbSetVpOnlyAccountActive(target, true);
       if (statusChanged) await dbResetVpOnlyPin(target);
       await deleteUserSessions(target);
       return res.json({ success: true, status });
     }
-    const preferences = { ...(existing.preferences || {}), ...(requirePinSetup ? { forcePinChange: true } : {}) };
     await dbSaveUser(target, {
       status,
-      ...(statusChanged && pin ? { pin } : (requirePinSetup ? { pin: null } : {})),
-      preferences
+      ...(statusChanged && pin ? { pin } : {}),
     });
-    if (existing.vpOnly && status !== 'VP_ONLY' && status !== 'BLOCKED') await dbPromoteVpOnlyUser(target);
+    if (existing.vpOnly) await dbPromoteVpOnlyUser(target);
     await deleteUserSessions(target);
     invalidateCalendarEventsResponseCache(target);
     res.json({ success: true, status });
+  });
+
+  app.put('/api/admin/users/:username/features', requireElevatedAdmin, async (req, res) => {
+    const target = String(req.params.username || '').trim().toLowerCase();
+    const existing = await dbGetUser(target);
+    if (!existing) return res.status(404).json({ error: 'Kalendernutzer nicht gefunden.' });
+    if (existing.status === 'ADMIN' || await dbIsAdmin(target)) {
+      return res.status(400).json({ error: 'Features von Admins können nicht geändert werden.' });
+    }
+    const parsed = parseUserFeaturePatch(req.body?.features);
+    if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+    if (Object.keys(parsed.patch).length === 0) {
+      return res.status(400).json({ error: 'Keine Feature-Änderung angegeben.' });
+    }
+    const wasVpOnly = existing.vpOnly === true || existing.status === 'VP_ONLY';
+    const promoteToCalendar = wasVpOnly && parsed.patch.calendar === true;
+    const featureOptions = { vpOnly: wasVpOnly && !promoteToCalendar };
+    const defaults = defaultUserFeatures(featureOptions);
+    const desiredFeatures = resolveUserFeatures({ ...(existing.features ?? defaults), ...parsed.patch }, featureOptions);
+    if (wasVpOnly && !promoteToCalendar) desiredFeatures.calendar = false;
+    const overrides = featureOverridesFromResolved(desiredFeatures, defaults);
+    const promotedStatus = existing.status === 'BLOCKED' ? 'BLOCKED' : 'ACTIVE';
+    try {
+      await dbSetUserFeatureOverrides(target, overrides);
+      if (promoteToCalendar) {
+        await dbSaveUser(target, { status: promotedStatus });
+        await dbPromoteVpOnlyUser(target);
+      }
+    } catch (error) {
+      console.error('[Admin] Features speichern fehlgeschlagen:', error);
+      return res.status(500).json({ error: 'Features konnten nicht gespeichert werden.' });
+    }
+    invalidateCalendarEventsResponseCache(target);
+    res.json({
+      success: true,
+      username: existing.username || target,
+      features: desiredFeatures,
+      status: promoteToCalendar ? promotedStatus : existing.status,
+      vpOnly: promoteToCalendar ? false : wasVpOnly,
+    });
   });
 
   app.put('/api/admin/users/:username/reset-pin', requireElevatedAdmin, async (req, res) => {
@@ -1513,13 +1634,13 @@ async function startServer() {
     }
   });
 
-  app.get('/api/categories', requireAuth, async (req, res) => {
+  app.get('/api/categories', requireCalendarAuth, async (req, res) => {
     const username = (req as any).authenticatedUser;
     const [categories, privateData] = await Promise.all([dbGetCategories(), dbGetPrivateCalendar(username)]);
     res.json([...categories, ...privateData.categories]);
   });
 
-  app.post('/api/private-categories', requireWriteAuth, async (req, res) => {
+  app.post('/api/private-categories', requireCalendarWriteAuth, async (req, res) => {
     const username = (req as any).authenticatedUser;
     const name = String(req.body.name || '').trim();
     const color = String(req.body.color || '').trim();
@@ -1537,7 +1658,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/private-categories/:id', requireWriteAuth, async (req, res) => {
+  app.delete('/api/private-categories/:id', requireCalendarWriteAuth, async (req, res) => {
     const deleted = await dbDeletePrivateCategory((req as any).authenticatedUser, req.params.id as string);
     if (!deleted) return res.status(404).json({ error: 'Private Kategorie nicht gefunden.' });
     broadcastCalendarChange((req as any).authenticatedUser);
@@ -1589,7 +1710,7 @@ async function startServer() {
         const calendarUser = await getSessionUsername(candidate);
         if (calendarUser) {
           const calendarAccount = await dbGetUser(calendarUser);
-          if (calendarAccount && calendarAccount.status !== 'BLOCKED') {
+          if (calendarAccount && calendarAccount.status !== 'BLOCKED' && calendarAccount.status !== 'VP_ONLY') {
             username = calendarUser;
             accountClass = String(calendarAccount.className || '');
             break;
@@ -1604,8 +1725,21 @@ async function startServer() {
         return res.status(404).json({ error: 'Not Found' });
       }
       const account = await dbGetUser(username);
-      if (!accountClass) accountClass = String(account?.className || '');
+      if (!account || account.status === 'BLOCKED') {
+        return res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+      }
+      if (account.status === 'VP_ONLY' && !vpOnlySession) {
+        return res.status(403).json({ error: 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
+      }
       const isVpOnly = vpOnlySession || account?.vpOnly === true;
+      if (!isVpOnly && requiresPersonalPin(account)) {
+        return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
+      }
+      if (!accountClass) accountClass = String(account?.className || '');
+      const accountFeatures = (await dbIsAdmin(username)) ? allFeaturesEnabled() : (account.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly }));
+      if (!accountFeatures.vp) {
+        return res.status(403).json({ code: 'FEATURE_DISABLED', error: 'Der Vertretungsplan ist für dieses Konto deaktiviert.' });
+      }
       const rooms = await get_free_rooms_for_date(date, hour);
       if (!rooms) return res.status(404).json({ error: 'Für dieses Datum sind keine Raumdaten verfügbar.' });
       const roomsByHour: Record<number, number[]> = { [hour]: rooms };
@@ -1666,7 +1800,7 @@ async function startServer() {
       const calendarUser = await getSessionUsername(candidate);
       if (calendarUser) {
         const calendarAccount = await dbGetUser(calendarUser);
-        if (calendarAccount && calendarAccount.status !== 'BLOCKED') { username = calendarUser; break; }
+        if (calendarAccount && calendarAccount.status !== 'BLOCKED' && calendarAccount.status !== 'VP_ONLY') { username = calendarUser; break; }
       }
       const vpOnlyUser = await getVpOnlySessionUsername(candidate);
       if (vpOnlyUser) { username = vpOnlyUser; vpOnlySession = true; break; }
@@ -1674,6 +1808,20 @@ async function startServer() {
     if (!username) return res.status(401).json({ error: 'Nicht authentifiziert (Session-Token fehlt).' });
     try {
       const user = await dbGetUser(username);
+      if (!user || user.status === 'BLOCKED') {
+        return res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+      }
+      if (user.status === 'VP_ONLY' && !vpOnlySession) {
+        return res.status(403).json({ error: 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
+      }
+      const isVpOnly = vpOnlySession || user.vpOnly === true;
+      if (!isVpOnly && requiresPersonalPin(user)) {
+        return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
+      }
+      const vpFeatures = (await dbIsAdmin(username)) ? allFeaturesEnabled() : (user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly }));
+      if (!vpFeatures.vp) {
+        return res.status(403).json({ code: 'FEATURE_DISABLED', error: 'Der Vertretungsplan ist für dieses Konto deaktiviert.' });
+      }
       const accountClass = String(user?.className || '').trim();
       const plans = await get_week_plans_for_page(monday(date));
       const plan = (plans.get(date) ?? null) as Record<string, any> | null;
@@ -1727,6 +1875,20 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    if (calendarEnabled) {
+      const converterStateFile = path.join(process.cwd(), '.local-state', 'converter', 'state.json');
+      if (!fs.existsSync(converterStateFile)) {
+        try {
+          const prepare = spawn(process.execPath, [
+            '--import', 'tsx', path.join(process.cwd(), 'ops-ts', 'converter_runtime.ts'), '--prepare',
+          ], { cwd: process.cwd(), detached: true, stdio: 'ignore' });
+          prepare.on('error', () => undefined);
+          prepare.unref();
+        } catch (error) {
+          console.warn('[Konverter] Vorbereitung im Entwicklungsmodus konnte nicht gestartet werden:', error);
+        }
+      }
+    }
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

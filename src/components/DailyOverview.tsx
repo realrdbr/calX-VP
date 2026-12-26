@@ -68,7 +68,9 @@ function meaningfulValue(value: unknown): string {
   return text && !['-', '--', '---', '–', '—'].includes(text) ? text : '';
 }
 
-export default function DailyOverview({ vpOnly, blockMode = true, courseColors = {} }: { vpOnly: boolean; blockMode?: boolean; courseColors?: Record<string, string> }) {
+export default function DailyOverview({ vpOnly, vpEnabled = true, calendarEnabled = true, blockMode = true, courseColors = {} }: { vpOnly: boolean; vpEnabled?: boolean; calendarEnabled?: boolean; blockMode?: boolean; courseColors?: Record<string, string> }) {
+  const showCalendar = !vpOnly && calendarEnabled;
+  const showVp = vpEnabled;
   const today = useMemo(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -76,7 +78,7 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
   const [selectedDate, setSelectedDate] = useState<Date>(initialTargetDate);
   const [events, setEvents] = useState<AppEvent[]>([]);
   const [categories, setCategories] = useState<EventCategory[]>([]);
-  const [eventsLoading, setEventsLoading] = useState(!vpOnly);
+  const [eventsLoading, setEventsLoading] = useState(showCalendar);
   const [eventsError, setEventsError] = useState<string | null>(null);
   const [vpDay, setVpDay] = useState<VpDayState>({
     loading: true,
@@ -120,7 +122,13 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
   }, []);
 
   useEffect(() => {
-    if (vpOnly) return;
+    if (!showCalendar) {
+      setEvents([]);
+      setCategories([]);
+      setEventsError(null);
+      setEventsLoading(false);
+      return;
+    }
     let active = true;
     if (!eventsLoadedRef.current) setEventsLoading(true);
     const load = async () => {
@@ -144,9 +152,13 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
     };
     void load();
     return () => { active = false; };
-  }, [vpOnly, refreshTick]);
+  }, [showCalendar, refreshTick]);
 
   useEffect(() => {
+    if (!showVp) {
+      setVpDay({ loading: false, error: null, unterrichtsfrei: false, planAvailable: false, lessons: [] });
+      return;
+    }
     let active = true;
     const keyChanged = vpDayLoadedKeyRef.current !== selectedKey;
     if (keyChanged) {
@@ -233,7 +245,7 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
     };
     void load();
     return () => { active = false; };
-  }, [selectedKey, refreshTick]);
+  }, [selectedKey, refreshTick, showVp]);
 
   const dayEvents = useMemo(
     () => events
@@ -293,7 +305,7 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
         </div>
       </header>
 
-      {!vpOnly && (
+      {showCalendar && (
         <section className="calendar-today-section">
           <h3 className="calendar-today-section-title">Kalender</h3>
           {eventsLoading ? (
@@ -338,7 +350,7 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
         </section>
       )}
 
-      <section className="calendar-today-section calendar-today-vp">
+      {showVp && <section className="calendar-today-section calendar-today-vp">
         <h3 className="calendar-today-section-title">Stundenplan</h3>
         {vpDay.loading ? (
           <p className="calendar-today-vp-hint">Stundenplan wird geladen …</p>
@@ -404,7 +416,7 @@ export default function DailyOverview({ vpOnly, blockMode = true, courseColors =
         ) : (
           <p className="calendar-today-vp-hint">Keine Stunden eingetragen.</p>
         )}
-      </section>
+      </section>}
     </aside>
   );
 }
