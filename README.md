@@ -27,7 +27,8 @@ Invoke-WebRequest https://raw.githubusercontent.com/realrdbr/calle/main/install.
 node "$env:TEMP\calle-install.mjs"
 ```
 
-In einem bereits vorhandenen Checkout genuegt `node install.mjs`. Der Installer ueberschreibt vorhandene Installationen und `.env`-Dateien nicht. `start-all` kann danach auf jedem Betriebssystem mit `node start-all.mjs` gestartet werden; unter Windows nutzt es WSL oder ein kompatibles Bash.
+In einem bereits vorhandenen Checkout genuegt `node install.mjs`. Der Installer ueberschreibt vorhandene Installationen und `.env`-Dateien nicht. `start-all` kann danach auf jedem Betriebssystem mit `node start-all.mjs` gestartet werden; unter Windows nutzt es WSL oder ein kompatibles Bash. Wenn der aktuelle Ordner oder der Ordner des Skripts bereits eine CALLE-Installation ist, nutzt es diesen Ordner. Sonst installiert es nach  ~/calle  (Home-Verzeichnis des Benutzers).
+Mit  --dir ORDNER  kann der Zielordner frei gewählt werden.
 
 ## 1) Voraussetzungen
 
