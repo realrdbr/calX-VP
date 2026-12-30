@@ -229,7 +229,38 @@ async function deleteNtfyReader(username: string) {
   await callNtfyProvisioner('delete', { username });
 }
 
+let backgroundRemoverPromise: Promise<any> | null = null;
+
+function createRateLimiter(windowMs: number, max: number, keyFn: (req: express.Request) => string) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits) {
+      if (entry.resetAt <= now) hits.delete(key);
+    }
+  }, Math.min(windowMs, 60000));
+  timer.unref();
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const key = keyFn(req);
+    const now = Date.now();
+    const entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      hits.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (entry.count >= max) {
+      res.status(429).set('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+      return res.json({ error: 'Zu viele Anfragen. Bitte später erneut versuchen.' });
+    }
+    entry.count += 1;
+    next();
+  };
+}
+
 async function startServer() {
+  // ONNX Runtime (bgcut) liest diese Variable beim Erstellen der Laufzeit.
+  // Telemetrie ist hier nicht gewuenscht und wuerde ohne CA-Bundle nur warnen.
+  if (!process.env.ORT_DISABLE_TELEMETRY) process.env.ORT_DISABLE_TELEMETRY = '1';
   process.on('unhandledRejection', (reason) => {
     console.error('[Server] Unbehandelte Promise-Ablehnung:', reason);
   });
@@ -243,6 +274,7 @@ async function startServer() {
   const notifyEnabled = baseFeatureEnabled && process.env.NOTIFY_APP_ENABLED !== 'false';
   const notesEnabled = baseFeatureEnabled && process.env.NOTES_APP_ENABLED !== 'false';
   const converterEnabled = baseFeatureEnabled && process.env.CONVERTER_APP_ENABLED !== 'false';
+  const backgroundEnabled = baseFeatureEnabled && process.env.BACKGROUND_APP_ENABLED !== 'false';
   const publicPort = (process.env.CALLE_PORT || '3000').trim();
   const vpProxy = createLocalServiceProxy(
     `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`,
@@ -334,6 +366,7 @@ async function startServer() {
     res.locals.scriptNonce = scriptNonce;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
@@ -468,13 +501,16 @@ async function startServer() {
       if (accountPage && notesEnabled
         && (pathname === '/notes' || pathname.startsWith('/notes/') || /^\/[^/]+\/notes(?:\/|$)/.test(pathname))) return next();
       if (accountPage && converterEnabled && /^\/[^/]+\/converter\/?$/.test(pathname)) return next();
+      if (accountPage && backgroundEnabled && /^\/[^/]+\/(background|background-remover|hintergrund)(?:\/.*)?$/.test(pathname)) return next();
       if (accountPage && baseFeatureEnabled && /^\/[^/]+\/settings\/?$/.test(pathname)) return next();
       if (accountPage && baseFeatureEnabled && /^\/[^/]+\/?$/.test(pathname)) return next();
       if (notesEnabled && (pathname === '/api/notes' || pathname.startsWith('/api/notes/') || pathname === '/api/vp-only/courses')) return next();
       if (converterEnabled && (pathname === '/api/converter' || pathname.startsWith('/api/converter/'))) return next();
+      if (backgroundEnabled && (pathname === '/api/background' || pathname.startsWith('/api/background/'))) return next();
       // The browser resolves converter API calls through the calendar username
       // prefix; the rewrite middleware below maps this to /api/converter.
       if (converterEnabled && /^\/[^/]+\/calendar\/api\/converter(?:\/|$)/.test(pathname)) return next();
+      if (backgroundEnabled && /^\/[^/]+\/calendar\/api\/background(?:\/|$)/.test(pathname)) return next();
       if (pathname.startsWith('/api/')) {
         return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
       }
@@ -487,6 +523,9 @@ async function startServer() {
       return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
     }
     if (!converterEnabled && (req.path === '/converter' || req.path.startsWith('/converter/'))) {
+      return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
+    }
+    if (!backgroundEnabled && (req.path === '/background' || req.path.startsWith('/background/') || req.path === '/background-remover' || req.path.startsWith('/background-remover/'))) {
       return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
     }
     next();
@@ -527,8 +566,8 @@ async function startServer() {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
 
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  app.use(express.json({ limit: '16mb' }));
+  app.use(express.urlencoded({ limit: '16mb', extended: true }));
   app.use('/uploads', uploadDownloads(uploadsDir));
   app.use('/icons', express.static(path.join(process.cwd(), 'icons')));
 
@@ -742,6 +781,7 @@ async function startServer() {
   const featureDisabledMessage = (feature: UserFeatureKey): string => {
     if (feature === 'notes') return 'Notizen sind für dieses Konto deaktiviert.';
     if (feature === 'converter') return 'Der Dateikonverter ist für dieses Konto deaktiviert.';
+    if (feature === 'background') return 'Der Hintergrundentferner ist für dieses Konto deaktiviert.';
     if (feature === 'vp') return 'Der Vertretungsplan ist für dieses Konto deaktiviert.';
     if (feature === 'notify') return 'Notify ist für dieses Konto deaktiviert.';
     return 'Der Kalender ist für dieses Konto deaktiviert.';
@@ -902,6 +942,82 @@ async function startServer() {
   };
 
   if (converterEnabled) registerConverterRuntimeRoutes(app, requireFeatureAuth('converter'));
+  if (backgroundEnabled) {
+    const { bgcut } = await import('bgcut');
+    // Modell schon beim Start laden, damit die erste Anfrage nicht darauf wartet.
+    if (!backgroundRemoverPromise) {
+      backgroundRemoverPromise = bgcut({ engine: 'cpu' }).catch((error) => {
+        console.error('[Background] Vorwärmung fehlgeschlagen:', error);
+        backgroundRemoverPromise = null;
+        throw error;
+      });
+    }
+    app.post('/api/background/remove', createRateLimiter(5 * 60 * 1000, 30, (req) => `bg:${req.ip || req.socket.remoteAddress || 'unknown'}`), requireFeatureAuth('background'), async (req, res) => {
+      try {
+        const image = typeof req.body?.image === 'string' ? req.body.image : '';
+        if (!image) return res.status(400).json({ error: 'Kein Bild übergeben.' });
+        if (image.length > 14 * 1024 * 1024) return res.status(413).json({ error: 'Das Bild ist zu groß (maximal 10 MB).' });
+        const match = /^data:([^;]+);base64,(.+)$/s.exec(image);
+        if (match && !/^image\//i.test(match[1])) return res.status(400).json({ error: 'Nur Bilddateien sind erlaubt.' });
+        const base64 = match?.[2] || image;
+        const input = Buffer.from(base64, 'base64');
+        if (!input.length) return res.status(400).json({ error: 'Das Bild ist leer.' });
+        if (input.length > 10 * 1024 * 1024) return res.status(413).json({ error: 'Das Bild ist zu groß (maximal 10 MB).' });
+        // Reusable BiRefNet-Lite runtime: one warm instance serves every request.
+        if (!backgroundRemoverPromise) {
+          backgroundRemoverPromise = bgcut({ engine: 'cpu' });
+        }
+        const remover = await backgroundRemoverPromise;
+        const output = await remover.removeBackground(input, { format: 'png' });
+        const result = Buffer.from(output.data);
+        res.json({ image: `data:image/png;base64,${result.toString('base64')}` });
+      } catch (error) {
+        console.error('[Background]', error);
+        res.status(500).json({ error: error instanceof Error ? error.message : 'Hintergrund konnte nicht entfernt werden.' });
+      }
+    });
+
+    let cachedBackgroundRelease: { data: unknown; expiresAt: number } | null = null;
+    app.get('/api/background/release', requireFeatureAuth('background'), async (_req, res) => {
+      try {
+        const now = Date.now();
+        if (cachedBackgroundRelease && cachedBackgroundRelease.expiresAt > now) {
+          res.setHeader('Cache-Control', 'no-store');
+          return res.json(cachedBackgroundRelease.data);
+        }
+        const response = await fetch('https://api.github.com/repos/zidniryi/unbagrnd/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'calle-background-remover' },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw new Error(`GitHub antwortet mit HTTP ${response.status}.`);
+        const release = await response.json() as {
+          tag_name?: string;
+          name?: string;
+          html_url?: string;
+          body?: string;
+          published_at?: string;
+          assets?: Array<{ name: string; browser_download_url: string; size: number; content_type?: string }>;
+        };
+        const data = {
+          version: release.tag_name || release.name || '',
+          url: release.html_url || 'https://github.com/zidniryi/unbagrnd/releases/latest',
+          publishedAt: release.published_at || '',
+          notes: typeof release.body === 'string' ? release.body.slice(0, 4000) : '',
+          assets: Array.isArray(release.assets) ? release.assets.map(asset => ({
+            name: asset.name,
+            url: asset.browser_download_url,
+            size: asset.size,
+            contentType: asset.content_type || '',
+          })) : [],
+        };
+        cachedBackgroundRelease = { data, expiresAt: now + 60 * 60 * 1000 };
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(data);
+      } catch (error) {
+        res.status(502).json({ error: error instanceof Error ? error.message : 'Release konnte nicht geladen werden.' });
+      }
+    });
+  }
 
   const calendarStreams = new Map<express.Response, string>();
   const calendarEventsResponseCache = new Map<string, { body: string; etag: string; expiresAt: number }>();
@@ -1355,7 +1471,7 @@ async function startServer() {
   });
 
   // File Upload API Route (Saves files to disk instead of DB, max 10MB)
-  app.post('/api/upload', requireCalendarWriteAuth, async (req, res) => {
+  app.post('/api/upload', createRateLimiter(5 * 60 * 1000, 60, (req) => `upload:${req.ip || req.socket.remoteAddress || 'unknown'}`), requireCalendarWriteAuth, async (req, res) => {
     try {
       const { filename, mimeType, data, privateAttachment } = req.body;
       if (!data) return res.status(400).json({ error: 'Data is required' });
@@ -1918,6 +2034,7 @@ async function startServer() {
       notifyEnabled,
       notesEnabled,
       converterEnabled,
+      backgroundEnabled,
     };
   };
   const clientRuntimeConfigJson = () => JSON.stringify(clientRuntimeConfig())

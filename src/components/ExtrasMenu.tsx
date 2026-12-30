@@ -17,9 +17,10 @@ function buildExtrasItems(baseUrl: string, features?: UserFeatures): ExtrasItem[
   const items: ExtrasItem[] = [
     { id: 'notes', label: 'Notizen', icon: 'notes', path: `${baseUrl}/notes` },
     { id: 'converter', label: 'Dateikonverter', icon: 'converter', path: `${baseUrl}/converter` },
+    { id: 'background', label: 'Hintergrundentferner', icon: 'background', path: `${baseUrl}/background` },
   ];
   if (!features) return [];
-  return items.filter(item => features[item.id as 'notes' | 'converter']);
+  return items.filter(item => features[item.id as 'notes' | 'converter' | 'background']);
 }
 
 export default function ExtrasMenu({

@@ -9,8 +9,8 @@ import {
   resolveUserFeatures,
 } from '../server/userFeatures.ts';
 
-const allEnabled = { vp: true, calendar: true, notify: true, notes: true, converter: true };
-const allDisabled = { vp: false, calendar: false, notify: false, notes: false, converter: false };
+const allEnabled = { vp: true, calendar: true, notify: true, notes: true, converter: true, background: true };
+const allDisabled = { vp: false, calendar: false, notify: false, notes: false, converter: false, background: false };
 
 test('default features enable every feature and respect VP-only accounts', () => {
   assert.deepEqual(defaultUserFeatures({ vpEnabled: true, calendarEnabled: true }), allEnabled);
@@ -20,6 +20,7 @@ test('default features enable every feature and respect VP-only accounts', () =>
     notify: true,
     notes: true,
     converter: true,
+    background: true,
   });
   assert.deepEqual(defaultUserFeatures({ vpEnabled: false, calendarEnabled: true }), {
     vp: false,
@@ -27,6 +28,7 @@ test('default features enable every feature and respect VP-only accounts', () =>
     notify: true,
     notes: true,
     converter: true,
+    background: true,
   });
   assert.deepEqual(defaultUserFeatures({ vpEnabled: true, calendarEnabled: false }), {
     vp: true,
@@ -34,6 +36,7 @@ test('default features enable every feature and respect VP-only accounts', () =>
     notify: true,
     notes: true,
     converter: true,
+    background: true,
   });
   assert.deepEqual(defaultUserFeatures({ vpEnabled: false, calendarEnabled: false }), allDisabled);
 });
@@ -51,6 +54,7 @@ test('resolveUserFeatures applies overrides and global or account constraints', 
     notify: true,
     notes: true,
     converter: true,
+    background: true,
   });
   assert.deepEqual(resolveUserFeatures(allEnabled, { vpEnabled: false, calendarEnabled: true }), {
     ...allEnabled,
@@ -61,7 +65,7 @@ test('resolveUserFeatures applies overrides and global or account constraints', 
     calendar: false,
   });
   assert.deepEqual(resolveUserFeatures(allEnabled, { vpEnabled: false, calendarEnabled: false }), allDisabled);
-  assert.deepEqual(resolveUserFeatures({ vp: false, calendar: false, notify: true, notes: true, converter: true }, { vpEnabled: true, calendarEnabled: true }), allDisabled);
+  assert.deepEqual(resolveUserFeatures({ vp: false, calendar: false, notify: true, notes: true, converter: true, background: true }, { vpEnabled: true, calendarEnabled: true }), allDisabled);
   assert.deepEqual(resolveUserFeatures(allDisabled, { vpEnabled: true, calendarEnabled: true }), allDisabled);
 });
 

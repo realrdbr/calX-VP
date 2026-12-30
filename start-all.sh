@@ -13,6 +13,7 @@ FEATURE_CALENDAR=""
 FEATURE_NOTIFY=""
 FEATURE_NOTES=""
 FEATURE_CONVERTER=""
+FEATURE_BACKGROUND=""
 
 usage() {
   cat <<'EOF'
@@ -38,10 +39,12 @@ Features (ohne Flag sind standardmäßig alle aktiv):
   --!notes, --no-notes           Notizen deaktivieren; Etherpad wird entfernt, Daten bleiben erhalten
   --converter, --konverter       Dateikonverter aktivieren
   --!converter, --no-converter   Dateikonverter deaktivieren
-  Mitteilungen, Notizen und Dateikonverter sind Extras und benötigen
+  --background, --hintergrund    Hintergrundentferner aktivieren
+  --!background, --no-background Hintergrundentferner deaktivieren
+  Mitteilungen, Notizen, Dateikonverter und Hintergrundentferner sind Extras und benötigen
   mindestens den Vertretungsplan oder den Kalender. Fällt beides weg, werden
-  sie automatisch mit abgeschaltet. Nur ein ausdrückliches --notify, --notes
-  oder --converter ohne Vertretungsplan und Kalender ist ein Widerspruch.
+  sie automatisch mit abgeschaltet. Nur ein ausdrückliches --notify, --notes,
+  --converter oder --background ohne Vertretungsplan und Kalender ist ein Widerspruch.
 
 Optionen:
   -d, --detach     Docker-Dienste und optional Backups SSH-unabhängig starten
@@ -87,6 +90,8 @@ while (( $# )); do
     "--!notes"|"--!notizen"|--no-notes|--no-notizen) FEATURE_NOTES=0; FEATURE_FLAGS_SET=1 ;;
     --converter|--konverter|--dateikonverter) FEATURE_CONVERTER=1; FEATURE_FLAGS_SET=1 ;;
     "--!converter"|"--!konverter"|"--!dateikonverter"|--no-converter|--no-konverter|--no-dateikonverter) FEATURE_CONVERTER=0; FEATURE_FLAGS_SET=1 ;;
+    --background|--hintergrund|--hintergrundentferner) FEATURE_BACKGROUND=1; FEATURE_FLAGS_SET=1 ;;
+    "--!background"|"--!hintergrund"|"--!hintergrundentferner"|--no-background|--no-hintergrund|--no-hintergrundentferner) FEATURE_BACKGROUND=0; FEATURE_FLAGS_SET=1 ;;
     *) echo "Unbekannte Option: $1" >&2; usage >&2; exit 1 ;;
   esac
   shift
@@ -109,17 +114,18 @@ fi
 # The legacy modes calendar-only|vp-only remain valid shorthands.
 case "$MODE" in
   docker|docker-proxy|local)
-    ENABLE_VP=1; ENABLE_CALENDAR=1; ENABLE_NOTIFY=1; ENABLE_NOTES=1; ENABLE_CONVERTER=1 ;;
+    ENABLE_VP=1; ENABLE_CALENDAR=1; ENABLE_NOTIFY=1; ENABLE_NOTES=1; ENABLE_CONVERTER=1; ENABLE_BACKGROUND=1 ;;
   calendar-only)
-    ENABLE_VP=0; ENABLE_CALENDAR=1; ENABLE_NOTIFY=1; ENABLE_NOTES=1; ENABLE_CONVERTER=1 ;;
+    ENABLE_VP=0; ENABLE_CALENDAR=1; ENABLE_NOTIFY=1; ENABLE_NOTES=1; ENABLE_CONVERTER=1; ENABLE_BACKGROUND=1 ;;
   vp-only)
-    ENABLE_VP=1; ENABLE_CALENDAR=0; ENABLE_NOTIFY=1; ENABLE_NOTES=1; ENABLE_CONVERTER=1 ;;
+    ENABLE_VP=1; ENABLE_CALENDAR=0; ENABLE_NOTIFY=1; ENABLE_NOTES=1; ENABLE_CONVERTER=1; ENABLE_BACKGROUND=1 ;;
 esac
 [[ -n "$FEATURE_VP" ]] && ENABLE_VP=$FEATURE_VP
 [[ -n "$FEATURE_CALENDAR" ]] && ENABLE_CALENDAR=$FEATURE_CALENDAR
 [[ -n "$FEATURE_NOTIFY" ]] && ENABLE_NOTIFY=$FEATURE_NOTIFY
 [[ -n "$FEATURE_NOTES" ]] && ENABLE_NOTES=$FEATURE_NOTES
 [[ -n "$FEATURE_CONVERTER" ]] && ENABLE_CONVERTER=$FEATURE_CONVERTER
+[[ -n "$FEATURE_BACKGROUND" ]] && ENABLE_BACKGROUND=$FEATURE_BACKGROUND
 
 # Dependencies: VP and calendar are independent. Notify, notes and converter
 # are extras and need at least one main feature (VP or calendar). Disabling one
@@ -144,6 +150,12 @@ if (( ! ENABLE_VP && ! ENABLE_CALENDAR )); then
     fi
     ENABLE_CONVERTER=0
   fi
+  if (( ENABLE_BACKGROUND )); then
+    if [[ "$FEATURE_BACKGROUND" == "1" ]]; then
+      echo "Der Hintergrundentferner benötigt den Vertretungsplan oder den Kalender (--vp/--calendar)." >&2; exit 1
+    fi
+    ENABLE_BACKGROUND=0
+  fi
 fi
 
 # Derive the Compose profile from the effective feature set. The VP container
@@ -165,10 +177,12 @@ fi
 
 ETHERPAD_ENABLED=0
 CONVERTER_ENABLED=0
+BACKGROUND_ENABLED=0
 if [[ "$MODE" != local ]]; then
   if (( ENABLE_NOTES )); then ETHERPAD_ENABLED=1; fi
 fi
 if (( ENABLE_CONVERTER )); then CONVERTER_ENABLED=1; fi
+if (( ENABLE_BACKGROUND )); then BACKGROUND_ENABLED=1; fi
 
 COMPOSE_FILES=(-f "$ROOT_DIR/docker-compose.yml")
 
@@ -179,6 +193,7 @@ export CALENDAR_APP_ENABLED=$([[ $ENABLE_CALENDAR == 1 ]] && echo true || echo f
 export NOTIFY_APP_ENABLED=$([[ $ENABLE_NOTIFY == 1 ]] && echo true || echo false)
 export NOTES_APP_ENABLED=$([[ $ENABLE_NOTES == 1 ]] && echo true || echo false)
 export CONVERTER_APP_ENABLED=$([[ $ENABLE_CONVERTER == 1 ]] && echo true || echo false)
+export BACKGROUND_APP_ENABLED=$([[ $ENABLE_BACKGROUND == 1 ]] && echo true || echo false)
 export CALLE_COMPOSE_PROFILE="$COMPOSE_PROFILE"
 
 BACKUP_PID=""
@@ -370,7 +385,7 @@ finish_docker_start() {
 }
 
 feature_summary() {
-  echo "[start-all] Features: VP=$ENABLE_VP Kalender=$ENABLE_CALENDAR Mitteilungen=$ENABLE_NOTIFY Notizen=$ENABLE_NOTES Konverter=$ENABLE_CONVERTER (Profil: $COMPOSE_PROFILE)"
+  echo "[start-all] Features: VP=$ENABLE_VP Kalender=$ENABLE_CALENDAR Mitteilungen=$ENABLE_NOTIFY Notizen=$ENABLE_NOTES Konverter=$ENABLE_CONVERTER Hintergrund=$ENABLE_BACKGROUND (Profil: $COMPOSE_PROFILE)"
 }
 
 case "$MODE" in

@@ -30,11 +30,11 @@ export interface UserPreferences {
   onboardingDone?: boolean;
 }
 
-export type UserFeatureKey = 'vp' | 'calendar' | 'notify' | 'notes' | 'converter';
+export type UserFeatureKey = 'vp' | 'calendar' | 'notify' | 'notes' | 'converter' | 'background';
 
 export type UserFeatures = Record<UserFeatureKey, boolean>;
 
-export const USER_FEATURE_KEYS: readonly UserFeatureKey[] = ['vp', 'calendar', 'notify', 'notes', 'converter'];
+export const USER_FEATURE_KEYS: readonly UserFeatureKey[] = ['vp', 'calendar', 'notify', 'notes', 'converter', 'background'];
 
 export const USER_FEATURE_LABELS: Record<UserFeatureKey, string> = {
   vp: 'Vertretungsplan',
@@ -42,6 +42,7 @@ export const USER_FEATURE_LABELS: Record<UserFeatureKey, string> = {
   notify: 'Notify',
   notes: 'Notizen',
   converter: 'Dateikonverter',
+  background: 'Hintergrundentferner',
 };
 
 export interface User {

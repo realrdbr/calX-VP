@@ -1,4 +1,4 @@
-export type CalleIconName = 'calendar' | 'plan' | 'notifications' | 'settings' | 'logout' | 'user' | 'lock' | 'extras' | 'notes' | 'converter';
+export type CalleIconName = 'calendar' | 'plan' | 'notifications' | 'settings' | 'logout' | 'user' | 'lock' | 'extras' | 'notes' | 'converter' | 'background';
 
 interface Props {
   name: CalleIconName;
@@ -57,6 +57,11 @@ export default function CalleIcon({ name, className = '', ...props }: Props) {
         <rect className="ink-f" x="3.2" y="4.2" width="17.6" height="15.6" rx="4.2" />
         <path className="ac-f" d="M7.4 8.7h6.9l-1.4-1.4 1.2-1.2 3.9 3.9-3.9 3.9-1.2-1.2 1.4-1.4H7.4Z" />
         <path className="cut" d="M16.6 15.3H9.7l1.4 1.4-1.2 1.2-3.9-3.9 3.9-3.9 1.2 1.2-1.4 1.4h6.9Z" strokeWidth="1.5" />
+      </>}
+      {name === 'background' && <>
+        <rect className="ink-f" x="3.2" y="4.2" width="17.6" height="15.6" rx="4.2" />
+        <circle className="ac-f" cx="12" cy="12" r="4.2" />
+        <path className="cut" d="M12 7.2v9.6M7.2 12h9.6" strokeWidth="2" />
       </>}
     </svg>
   );

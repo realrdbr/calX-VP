@@ -37,6 +37,7 @@ export function getAccountDestination(
         || (suffix === '/calendar' && isFeatureEnabled('calendar', resolved, vpOnly, vpEnabled))
         || (notesSuffix && isFeatureEnabled('notes', resolved, vpOnly, vpEnabled))
         || ((suffix === '/converter' || suffix === '/converter/') && isFeatureEnabled('converter', resolved, vpOnly, vpEnabled))
+        || ((suffix === '/background' || suffix === '/background/' || suffix === '/background-remover' || suffix === '/background-remover/' || suffix === '/hintergrund' || suffix === '/hintergrund/') && isFeatureEnabled('background', resolved, vpOnly, vpEnabled))
         || (notifySuffix && isFeatureEnabled('notify', resolved, vpOnly, vpEnabled))
         || (vpSuffix && isFeatureEnabled('vp', resolved, vpOnly, vpEnabled));
       return allowed ? `${accountPath}${suffix}${destination.search}${destination.hash}` : home;
@@ -58,7 +59,7 @@ export function getAccountDestination(
             try { pathUsername = decodeURIComponent(match[1]!); } catch { pathUsername = ''; }
             if (pathUsername.toLowerCase() === username.toLowerCase()) {
               const suffix = match[2] ?? '';
-              if (suffix === '/notes' || /^\/notes\/[a-f0-9]{32}$/.test(suffix) || suffix === '/converter' || suffix === '/converter/') {
+              if (suffix === '/notes' || /^\/notes\/[a-f0-9]{32}$/.test(suffix) || suffix === '/converter' || suffix === '/converter/' || suffix === '/background' || suffix === '/background/' || suffix === '/background-remover' || suffix === '/background-remover/' || suffix === '/hintergrund' || suffix === '/hintergrund/') {
                 return `${accountPath}${suffix}${destination.search}${destination.hash}`;
               }
             }
@@ -87,6 +88,12 @@ export function getAccountDestination(
       || suffix === '/admin'
       || suffix === '/converter'
       || suffix === '/converter/'
+      || suffix === '/background'
+      || suffix === '/background/'
+      || suffix === '/background-remover'
+      || suffix === '/background-remover/'
+      || suffix === '/hintergrund'
+      || suffix === '/hintergrund/'
       || notesSuffix
       || (vpEnabled && (suffix === '/vp' || suffix.startsWith('/vp/')));
     return allowed ? `${accountPath}${suffix}${destination.search}${destination.hash}` : calendarPath;

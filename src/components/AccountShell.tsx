@@ -99,6 +99,7 @@ export default function AccountShell() {
   const accountSettingsRoute = location.pathname.startsWith(settingsUrl);
   const notesRoute = location.pathname === `/${encodedUsername}/notes` || location.pathname.startsWith(`/${encodedUsername}/notes/`);
   const converterRoute = location.pathname === `/${encodedUsername}/converter` || location.pathname.startsWith(`/${encodedUsername}/converter/`);
+  const backgroundRoute = /^\/${encodedUsername}\/(background|background-remover|hintergrund)(?:\/|$)/.test(location.pathname);
   const vpRoute = useMemo(() => location.pathname.startsWith(`/${encodedUsername}/vp`), [encodedUsername, location.pathname]);
   const notificationRoute = location.pathname.startsWith(notificationsUrl);
   const calActive = !vpRoute && !notesRoute && !converterRoute && !location.pathname.startsWith(settingsUrl) && !location.pathname.startsWith(`/${encodedUsername}/admin`);
@@ -140,7 +141,7 @@ export default function AccountShell() {
             if (vpResponse.status !== 401 && vpResponse.status !== 403) setAccountStatusError('Der Sitzungsstatus konnte nicht geprüft werden.');
             // No session/features known: keep every menu empty instead of
             // flashing default entries before the redirect to login.
-            setFeatures({ vp: false, calendar: false, notify: false, notes: false, converter: false });
+            setFeatures({ vp: false, calendar: false, notify: false, notes: false, converter: false, background: false });
             setAccessLoaded(true);
           }
           return;
@@ -348,6 +349,7 @@ export default function AccountShell() {
   const mobilePageTitle = accountSettingsRoute
     ? 'Optionen'
     : converterRoute ? 'Dateikonverter'
+    : backgroundRoute ? 'Hintergrundentferner'
     : notesRoute ? 'Notizen'
     : location.pathname.startsWith(`/${encodedUsername}/admin`) ? 'Admin'
       : location.pathname.startsWith(`${vpUrl}abos`) ? 'Mitteilungen'
@@ -469,7 +471,7 @@ export default function AccountShell() {
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
-      {accessLoaded && !notesRoute && !converterRoute && (calendarFeatureEnabled || vpFeatureEnabled) && (
+      {accessLoaded && !notesRoute && !converterRoute && !backgroundRoute && (calendarFeatureEnabled || vpFeatureEnabled) && (
         <aside className={`rail desktop-only ${railCollapsed ? 'collapsed' : ''}`} onClick={() => { if (railCollapsed) setRailCollapsed(false); }}>
           <div className="rail-head">
             <span className="rail-title">Zusammenfassung</span>

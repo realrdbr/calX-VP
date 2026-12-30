@@ -56,7 +56,7 @@ export function getApiUrl(pathname = typeof window === 'undefined' ? '/' : windo
   if (calendarRoute) return calendarRoute.prefix;
   const vpRoute = normalizeUsernameRoute(pathname, 'vp');
   if (vpRoute) return `/${encodeURIComponent(vpRoute.username)}/calendar`;
-  const accountRoute = /^\/([^/]+)\/(?:settings|admin|notes|converter)(?:\/|$)/.exec(pathname);
+  const accountRoute = /^\/([^/]+)\/(?:settings|admin|notes|converter|background|background-remover|hintergrund)(?:\/|$)/.exec(pathname);
   if (accountRoute) {
     return normalizeUsernameRoute(`/${accountRoute[1]}/calendar`, 'calendar')?.prefix ?? '';
   }

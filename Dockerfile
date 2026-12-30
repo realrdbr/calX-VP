@@ -15,6 +15,7 @@ FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV ORT_DISABLE_TELEMETRY=1
 
 COPY package*.json ./
 RUN npm ci --omit=dev

@@ -1,5 +1,6 @@
 import type { UserFeatureKey, UserFeatures } from '../types';
 import {
+  BACKGROUND_ENABLED,
   CALENDAR_ENABLED,
   CONVERTER_ENABLED,
   NOTES_ENABLED,
@@ -20,6 +21,8 @@ function featureGloballyEnabled(feature: UserFeatureKey, vpGlobalEnabled = VERTR
       return baseEnabled && NOTES_ENABLED;
     case 'converter':
       return baseEnabled && CONVERTER_ENABLED;
+    case 'background':
+      return baseEnabled && BACKGROUND_ENABLED;
   }
 }
 
@@ -32,6 +35,7 @@ export function defaultClientFeatures(options: { vpOnly?: boolean; vpEnabled?: b
     notify: baseEnabled && NOTIFY_ENABLED,
     notes: baseEnabled && NOTES_ENABLED,
     converter: baseEnabled && CONVERTER_ENABLED,
+    background: baseEnabled && BACKGROUND_ENABLED,
   };
 }
 
@@ -52,6 +56,7 @@ export function normalizeUserFeatures(value: unknown, fallback: UserFeatures = d
     notify: typeof source.notify === 'boolean' ? source.notify : fallback.notify,
     notes: typeof source.notes === 'boolean' ? source.notes : fallback.notes,
     converter: typeof source.converter === 'boolean' ? source.converter : fallback.converter,
+    background: typeof source.background === 'boolean' ? source.background : fallback.background,
   };
 }
 
@@ -64,7 +69,7 @@ export function isFeatureEnabled(
   if (!featureGloballyEnabled(feature, vpGlobalEnabled)) return false;
   if (feature === 'calendar') return features.calendar && !vpOnly;
   if (feature === 'vp') return vpGlobalEnabled && features.vp;
-  // Notify, notes and converter are extras and require at least one main feature.
+  // Notify, notes, converter and background are extras and require at least one main feature.
   const baseAvailable = (vpGlobalEnabled && features.vp) || (CALENDAR_ENABLED && !vpOnly && features.calendar);
   return features[feature] && baseAvailable;
 }
@@ -81,6 +86,7 @@ export function getAccountHomePath(
   if (isFeatureEnabled('notify', features, vpOnly, vpGlobalEnabled)) return `${base}/vp/abos`;
   if (isFeatureEnabled('notes', features, vpOnly, vpGlobalEnabled)) return `${base}/notes`;
   if (isFeatureEnabled('converter', features, vpOnly, vpGlobalEnabled)) return `${base}/converter`;
+  if (isFeatureEnabled('background', features, vpOnly, vpGlobalEnabled)) return `${base}/background`;
   return `${base}/settings`;
 }
 
@@ -89,6 +95,9 @@ export function requiredFeatureForAccountPath(username: string, pathname: string
   if (pathname === `${base}/calendar` || pathname.startsWith(`${base}/calendar/`)) return 'calendar';
   if (pathname === `${base}/notes` || pathname.startsWith(`${base}/notes/`)) return 'notes';
   if (pathname === `${base}/converter` || pathname.startsWith(`${base}/converter/`)) return 'converter';
+  if (pathname === `${base}/background` || pathname.startsWith(`${base}/background/`)
+    || pathname === `${base}/background-remover` || pathname.startsWith(`${base}/background-remover/`)
+    || pathname === `${base}/hintergrund` || pathname.startsWith(`${base}/hintergrund/`)) return 'background';
   if (pathname === `${base}/vp/abos` || pathname.startsWith(`${base}/vp/abos/`)) return 'notify';
   if (pathname === `${base}/vp` || pathname.startsWith(`${base}/vp/`)) return 'vp';
   return null;

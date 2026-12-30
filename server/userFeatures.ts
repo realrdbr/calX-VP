@@ -1,4 +1,4 @@
-export const USER_FEATURE_KEYS = ['vp', 'calendar', 'notify', 'notes', 'converter'] as const;
+export const USER_FEATURE_KEYS = ['vp', 'calendar', 'notify', 'notes', 'converter', 'background'] as const;
 
 export type UserFeatureKey = (typeof USER_FEATURE_KEYS)[number];
 export type UserFeatures = Record<UserFeatureKey, boolean>;
@@ -11,6 +11,7 @@ export interface UserFeatureOptions {
   notifyEnabled?: boolean;
   notesEnabled?: boolean;
   converterEnabled?: boolean;
+  backgroundEnabled?: boolean;
 }
 
 export const USER_FEATURE_LABELS: Record<UserFeatureKey, string> = {
@@ -19,6 +20,7 @@ export const USER_FEATURE_LABELS: Record<UserFeatureKey, string> = {
   notify: 'Notify',
   notes: 'Notizen',
   converter: 'Dateikonverter',
+  background: 'Hintergrundentferner',
 };
 
 function isUserFeatureKey(value: string): value is UserFeatureKey {
@@ -37,6 +39,7 @@ function environmentOptions(options: UserFeatureOptions): Required<UserFeatureOp
     notifyEnabled: options.notifyEnabled ?? envFlag('NOTIFY_APP_ENABLED'),
     notesEnabled: options.notesEnabled ?? envFlag('NOTES_APP_ENABLED'),
     converterEnabled: options.converterEnabled ?? envFlag('CONVERTER_APP_ENABLED'),
+    backgroundEnabled: options.backgroundEnabled ?? envFlag('BACKGROUND_APP_ENABLED'),
   };
 }
 
@@ -47,7 +50,7 @@ function environmentOptions(options: UserFeatureOptions): Required<UserFeatureOp
  * and require at least one main feature (VP or calendar).
  */
 export function allFeaturesEnabled(): UserFeatures {
-  const { vpEnabled, calendarEnabled, notifyEnabled, notesEnabled, converterEnabled } = environmentOptions({});
+  const { vpEnabled, calendarEnabled, notifyEnabled, notesEnabled, converterEnabled, backgroundEnabled } = environmentOptions({});
   const baseEnabled = vpEnabled || calendarEnabled;
   return {
     vp: vpEnabled,
@@ -55,11 +58,12 @@ export function allFeaturesEnabled(): UserFeatures {
     notify: baseEnabled && notifyEnabled,
     notes: baseEnabled && notesEnabled,
     converter: baseEnabled && converterEnabled,
+    background: baseEnabled && backgroundEnabled,
   };
 }
 
 export function defaultUserFeatures(options: UserFeatureOptions = {}): UserFeatures {
-  const { vpOnly, vpEnabled, calendarEnabled, notifyEnabled, notesEnabled, converterEnabled } = environmentOptions(options);
+  const { vpOnly, vpEnabled, calendarEnabled, notifyEnabled, notesEnabled, converterEnabled, backgroundEnabled } = environmentOptions(options);
   const baseEnabled = vpEnabled || calendarEnabled;
   return {
     vp: vpEnabled,
@@ -67,6 +71,7 @@ export function defaultUserFeatures(options: UserFeatureOptions = {}): UserFeatu
     notify: baseEnabled && notifyEnabled,
     notes: baseEnabled && notesEnabled,
     converter: baseEnabled && converterEnabled,
+    background: baseEnabled && backgroundEnabled,
   };
 }
 
@@ -102,11 +107,13 @@ export function resolveUserFeatures(overrides: unknown, options: UserFeatureOpti
   if (!env.notifyEnabled) features.notify = false;
   if (!env.notesEnabled) features.notes = false;
   if (!env.converterEnabled) features.converter = false;
+  if (!env.backgroundEnabled) features.background = false;
   // Extras cannot exist alone: without VP and calendar they are disabled.
   if (!features.vp && !features.calendar) {
     features.notify = false;
     features.notes = false;
     features.converter = false;
+    features.background = false;
   }
   return features;
 }

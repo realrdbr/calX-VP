@@ -752,3 +752,46 @@
     transition: none;
   }
 }
+
+/* Hintergrundentferner-Vorschau */
+.background-preview {
+  padding: 16px 18px 18px;
+}
+
+.background-preview-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.background-preview-card {
+  margin: 0;
+  border: 1px solid var(--cal-border);
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--cal-surface);
+}
+
+.background-preview-card figcaption {
+  padding: 10px 14px;
+  font-size: 14px;
+  font-weight: 750;
+  letter-spacing: -.01em;
+  border-bottom: 1px solid var(--cal-border);
+  background: color-mix(in srgb, var(--cal-field) 35%, var(--cal-surface));
+}
+
+.background-preview-card img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.background-preview-card--result img {
+  background: repeating-conic-gradient(#d9d9d9 0% 25%, #ffffff 0% 50%) 50% / 16px 16px;
+}
+
+@media (max-width: 640px) {
+  .background-preview-grid {
+    grid-template-columns: 1fr !important;
+  }
+}

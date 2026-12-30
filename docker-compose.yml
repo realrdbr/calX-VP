@@ -59,6 +59,7 @@ services:
       NTFY_PROXY_URL: http://ntfy:80
       PORT: ${CALLE_PORT:-3000}
       NODE_ENV: ${NODE_ENV:-production}
+      ORT_DISABLE_TELEMETRY: "1"
       DB_HOST: mariadb
       DB_PORT: 3306
       DB_USER: ${DB_USER:-calleuser}

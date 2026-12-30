@@ -20,6 +20,10 @@ test('account pages are valid SPA fallback routes without admitting nested paths
   assert.equal(isAccountReactPageRoute('/student/notes'), true);
   assert.equal(isAccountReactPageRoute('/student/converter'), true);
   assert.equal(isAccountReactPageRoute('/student/converter/extra'), false);
+  assert.equal(isAccountReactPageRoute('/student/background'), true);
+  assert.equal(isAccountReactPageRoute('/student/background-remover'), true);
+  assert.equal(isAccountReactPageRoute('/student/hintergrund'), true);
+  assert.equal(isAccountReactPageRoute('/student/background/extra'), false);
   assert.equal(isAccountReactPageRoute('/student/notes/0123456789abcdef0123456789abcdef'), true);
   assert.equal(isAccountReactPageRoute('/student/notes/not-a-note-id'), false);
   assert.equal(isAccountReactPageRoute('/student/notes/0123456789abcdef0123456789abcdef/extra'), false);
