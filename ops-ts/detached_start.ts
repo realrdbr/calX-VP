@@ -138,17 +138,28 @@ async function removeStaleSocket(): Promise<void> {
   }
 }
 
+const COMPOSE_PROFILES = ["full", "calendar-only", "vp-only"] as const;
+type EffectiveComposeProfile = (typeof COMPOSE_PROFILES)[number];
+
+function effectiveComposeProfile(mode: StartOptions["mode"]): EffectiveComposeProfile {
+  const configured = process.env.CALLE_COMPOSE_PROFILE;
+  if (configured && (COMPOSE_PROFILES as readonly string[]).includes(configured)) {
+    return configured as EffectiveComposeProfile;
+  }
+  if (mode === "vp-only") return "vp-only";
+  if (mode === "calendar-only") return "calendar-only";
+  return "full";
+}
+
 function compose(mode: StartOptions["mode"]): string[] {
-  const profiles: Record<StartOptions["mode"], string[]> = {
-    docker: ["--profile", "full"],
-    "docker-proxy": ["--profile", "full", "--profile", "proxy"],
-    "calendar-only": ["--profile", "calendar-only"],
-    "vp-only": ["--profile", "vp-only"],
-  };
+  const profile = effectiveComposeProfile(mode);
+  const profiles = ["--profile", profile];
+  if (mode === "docker-proxy") profiles.push("--profile", "proxy");
   const files = ["-f", join(ROOT, "docker-compose.yml")];
   const etherpadCompose = join(STATE, "etherpad", "compose.yml");
-  if (mode !== "vp-only" && existsSync(etherpadCompose)) files.push("-f", etherpadCompose);
-  return ["compose", ...files, ...profiles[mode]];
+  const notesEnabled = process.env.NOTES_APP_ENABLED !== "false";
+  if (notesEnabled && existsSync(etherpadCompose)) files.push("-f", etherpadCompose);
+  return ["compose", ...files, ...profiles];
 }
 
 export async function serve(options: StartOptions, readyFd?: number): Promise<number> {
@@ -165,6 +176,8 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
   process.once("SIGTERM", requestStop);
   process.once("SIGINT", requestStop);
 
+  const notesWorkerEnabled = process.env.NOTES_APP_ENABLED !== "false";
+  const converterWorkerEnabled = process.env.CONVERTER_APP_ENABLED !== "false";
   await ensurePrivateDirectory(STATE);
   await removeStaleSocket();
   const server = net.createServer((client) => {
@@ -210,7 +223,7 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
         backupWorker = undefined;
       });
     }
-    if (options.mode !== "vp-only") {
+    if (notesWorkerEnabled) {
       try {
         etherpadWorker = spawn(process.execPath, [
           "--import", "tsx", join(ROOT, "ops-ts", "etherpad_runtime.ts"), "--loop", "--mode", options.mode,
@@ -228,7 +241,7 @@ export async function serve(options: StartOptions, readyFd?: number): Promise<nu
         etherpadWorker = undefined;
       }
     }
-    if (options.mode !== "vp-only") {
+    if (converterWorkerEnabled) {
       try {
         converterWorker = spawn(process.execPath, [
           "--import", "tsx", join(ROOT, "ops-ts", "converter_runtime.ts"), "--loop",

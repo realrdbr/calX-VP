@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Form
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES, type UserFeatures } from '../types';
 import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
 import { X, Trash2, Plus, Search, RotateCcw, Sparkles } from 'lucide-react';
+import { CALENDAR_ENABLED, VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import LegalLinks from './LegalLinks';
 import CalleIcon from './CalleIcon';
 import ExtrasMenu from './ExtrasMenu';
@@ -72,8 +73,8 @@ export default function SettingsModal({
   const lastSavedRef = useRef<string | null>(null);
 
   const isPage = display === 'page';
-  const showCalendar = !vpOnly && (features?.calendar ?? true);
-  const showSchedule = features?.vp ?? true;
+  const showCalendar = !vpOnly && (features?.calendar ?? true) && CALENDAR_ENABLED;
+  const showSchedule = (features?.vp ?? true) && VERTRETUNGSPLAN_ENABLED;
 
   const [darkMode, setDarkMode] = useState(preferences.darkMode);
   const [themeMode, setThemeMode] = useState<'system' | 'light' | 'dark'>(preferences.themeMode || 'system');

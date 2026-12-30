@@ -1197,6 +1197,9 @@ export function createVpApp(dependencies: VPDependencies): Express {
     vpOnly: user.vp_only,
     vpEnabled: env.VP_APP_ENABLED !== 'false',
     calendarEnabled: env.CALENDAR_APP_ENABLED !== 'false',
+    notifyEnabled: env.NOTIFY_APP_ENABLED !== 'false',
+    notesEnabled: env.NOTES_APP_ENABLED !== 'false',
+    converterEnabled: env.CONVERTER_APP_ENABLED !== 'false',
   });
   const resolveFeaturesForUser = async (user: VPUser): Promise<UserFeatures> => {
     const overrides = store.getUserFeatures ? await store.getUserFeatures(user.username) : (user.features ?? {});

@@ -59,19 +59,27 @@ test('feature settings pick the first enabled area and block disabled paths', ()
   );
   assert.equal(
     getAccountDestination('Mia', null, false, true, origin, { ...allEnabled, calendar: false, vp: false }),
-    '/Mia/vp/abos',
+    '/Mia/settings',
   );
   assert.equal(
     getAccountDestination('Mia', null, false, true, origin, { ...allEnabled, calendar: false, vp: false, notify: false }),
-    '/Mia/notes',
+    '/Mia/settings',
   );
   assert.equal(
     getAccountDestination('Mia', null, false, true, origin, { ...allEnabled, calendar: false, vp: false, notify: false, notes: false }),
-    '/Mia/converter',
+    '/Mia/settings',
   );
   assert.equal(
     getAccountDestination('Mia', null, false, true, origin, { vp: false, calendar: false, notify: false, notes: false, converter: false }),
     '/Mia/settings',
+  );
+  assert.equal(
+    getAccountDestination('Mia', null, false, true, origin, { ...allEnabled, vp: false }),
+    '/Mia/calendar',
+  );
+  assert.equal(
+    getAccountDestination('Mia', '/Mia/vp/abos', false, true, origin, { ...allEnabled, vp: false }),
+    '/Mia/vp/abos',
   );
   assert.equal(
     getAccountDestination('Mia', '/Mia/calendar', false, true, origin, { ...allEnabled, calendar: false }),

@@ -109,7 +109,7 @@ function composeFileContent(image: string): string {
     `    image: ${image}`,
     '    container_name: ${ETHERPAD_CONTAINER_NAME:-calle_etherpad}',
     "    restart: unless-stopped",
-    '    profiles: ["full", "calendar-only"]',
+    '    profiles: ["full", "calendar-only", "vp-only"]',
     "    environment:",
     "      AUTHENTICATION_METHOD: apikey",
     '      REQUIRE_SESSION: "true"',
@@ -161,7 +161,11 @@ async function writeComposeFile(image: string): Promise<void> {
 }
 
 function composeArgs(mode: StartMode): string[] {
-  const profile = mode === "vp-only" ? "vp-only" : mode === "calendar-only" ? "calendar-only" : "full";
+  const configured = process.env.CALLE_COMPOSE_PROFILE;
+  const validProfiles = ["full", "calendar-only", "vp-only"];
+  const profile = configured && validProfiles.includes(configured)
+    ? configured
+    : mode === "vp-only" ? "vp-only" : mode === "calendar-only" ? "calendar-only" : "full";
   return ["compose", "-f", join(ROOT, "docker-compose.yml"), "-f", COMPOSE_FILE, "--profile", profile];
 }
 

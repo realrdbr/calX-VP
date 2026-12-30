@@ -138,6 +138,9 @@ export default function AccountShell() {
         if (!vpResponse.ok && vpResponse.status !== 428) {
           if (active) {
             if (vpResponse.status !== 401 && vpResponse.status !== 403) setAccountStatusError('Der Sitzungsstatus konnte nicht geprüft werden.');
+            // No session/features known: keep every menu empty instead of
+            // flashing default entries before the redirect to login.
+            setFeatures({ vp: false, calendar: false, notify: false, notes: false, converter: false });
             setAccessLoaded(true);
           }
           return;
@@ -281,9 +284,11 @@ export default function AccountShell() {
     setVpShowTimes(showTimes);
   }, []);
 
-  const vpFeatureEnabled = isFeatureEnabled('vp', features, vpOnly);
-  const notifyFeatureEnabled = isFeatureEnabled('notify', features, vpOnly);
-  const calendarFeatureEnabled = isFeatureEnabled('calendar', features, vpOnly);
+  // Menus and routes stay empty until the session/feature state is known,
+  // so nothing is shown briefly that later has to disappear again.
+  const vpFeatureEnabled = accessLoaded && isFeatureEnabled('vp', features, vpOnly);
+  const notifyFeatureEnabled = accessLoaded && isFeatureEnabled('notify', features, vpOnly);
+  const calendarFeatureEnabled = accessLoaded && isFeatureEnabled('calendar', features, vpOnly);
   const homeUrl = getAccountHomePath(username, features, VERTRETUNGSPLAN_ENABLED, vpOnly);
   const requiredRouteFeature = requiredFeatureForAccountPath(username, location.pathname);
   const routeBlocked = accessLoaded && requiredRouteFeature !== null
@@ -366,6 +371,7 @@ export default function AccountShell() {
           planHoverTimer.current = null;
           setPlanHoverOpen(false);
         }}>
+          {accessLoaded && (<>
           {calendarFeatureEnabled && (
             <div className="nav-group">
               <Link to={calendarUrl} className={`nav-btn ${calActive ? 'on' : ''}`}>
@@ -426,9 +432,10 @@ export default function AccountShell() {
               </Link>
             </div>
           )}
+          </>)}
         </nav>
         <div className="side-bottom">
-          <ExtrasMenu username={username} features={features} />
+          {accessLoaded && <ExtrasMenu username={username} features={features} />}
           <div className="user-bar">
             <button className="user-btn">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
@@ -448,17 +455,21 @@ export default function AccountShell() {
       {/* MOBILE HEADER */}
       <header className="mobile-top mobile-only">
         <Link to={homeUrl} aria-label="calle Startseite"><CalleLogo className="logo" /></Link>
-        <span className="mobile-page-title">{mobilePageTitle}</span>
+        <span className="mobile-page-title">{accessLoaded ? mobilePageTitle : ''}</span>
       </header>
 
       {/* MAIN CONTENT */}
       <main className="app-main">
         {accountStatusError && <div style={{padding:'8px 16px',color:'#9d174d',fontSize:13,fontWeight:600}}>{accountStatusError}</div>}
-        <Outlet context={{ username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, courseColors, features, setVPDisplayPreferences, refreshSession, shellLogout: logout } satisfies AccountShellContext} />
+        {accessLoaded ? (
+          <Outlet context={{ username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, courseColors, features, setVPDisplayPreferences, refreshSession, shellLogout: logout } satisfies AccountShellContext} />
+        ) : (
+          <div className="calle-loading" role="status">calle lädt …</div>
+        )}
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
-      {!notesRoute && !converterRoute && (calendarFeatureEnabled || vpFeatureEnabled) && (
+      {accessLoaded && !notesRoute && !converterRoute && (calendarFeatureEnabled || vpFeatureEnabled) && (
         <aside className={`rail desktop-only ${railCollapsed ? 'collapsed' : ''}`} onClick={() => { if (railCollapsed) setRailCollapsed(false); }}>
           <div className="rail-head">
             <span className="rail-title">Zusammenfassung</span>
@@ -474,7 +485,7 @@ export default function AccountShell() {
       )}
 
       {/* MOBILE BOTTOM DOCK */}
-      <div className="dock-wrap mobile-only">
+      {accessLoaded && <div className="dock-wrap mobile-only">
         <BottomDock
           username={username}
           vpOnly={vpOnly}
@@ -484,7 +495,7 @@ export default function AccountShell() {
           adminCountdownLabel={adminCountdownLabel}
           onExitAdmin={() => void leaveAdminMode()}
         />
-      </div>
+      </div>}
       {activeTour && accessLoaded
         && activeTour.username === username.toLocaleLowerCase()
         && ((activeTour.variant === 'calendar' && calendarFeatureEnabled) || (activeTour.variant === 'vp' && vpFeatureEnabled)) && (

@@ -1321,17 +1321,20 @@ function renderCalleSidebar(path: string, html: string, basePath: string): strin
     ? `${publicOrigin}/${usernamePrefix}/calendar`
     : safeHttpUrl(CALENDAR_PUBLIC_URL);
   const showCalendarLink = process.env.CALENDAR_APP_ENABLED !== 'false';
+  const showVpLink = process.env.VP_APP_ENABLED !== 'false';
+  const baseFeatureEnabled = showCalendarLink || showVpLink;
+  const showNotifyLink = baseFeatureEnabled && process.env.NOTIFY_APP_ENABLED !== 'false';
   const calendarIcon = '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><rect class="ink-f" x="3.5" y="4.5" width="17" height="16.5" rx="4"/><path class="ac-f" d="M3.5 8.5a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4V10h-17V8.5Z"/><path class="ink" d="M8.2 2.5v2.8M15.8 2.5v2.8" stroke-width="2.2"/><path class="cut" d="M9.5 13v4M14.5 13v4" stroke-width="2.4"/></svg>';
   const planIcon = '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><rect class="ink-f" x="3" y="3" width="8" height="8" rx="2.2"/><rect class="ac-f" x="13" y="3" width="8" height="8" rx="2.2"/><rect class="ink-f" x="3" y="13" width="8" height="8" rx="2.2"/><rect class="ink-f" x="13" y="13" width="8" height="8" rx="2.2" opacity=".45"/></svg>';
   const bellIcon = '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path class="ink-f" d="M18 10a6 6 0 0 0-12 0c0 5.5-2.5 7.5-2.5 7.5h17S18 15.5 18 10Z"/><path class="ink" d="M10 20.2a2.2 2.2 0 0 0 4 0" stroke-width="2.2"/><circle class="ac-f" cx="18.2" cy="5.8" r="3.4"/></svg>';
   const settingsIcon = '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><rect class="ink-f" x="3" y="5" width="18" height="6" rx="3"/><circle class="cut-f" cx="8" cy="8" r="2"/><rect class="ac-f" x="3" y="13.5" width="18" height="6" rx="3"/><circle class="cut-f" cx="16" cy="16.5" r="2"/></svg>';
   const topLinks = [
     ...(showCalendarLink ? [pageLink(calendarUrl, 'Kalender', calendarIcon)] : []),
-    pageLink('/', 'Vertretungsplan', planIcon, activeSection === 'vp'),
-    pageLink('/abos', 'Benachrichtigungen', bellIcon, activeSection === 'notifications'),
+    ...(showVpLink ? [pageLink('/', 'Vertretungsplan', planIcon, activeSection === 'vp')] : []),
+    ...(showNotifyLink ? [pageLink('/abos', 'Benachrichtigungen', bellIcon, activeSection === 'notifications')] : []),
     ...(showCalendarLink ? [pageLink(`${calendarUrl}?settings=1`, 'Einstellungen', settingsIcon)] : []),
   ].join('');
-  const sectionNav = activeSection === 'vp'
+  const sectionNav = activeSection === 'vp' && showVpLink
     ? `<nav class="calle-section-nav calle-subnav" aria-label="Vertretungsplan">${pageLink('/', 'Klassen', '', path === '/')}${pageLink('/lehrer', 'Lehrkräfte', '', path === '/lehrer')}${pageLink('/raeume', 'Räume', '', path === '/raeume')}</nav>`
     : '';
   const username = html.match(/data-session-user="([^"]*)"/)?.[1] ?? '';
@@ -1341,7 +1344,10 @@ function renderCalleSidebar(path: string, html: string, basePath: string): strin
     ? `<form method="post" action="/logout"><input type="hidden" name="csrf_token" value="${logoutToken}"><button type="submit" class="calle-logout" aria-label="Abmelden" title="Abmelden"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect class="ink-f" x="3.5" y="3.5" width="10" height="17" rx="3"/><path class="ac" d="m16.5 16 4-4-4-4M20 12h-9.5" stroke-width="2.4"/></svg></button></form>`
     : '';
   const logo = CALLE_LOGO_SVG;
-  return `<div class="calle-app-shell"><aside class="calle-sidebar"><div class="calle-wordmark">${logo}</div><nav aria-label="Hauptnavigation">${topLinks}</nav><div class="calle-user-bar"><a class="calle-user-name" href="${calendarUrl}?settings=1" title="Kontoeinstellungen">${username || 'Konto'}</a>${logout}</div></aside><div class="calle-main">${sectionNav}`;
+  const userName = showCalendarLink
+    ? `<a class="calle-user-name" href="${calendarUrl}?settings=1" title="Kontoeinstellungen">${username || 'Konto'}</a>`
+    : `<span class="calle-user-name">${username || 'Konto'}</span>`;
+  return `<div class="calle-app-shell"><aside class="calle-sidebar"><div class="calle-wordmark">${logo}</div><nav aria-label="Hauptnavigation">${topLinks}</nav><div class="calle-user-bar">${userName}${logout}</div></aside><div class="calle-main">${sectionNav}`;
 }
 
 function prefixVpUrls(html: string, basePath: string): string {

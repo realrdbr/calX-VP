@@ -9,11 +9,32 @@ Dieses Repository betreibt beide Anwendungen gemeinsam:
 
 Beide Node-Anwendungen nutzen dieselbe Datenbank. VP-spezifische Tabellen liegen als `vp_*` in derselben DB, und Kalender-Logins (Benutzername/PIN) werden für VP mitgenutzt.
 
+## 0) Schnellinstallation (optional)
+
+Mit dem Installer `install.mjs` werden Repository, Abhaengigkeiten und eine `.env` automatisch vorbereitet:
+
+Linux/macOS/WSL:
+
+```bash
+curl -fsSL -o /tmp/calle-install.mjs https://raw.githubusercontent.com/realrdbr/calle/main/install.mjs
+node /tmp/calle-install.mjs
+```
+
+Windows PowerShell (startet CALLE ueber WSL):
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/realrdbr/calle/main/install.mjs -OutFile "$env:TEMP\calle-install.mjs"
+node "$env:TEMP\calle-install.mjs"
+```
+
+In einem bereits vorhandenen Checkout genuegt `node install.mjs`. Der Installer ueberschreibt vorhandene Installationen und `.env`-Dateien nicht. `start-all` kann danach auf jedem Betriebssystem mit `node start-all.mjs` gestartet werden; unter Windows nutzt es WSL oder ein kompatibles Bash.
+
 ## 1) Voraussetzungen
 
 - Docker + Docker Compose Plugin
 - Git
-- Für lokale Entwicklung und Admin-Aufrufe: Node.js 22.16+ und npm
+- Node.js 22.16+ und npm
+- Bash fuer `start-all` (Linux/macOS); unter Windows WSL oder ein kompatibles Bash (z. B. Git Bash)
 
 ## 2) Projekt holen
 
@@ -87,12 +108,12 @@ Hinweise:
 
 - Caddy startet dabei **nicht** automatisch.
 - Kalender, VP und ntfy werden im Docker-Stack ausschließlich über `CALLE_PORT` veröffentlicht. VP- und ntfy-Backends bleiben im internen Docker-Netz; dieselbe Datenbank-Session ermöglicht den gemeinsamen Login.
-- `./start-all.sh calendar-only` startet nur den Kalender; `./start-all.sh vp-only` startet nur den Vertretungsplan. Beide Modi veröffentlichen denselben einzelnen `CALLE_PORT`.
+- `./start-all.sh calendar-only` schaltet den Vertretungsplan ab (Kalender bleibt an); `./start-all.sh vp-only` schaltet den Kalender ab (Vertretungsplan bleibt an). Die Extras bleiben dabei aktiv und lassen sich mit `--!notify`, `--!notes` und `--!converter` einzeln abschalten. Beide Modi veröffentlichen denselben einzelnen `CALLE_PORT`.
 - Nach Codeänderungen den Stack mit `./start-all.sh docker` neu starten; das Skript baut die Container mit `--build` neu. Ein bereits laufender alter Prozess auf Port 3000 muss beendet werden, bevor der neue Stack denselben Port belegen kann.
 - Die Host-Systemjournal-Konfiguration wird auf einem passenden Linux-Host eingerichtet; in einer Container-Umgebung wird sie übersprungen.
-- `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`).
-- `./start-all.sh` bezieht Etherpad für die geteilten Notizen aus dem neuesten GitHub-Release (`ether/etherpad`) und prüft einmal pro Woche, ob eine neuere Version vorliegt. Im Repository liegt keine Etherpad-Version und keine Etherpad-Konfiguration; die Laufzeitdateien werden nur lokal unter `.local-state/etherpad/` erzeugt.
-- Der Dateikonverter unter Extras → Dateikonverter nutzt lokale Browser-Engines (ImageMagick, Pandoc, FFmpeg). `./start-all.sh` lädt die Engines passend zur App nach `.local-state/converter/` und prüft wöchentlich auf neue npm-Versionen; Dateien werden nie an den Server übertragen.
+- `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`), sofern Mitteilungen aktiv sind.
+- `./start-all.sh` bezieht Etherpad für die geteilten Notizen aus dem neuesten GitHub-Release (`ether/etherpad`) und prüft einmal pro Woche, ob eine neuere Version vorliegt. Im Repository liegt keine Etherpad-Version und keine Etherpad-Konfiguration; die Laufzeitdateien werden nur lokal unter `.local-state/etherpad/` erzeugt. Bei deaktivierten Notizen (`--!notes`) wird nichts heruntergeladen; ein vorhandener Etherpad-Container wird entfernt, das Datenvolume und die Datenbankdaten bleiben erhalten.
+- Der Dateikonverter unter Extras → Dateikonverter nutzt lokale Browser-Engines (ImageMagick, Pandoc, FFmpeg). `./start-all.sh` lädt die Engines passend zur App nach `.local-state/converter/` und prüft wöchentlich auf neue npm-Versionen; Dateien werden nie an den Server übertragen. Bei `--!converter` wird nichts vorbereitet und die Seite ist nicht erreichbar.
 - In Notify können Nutzer mehrere Klassen, individuelle Stunden-Uhrzeiten sowie Kalender-Erinnerungen pro Kategorie konfigurieren.
 
 ## 5) Nutzer/Benachrichtigungen verwalten
@@ -414,7 +435,7 @@ Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Dat
 `./start-all` und `./start-all.sh` akzeptieren dieselben Optionen:
 
 ```sh
-./start-all [docker|docker-proxy|calendar-only|vp-only|local] [-d] [--backups] [--restore DATEI]
+./start-all [docker|docker-proxy|calendar-only|vp-only|local] [Feature-Flags] [-d] [--backups] [--restore DATEI]
 ./start-all --stop
 ```
 
@@ -429,7 +450,23 @@ Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Dat
 | `--backups` | Backups um 00:00 Uhr in `APP_TIMEZONE` und ein Abschlussbackup beim geordneten Stoppen aktivieren. Mit `-d` kombinierbar. |
 | `--restore DATEI` | Verschlüsselte Sicherung nach interaktiver Bestätigung und Sicherheitsbackup wiederherstellen, anschließend starten. Auch mit `-d` bleibt die Bestätigung im Terminal. |
 | `--stop` | Den mit `-d` gestarteten Betrieb beenden: Backup-Worker stoppen, gegebenenfalls Abschlussbackup erstellen, dann Docker-Dienste herunterfahren. Ohne weitere Optionen verwenden. |
-| `-h`, `--help` | Kurze Hilfe anzeigen. |
+| `-h`, `--help`, `--?` | Kurze Hilfe anzeigen und nichts starten. |
+
+Ohne Feature-Flags sind alle fünf Funktionen aktiv. Einzelne Funktionen lassen sich
+mit `--vp`/`--!vp`, `--calendar`/`--!calendar`, `--notify`/`--!notify`,
+`--notes`/`--!notes` und `--converter`/`--!converter` (jeweils auch `--no-…`)
+gezielt schalten (in interaktiven Shells `--!…` in Anführungszeichen setzen oder
+`--no-…` verwenden). Vertretungsplan und Kalender sind unabhängig voneinander.
+Mitteilungen, Notizen und Dateikonverter sind Extras und benötigen mindestens
+einen der beiden: Fällt beides weg (`--!vp --!calendar`), werden sie automatisch
+mit abgeschaltet; nur ein ausdrückliches `--notify`, `--notes` oder `--converter`
+ohne Vertretungsplan und Kalender meldet einen Widerspruch. `--!vp` deaktiviert
+nur den Vertretungsplan, `--!calendar` nur den Kalender. `-d`/`--backups` bleiben
+unabhängig; die Hilfe wird vor Sperre und Startaktionen ausgegeben.
+Deaktivierte Funktionen liefern keine Routen oder Menüeinträge, erzeugen keine
+Fehler und laden keine externen Inhalte (bei `--!notes` insbesondere kein Etherpad).
+Vorhandene Benutzerdaten bleiben immer erhalten; die Oberfläche blendet Menüs
+erst nach dem Laden der Sitzung und Feature-Freigaben ein.
 
 Für einen Server mit nginx und SSH beispielsweise:
 

@@ -8,6 +8,9 @@ export interface UserFeatureOptions {
   vpOnly?: boolean;
   vpEnabled?: boolean;
   calendarEnabled?: boolean;
+  notifyEnabled?: boolean;
+  notesEnabled?: boolean;
+  converterEnabled?: boolean;
 }
 
 export const USER_FEATURE_LABELS: Record<UserFeatureKey, string> = {
@@ -22,26 +25,48 @@ function isUserFeatureKey(value: string): value is UserFeatureKey {
   return (USER_FEATURE_KEYS as readonly string[]).includes(value);
 }
 
-function environmentOptions(options: UserFeatureOptions): Required<Omit<UserFeatureOptions, 'vpOnly'>> & { vpOnly: boolean } {
+function envFlag(name: string): boolean {
+  return process.env[name] !== 'false';
+}
+
+function environmentOptions(options: UserFeatureOptions): Required<UserFeatureOptions> {
   return {
     vpOnly: options.vpOnly === true,
-    vpEnabled: options.vpEnabled ?? (process.env.VP_APP_ENABLED !== 'false'),
-    calendarEnabled: options.calendarEnabled ?? (process.env.CALENDAR_APP_ENABLED !== 'false'),
+    vpEnabled: options.vpEnabled ?? envFlag('VP_APP_ENABLED'),
+    calendarEnabled: options.calendarEnabled ?? envFlag('CALENDAR_APP_ENABLED'),
+    notifyEnabled: options.notifyEnabled ?? envFlag('NOTIFY_APP_ENABLED'),
+    notesEnabled: options.notesEnabled ?? envFlag('NOTES_APP_ENABLED'),
+    converterEnabled: options.converterEnabled ?? envFlag('CONVERTER_APP_ENABLED'),
   };
 }
 
+/**
+ * Highest feature set that can ever be granted in this process. Global
+ * feature flags are hard upper bounds and also apply to administrators.
+ * VP and calendar are independent. Notify, notes and converter are extras
+ * and require at least one main feature (VP or calendar).
+ */
 export function allFeaturesEnabled(): UserFeatures {
-  return { vp: true, calendar: true, notify: true, notes: true, converter: true };
+  const { vpEnabled, calendarEnabled, notifyEnabled, notesEnabled, converterEnabled } = environmentOptions({});
+  const baseEnabled = vpEnabled || calendarEnabled;
+  return {
+    vp: vpEnabled,
+    calendar: calendarEnabled,
+    notify: baseEnabled && notifyEnabled,
+    notes: baseEnabled && notesEnabled,
+    converter: baseEnabled && converterEnabled,
+  };
 }
 
 export function defaultUserFeatures(options: UserFeatureOptions = {}): UserFeatures {
-  const { vpOnly, vpEnabled, calendarEnabled } = environmentOptions(options);
+  const { vpOnly, vpEnabled, calendarEnabled, notifyEnabled, notesEnabled, converterEnabled } = environmentOptions(options);
+  const baseEnabled = vpEnabled || calendarEnabled;
   return {
     vp: vpEnabled,
     calendar: calendarEnabled && !vpOnly,
-    notify: vpEnabled,
-    notes: calendarEnabled,
-    converter: calendarEnabled,
+    notify: baseEnabled && notifyEnabled,
+    notes: baseEnabled && notesEnabled,
+    converter: baseEnabled && converterEnabled,
   };
 }
 
@@ -64,20 +89,22 @@ export function parseUserFeatureOverrides(value: unknown): UserFeatureOverrides 
 }
 
 export function resolveUserFeatures(overrides: unknown, options: UserFeatureOptions = {}): UserFeatures {
-  const { vpOnly, vpEnabled, calendarEnabled } = environmentOptions(options);
-  const features = defaultUserFeatures({ vpOnly, vpEnabled, calendarEnabled });
+  const env = environmentOptions(options);
+  const features = defaultUserFeatures(env);
   const parsed = parseUserFeatureOverrides(overrides);
   for (const key of USER_FEATURE_KEYS) {
     const value = parsed[key];
     if (typeof value === 'boolean') features[key] = value;
   }
-  if (vpOnly) features.calendar = false;
-  if (!vpEnabled) {
-    features.vp = false;
+  if (env.vpOnly) features.calendar = false;
+  if (!env.vpEnabled) features.vp = false;
+  if (!env.calendarEnabled) features.calendar = false;
+  if (!env.notifyEnabled) features.notify = false;
+  if (!env.notesEnabled) features.notes = false;
+  if (!env.converterEnabled) features.converter = false;
+  // Extras cannot exist alone: without VP and calendar they are disabled.
+  if (!features.vp && !features.calendar) {
     features.notify = false;
-  }
-  if (!calendarEnabled) {
-    features.calendar = false;
     features.notes = false;
     features.converter = false;
   }

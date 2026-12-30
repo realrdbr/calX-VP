@@ -24,7 +24,7 @@ test('default features enable every feature and respect VP-only accounts', () =>
   assert.deepEqual(defaultUserFeatures({ vpEnabled: false, calendarEnabled: true }), {
     vp: false,
     calendar: true,
-    notify: false,
+    notify: true,
     notes: true,
     converter: true,
   });
@@ -32,9 +32,10 @@ test('default features enable every feature and respect VP-only accounts', () =>
     vp: true,
     calendar: false,
     notify: true,
-    notes: false,
-    converter: false,
+    notes: true,
+    converter: true,
   });
+  assert.deepEqual(defaultUserFeatures({ vpEnabled: false, calendarEnabled: false }), allDisabled);
 });
 
 test('resolveUserFeatures applies overrides and global or account constraints', () => {
@@ -54,14 +55,13 @@ test('resolveUserFeatures applies overrides and global or account constraints', 
   assert.deepEqual(resolveUserFeatures(allEnabled, { vpEnabled: false, calendarEnabled: true }), {
     ...allEnabled,
     vp: false,
-    notify: false,
   });
   assert.deepEqual(resolveUserFeatures(allEnabled, { vpEnabled: true, calendarEnabled: false }), {
     ...allEnabled,
     calendar: false,
-    notes: false,
-    converter: false,
   });
+  assert.deepEqual(resolveUserFeatures(allEnabled, { vpEnabled: false, calendarEnabled: false }), allDisabled);
+  assert.deepEqual(resolveUserFeatures({ vp: false, calendar: false, notify: true, notes: true, converter: true }, { vpEnabled: true, calendarEnabled: true }), allDisabled);
   assert.deepEqual(resolveUserFeatures(allDisabled, { vpEnabled: true, calendarEnabled: true }), allDisabled);
 });
 

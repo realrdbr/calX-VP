@@ -18,7 +18,7 @@ function buildExtrasItems(baseUrl: string, features?: UserFeatures): ExtrasItem[
     { id: 'notes', label: 'Notizen', icon: 'notes', path: `${baseUrl}/notes` },
     { id: 'converter', label: 'Dateikonverter', icon: 'converter', path: `${baseUrl}/converter` },
   ];
-  if (!features) return items;
+  if (!features) return [];
   return items.filter(item => features[item.id as 'notes' | 'converter']);
 }
 

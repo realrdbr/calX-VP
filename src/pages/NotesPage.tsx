@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { fetchCurrentSession, invalidateCurrentSessionCache } from '../lib/api';
+import { NOTES_ENABLED } from '../lib/externalLinks';
 import { useAccountShell, type ThemeMode } from '../components/AccountShell';
 import CalleLogo from '../components/CalleLogo';
 import LegalLinks from '../components/LegalLinks';
@@ -1282,6 +1283,7 @@ export function NotesEntry() {
   const navigate = useNavigate();
 
   useEffect(() => {
+    if (!NOTES_ENABLED) return;
     let active = true;
     void (async () => {
       const query = location.search || '';
@@ -1305,6 +1307,13 @@ export function NotesEntry() {
     return () => { active = false; };
   }, [location.search, navigate]);
 
+  if (!NOTES_ENABLED) {
+    return (
+      <div className="notes-entry-loading">
+        <div className="calle-loading is-page" role="status">Notizen sind nicht verfügbar.</div>
+      </div>
+    );
+  }
   return (
     <div className="notes-entry-loading">
       <div className="calle-loading is-page" role="status">Notizen werden geladen …</div>
@@ -2123,6 +2132,17 @@ export default function NotesPage() {
 }
 
 export function NotesGuestPage() {
+  if (!NOTES_ENABLED) {
+    return (
+      <div className="notes-entry-loading">
+        <div className="calle-loading is-page" role="status">Notizen sind nicht verfügbar.</div>
+      </div>
+    );
+  }
+  return <NotesGuestPageInner />;
+}
+
+function NotesGuestPageInner() {
   const { token = '' } = useParams<{ token: string }>();
   const navigate = useNavigate();
   const theme = useResolvedTheme('system');

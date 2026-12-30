@@ -467,11 +467,13 @@ export async function createVpDependencies(
       ntfyService.ensureReaderCredentials(user.ntfy_topic, user.ntfy_username, user.ntfy_password),
     sendUserTest: (user: VPUser) => subscriptionNotifier.sendUserTest(user as NotificationUser),
   };
+  const baseFeatureEnabled = env.VP_APP_ENABLED !== 'false' || env.CALENDAR_APP_ENABLED !== 'false';
+  const notificationsEnabled = baseFeatureEnabled && env.NOTIFY_APP_ENABLED !== 'false';
   const lifecycle = {
-    initialize: () => ntfyService.ensureRunning(),
+    initialize: () => notificationsEnabled ? ntfyService.ensureRunning() : Promise.resolve(),
     warmPageCachesFromDisk: () => { planData.warm_page_caches_from_disk(); },
     warmFreeRoomResultsFromCache: async () => { await planData.warm_free_room_caches_in_background(); },
-    notificationWorker: createWorker(store, planData, subscriptionNotifier, env),
+    notificationWorker: notificationsEnabled ? createWorker(store, planData, subscriptionNotifier, env) : undefined,
     onWorkerError: (error: unknown) => console.error('[ntfy] Worker beendet:', error),
     close: () => store.close(),
   };

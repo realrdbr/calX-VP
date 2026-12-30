@@ -239,6 +239,10 @@ async function startServer() {
   const runningInDocker = fs.existsSync('/.dockerenv');
   const vpEnabled = process.env.VP_APP_ENABLED !== 'false';
   const calendarEnabled = process.env.CALENDAR_APP_ENABLED !== 'false';
+  const baseFeatureEnabled = vpEnabled || calendarEnabled;
+  const notifyEnabled = baseFeatureEnabled && process.env.NOTIFY_APP_ENABLED !== 'false';
+  const notesEnabled = baseFeatureEnabled && process.env.NOTES_APP_ENABLED !== 'false';
+  const converterEnabled = baseFeatureEnabled && process.env.CONVERTER_APP_ENABLED !== 'false';
   const publicPort = (process.env.CALLE_PORT || '3000').trim();
   const vpProxy = createLocalServiceProxy(
     `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`,
@@ -261,7 +265,7 @@ async function startServer() {
   const etherpadProxy = createLocalServiceProxy(
     etherpadBase,
     (requestUrl) => {
-      if (!calendarEnabled) return null;
+      if (!notesEnabled) return null;
       const route = matchNotesPadRoute(requestUrl);
       return route ? route.targetPath : null;
     },
@@ -376,7 +380,7 @@ async function startServer() {
     if (!features.notes) return null;
     return notesGetSessionIdsForUser(session.username);
   };
-  if (calendarEnabled) {
+  if (notesEnabled) {
     // Embedded Etherpad documents use their own scripts and styles, so CALLE's
     // strict page CSP must not apply to the proxied pad responses. The pad is
     // only framed by the same origin.
@@ -438,25 +442,52 @@ async function startServer() {
     });
     app.use(etherpadProxy.middleware);
   }
-  if (vpEnabled) app.use(vpProxy.middleware);
+  if (vpEnabled || notifyEnabled) app.use(vpProxy.middleware);
   app.use(vpBootstrapProxy.middleware);
-  if (vpEnabled || calendarEnabled) app.use(ntfyProxy.middleware);
+  if (notifyEnabled) app.use(ntfyProxy.middleware);
   app.use((req, res, next) => {
-    if (!vpEnabled && normalizeUsernameRoute(req.url, 'vp')) {
+    if (!vpEnabled && !notifyEnabled && normalizeUsernameRoute(req.url, 'vp')) {
       return res.status(404).type('text/plain').send('Nicht gefunden');
     }
     if (!calendarEnabled) {
-      if (req.path === '/icons' || req.path.startsWith('/icons/')) return next();
-      if (normalizeUsernameRoute(req.url, 'vp') || normalizeNtfyRoute(req.url)) return next();
-      if (vpEnabled && (req.path.startsWith('/assets/')
+      const pathname = req.path;
+      const accountPage = isAccountReactPageRoute(req.url);
+      const vpRoute = normalizeUsernameRoute(req.url, 'vp');
+      if (pathname === '/icons' || pathname.startsWith('/icons/')) return next();
+      if (((vpEnabled || notifyEnabled) && vpRoute) || (notifyEnabled && normalizeNtfyRoute(req.url))) return next();
+      if (baseFeatureEnabled && (pathname.startsWith('/assets/')
         || (process.env.NODE_ENV !== 'production' && (
-          req.path === '/@vite/client'
-          || req.path === '/@react-refresh'
-          || req.path.startsWith('/src/')
-          || req.path.startsWith('/node_modules/.vite/')
+          pathname === '/@vite/client'
+          || pathname === '/@react-refresh'
+          || pathname.startsWith('/src/')
+          || pathname.startsWith('/node_modules/.vite/')
         )))) return next();
-      if (vpEnabled && isSharedVpBootstrapRoute(req.method, req.path)) return next();
+      if ((vpEnabled || notifyEnabled) && isSharedVpBootstrapRoute(req.method, pathname)) return next();
+      // Extras and account settings stay reachable when the calendar is off,
+      // as long as at least one main feature keeps the account shell alive.
+      if (accountPage && notesEnabled
+        && (pathname === '/notes' || pathname.startsWith('/notes/') || /^\/[^/]+\/notes(?:\/|$)/.test(pathname))) return next();
+      if (accountPage && converterEnabled && /^\/[^/]+\/converter\/?$/.test(pathname)) return next();
+      if (accountPage && baseFeatureEnabled && /^\/[^/]+\/settings\/?$/.test(pathname)) return next();
+      if (accountPage && baseFeatureEnabled && /^\/[^/]+\/?$/.test(pathname)) return next();
+      if (notesEnabled && (pathname === '/api/notes' || pathname.startsWith('/api/notes/') || pathname === '/api/vp-only/courses')) return next();
+      if (converterEnabled && (pathname === '/api/converter' || pathname.startsWith('/api/converter/'))) return next();
+      // The browser resolves converter API calls through the calendar username
+      // prefix; the rewrite middleware below maps this to /api/converter.
+      if (converterEnabled && /^\/[^/]+\/calendar\/api\/converter(?:\/|$)/.test(pathname)) return next();
+      if (pathname.startsWith('/api/')) {
+        return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
+      }
       return res.status(404).type('text/plain').send('Nicht gefunden');
+    }
+    next();
+  });
+  app.use('/api', (req, res, next) => {
+    if (!notesEnabled && (req.path === '/notes' || req.path.startsWith('/notes/') || req.path === '/vp-only/courses')) {
+      return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
+    }
+    if (!converterEnabled && (req.path === '/converter' || req.path.startsWith('/converter/'))) {
+      return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
     }
     next();
   });
@@ -773,7 +804,7 @@ async function startServer() {
     });
   };
 
-  if (calendarEnabled) {
+  if (notesEnabled) {
     app.get('/api/notes/session', async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       try {
@@ -870,7 +901,7 @@ async function startServer() {
     });
   };
 
-  if (calendarEnabled) registerConverterRuntimeRoutes(app, requireFeatureAuth('converter'));
+  if (converterEnabled) registerConverterRuntimeRoutes(app, requireFeatureAuth('converter'));
 
   const calendarStreams = new Map<express.Response, string>();
   const calendarEventsResponseCache = new Map<string, { body: string; etag: string; expiresAt: number }>();
@@ -1528,7 +1559,7 @@ async function startServer() {
     const target = req.params.username as string;
     if (await dbIsAdmin(target)) return res.status(400).json({ error: 'Admins können nicht gelöscht werden.' });
     
-    if (calendarEnabled) await cleanupNotesForDeletedUser(target);
+    if (notesEnabled) await cleanupNotesForDeletedUser(target);
     await dbDeleteUser(target);
     invalidateCalendarEventsResponseCache(target);
     res.json({ success: true });
@@ -1874,8 +1905,26 @@ async function startServer() {
     }
   });
 
+  const clientRuntimeConfig = () => {
+    const publicHostRaw = (process.env.HOST || '127.0.0.1').trim();
+    const publicHost = (publicHostRaw === '0.0.0.0' || publicHostRaw === '::') ? '127.0.0.1' : publicHostRaw;
+    const calendarPort = (process.env.CALLE_PORT || '3000').trim();
+    const calendarFallback = `http://${publicHost}:${calendarPort}`;
+    const preferred = (process.env.CALENDAR_PUBLIC_URL || '').trim();
+    return {
+      kalenderUrl: preferred || calendarFallback,
+      vpEnabled,
+      calendarEnabled,
+      notifyEnabled,
+      notesEnabled,
+      converterEnabled,
+    };
+  };
+  const clientRuntimeConfigJson = () => JSON.stringify(clientRuntimeConfig())
+    .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+
   if (process.env.NODE_ENV !== 'production') {
-    if (calendarEnabled) {
+    if (converterEnabled) {
       const converterStateFile = path.join(process.cwd(), '.local-state', 'converter', 'state.json');
       if (!fs.existsSync(converterStateFile)) {
         try {
@@ -1892,6 +1941,13 @@ async function startServer() {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
+      plugins: [{
+        name: 'calle-runtime-config',
+        transformIndexHtml(html) {
+          const script = `<script>window.__CALLE_RUNTIME_CONFIG__=${clientRuntimeConfigJson()};</script>`;
+          return html.includes('</head>') ? html.replace('</head>', `${script}</head>`) : `${script}${html}`;
+        },
+      }],
     });
     app.use(vite.middlewares);
   } else {
@@ -1920,21 +1976,7 @@ async function startServer() {
         && req.path.split('/').filter(Boolean).length > 1) {
         return res.status(404).type('text/plain').send('Nicht gefunden');
       }
-      const publicHostRaw = (process.env.HOST || '127.0.0.1').trim();
-      const publicHost = (publicHostRaw === '0.0.0.0' || publicHostRaw === '::') ? '127.0.0.1' : publicHostRaw;
-      const calendarPort = (process.env.CALLE_PORT || '3000').trim();
-      const calendarFallback = `http://${publicHost}:${calendarPort}`;
-      const resolveUrl = (preferred: string | undefined, fallback: string): string => {
-        const normalized = (preferred || '').trim();
-        if (!normalized) return fallback;
-        return normalized;
-      };
-      const runtimeConfig = {
-        kalenderUrl: resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback),
-        vpEnabled: process.env.VP_APP_ENABLED !== 'false',
-      };
-      const runtimeConfigJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
-      const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CALLE_RUNTIME_CONFIG__=${runtimeConfigJson};</script>`;
+      const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CALLE_RUNTIME_CONFIG__=${clientRuntimeConfigJson()};</script>`;
       const html = indexHtmlTemplate.includes('</head>')
         ? indexHtmlTemplate.replace('</head>', `${runtimeConfigScript}</head>`)
         : `${runtimeConfigScript}${indexHtmlTemplate}`;
@@ -1954,7 +1996,7 @@ async function startServer() {
   });
   const notesPadUpgradeProxy = {
     handleUpgrade: (request: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): boolean => {
-      if (!calendarEnabled) return false;
+      if (!notesEnabled) return false;
       const route = matchNotesPadRoute(request.url || '/');
       if (!route) return false;
       void (async () => {
@@ -1990,8 +2032,9 @@ async function startServer() {
     },
   };
   const upgradeProxies: Array<{ handleUpgrade: (request: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => boolean }> = [];
-  if (vpEnabled) upgradeProxies.push(vpProxy, ntfyProxy);
-  if (calendarEnabled) upgradeProxies.push(notesPadUpgradeProxy);
+  if (vpEnabled || notifyEnabled) upgradeProxies.push(vpProxy);
+  if (notifyEnabled) upgradeProxies.push(ntfyProxy);
+  if (notesEnabled) upgradeProxies.push(notesPadUpgradeProxy);
   attachLocalProxyUpgrades(server, upgradeProxies, process.env.NODE_ENV === 'production');
 }
 

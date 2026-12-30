@@ -634,6 +634,9 @@ function userFeatureOptions(vpOnly: boolean): UserFeatureOptions {
     vpOnly,
     vpEnabled: process.env.VP_APP_ENABLED !== 'false',
     calendarEnabled: process.env.CALENDAR_APP_ENABLED !== 'false',
+    notifyEnabled: process.env.NOTIFY_APP_ENABLED !== 'false',
+    notesEnabled: process.env.NOTES_APP_ENABLED !== 'false',
+    converterEnabled: process.env.CONVERTER_APP_ENABLED !== 'false',
   };
 }
 

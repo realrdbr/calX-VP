@@ -45,6 +45,7 @@ export default function AccountPage() {
   } = useAccountShell();
   const calendarFeatureEnabled = isFeatureEnabled('calendar', features, vpOnly);
   const vpFeatureEnabled = isFeatureEnabled('vp', features, vpOnly);
+  const notesFeatureEnabled = isFeatureEnabled('notes', features, vpOnly);
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [isBlocked, setIsBlocked] = useState(false);
@@ -104,7 +105,7 @@ export default function AccountPage() {
   }, [vpPinOpen]);
 
   useEffect(() => {
-    if (!vpOnly || !accessLoaded || !location.pathname.endsWith('/settings')) return;
+    if (!vpOnly || !notesFeatureEnabled || !accessLoaded || !location.pathname.endsWith('/settings')) return;
     let active = true;
     setVpCoursesLoading(true);
     setVpCoursesError('');
@@ -123,7 +124,7 @@ export default function AccountPage() {
       }
     })();
     return () => { active = false; };
-  }, [accessLoaded, location.pathname, vpCoursesReloadKey, vpOnly]);
+  }, [accessLoaded, location.pathname, notesFeatureEnabled, vpCoursesReloadKey, vpOnly]);
 
   useEffect(() => {
     let active = true;
@@ -511,7 +512,7 @@ export default function AccountPage() {
           <div className="calle-set-scroll">
             <div className="calle-set-layout is-simple">
               <div className="calle-set-side">
-                {vpOnly && (<SettingsAccordion
+                {vpOnly && notesFeatureEnabled && (<SettingsAccordion
                   eyebrow="Unterricht"
                   title="Meine Kurse"
                   summary={vpCoursesLoading ? 'Lädt …' : `${vpSelectedCourses.size} gewählt`}

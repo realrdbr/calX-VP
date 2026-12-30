@@ -18,7 +18,7 @@ import {
 } from '../lib/api';
 import { USER_FEATURE_KEYS, USER_FEATURE_LABELS, type EventCategory, type UserPreferences, type Course, type UserFeatureKey, type UserFeatures } from '../types';
 import { defaultClientFeatures, normalizeUserFeatures } from '../lib/userFeatures';
-import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+// Global availability comes from defaultClientFeatures() in userFeatures.
 import {
   X,
   Search,
@@ -322,15 +322,13 @@ export default function AdminModal({
 
   const featuresOf = (user: AdminUser): UserFeatures => {
     if (user.isAdmin || user.status === 'ADMIN') {
-      return { vp: true, calendar: true, notify: true, notes: true, converter: true };
+      return defaultClientFeatures();
     }
     const legacyVpOnly = Boolean(user.vpOnly || user.status === 'VP_ONLY');
     return normalizeUserFeatures(user.features, defaultClientFeatures({ vpOnly: legacyVpOnly }));
   };
 
-  const isFeatureUnavailable = (feature: UserFeatureKey): boolean => (
-    !VERTRETUNGSPLAN_ENABLED && (feature === 'vp' || feature === 'notify')
-  );
+  const isFeatureUnavailable = (feature: UserFeatureKey): boolean => !defaultClientFeatures()[feature];
 
   const countEnabledFeatures = (features: UserFeatures): number => USER_FEATURE_KEYS.filter(key => features[key]).length;
 

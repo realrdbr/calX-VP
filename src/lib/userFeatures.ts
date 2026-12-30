@@ -1,14 +1,37 @@
 import type { UserFeatureKey, UserFeatures } from '../types';
-import { VERTRETUNGSPLAN_ENABLED } from './externalLinks';
+import {
+  CALENDAR_ENABLED,
+  CONVERTER_ENABLED,
+  NOTES_ENABLED,
+  NOTIFY_ENABLED,
+  VERTRETUNGSPLAN_ENABLED,
+} from './externalLinks';
+
+function featureGloballyEnabled(feature: UserFeatureKey, vpGlobalEnabled = VERTRETUNGSPLAN_ENABLED): boolean {
+  const baseEnabled = vpGlobalEnabled || CALENDAR_ENABLED;
+  switch (feature) {
+    case 'vp':
+      return vpGlobalEnabled;
+    case 'calendar':
+      return CALENDAR_ENABLED;
+    case 'notify':
+      return baseEnabled && NOTIFY_ENABLED;
+    case 'notes':
+      return baseEnabled && NOTES_ENABLED;
+    case 'converter':
+      return baseEnabled && CONVERTER_ENABLED;
+  }
+}
 
 export function defaultClientFeatures(options: { vpOnly?: boolean; vpEnabled?: boolean } = {}): UserFeatures {
-  const vpEnabled = options.vpEnabled ?? VERTRETUNGSPLAN_ENABLED;
+  const vpEnabled = (options.vpEnabled ?? true) && VERTRETUNGSPLAN_ENABLED;
+  const baseEnabled = vpEnabled || CALENDAR_ENABLED;
   return {
     vp: vpEnabled,
-    calendar: !options.vpOnly,
-    notify: vpEnabled,
-    notes: true,
-    converter: true,
+    calendar: CALENDAR_ENABLED && !options.vpOnly,
+    notify: baseEnabled && NOTIFY_ENABLED,
+    notes: baseEnabled && NOTES_ENABLED,
+    converter: baseEnabled && CONVERTER_ENABLED,
   };
 }
 
@@ -38,9 +61,12 @@ export function isFeatureEnabled(
   vpOnly: boolean,
   vpGlobalEnabled = VERTRETUNGSPLAN_ENABLED,
 ): boolean {
+  if (!featureGloballyEnabled(feature, vpGlobalEnabled)) return false;
   if (feature === 'calendar') return features.calendar && !vpOnly;
-  if (feature === 'vp' || feature === 'notify') return vpGlobalEnabled && features[feature];
-  return features[feature];
+  if (feature === 'vp') return vpGlobalEnabled && features.vp;
+  // Notify, notes and converter are extras and require at least one main feature.
+  const baseAvailable = (vpGlobalEnabled && features.vp) || (CALENDAR_ENABLED && !vpOnly && features.calendar);
+  return features[feature] && baseAvailable;
 }
 
 export function getAccountHomePath(

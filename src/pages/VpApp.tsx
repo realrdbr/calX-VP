@@ -1222,6 +1222,9 @@ export default function VpApp() {
   const [loading, setLoading] = useState(false);
   const [pageError, setPageError] = useState('');
   const showLessonTimes = vpShowTimes;
+  const showCalendarNotifications = session
+    ? isFeatureEnabled('calendar', normalizeUserFeatures(session.user.features, defaultClientFeatures({ vpOnly: session.user.vpOnly })), session.user.vpOnly)
+    : false;
   const [reloadKey, setReloadKey] = useState(0);
   const lastReloadKey = useRef(0);
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
@@ -2175,6 +2178,7 @@ export default function VpApp() {
         {pagePayload && page === 'subscriptions' && subscriptionData && (
           <SubscriptionsView
             data={subscriptionData}
+            showCalendar={showCalendarNotifications}
             csrfToken={session.csrfToken}
             onSave={async body => {
               await postApi('subscriptions', body);
@@ -2971,11 +2975,13 @@ function RoomsView({
 
 function SubscriptionsView({
   data,
+  showCalendar,
   csrfToken,
   onSave,
   onTest,
 }: {
   data: SubscriptionPayload;
+  showCalendar: boolean;
   csrfToken: string;
   onSave: (body: URLSearchParams) => Promise<void>;
   onTest: () => Promise<void>;
@@ -3111,7 +3117,7 @@ function SubscriptionsView({
             </div>
             </div>
           </section>
-          {!data.user?.vpOnly && (
+          {showCalendar && !data.user?.vpOnly && (
             <section className={`vp-card vp-settings-card ${openSections.kalender ? 'is-open' : ''}`}>
               <button type="button" className="vp-card-heading vp-collapse-trigger" onClick={() => toggleSection('kalender')} aria-expanded={openSections.kalender}>
                 <div><p className="vp-eyebrow">Kalender</p><strong>Erinnerungen</strong></div>
@@ -3241,7 +3247,7 @@ function SubscriptionsView({
           </div>
         </div>
 
-        {!data.user?.vpOnly && (
+        {showCalendar && !data.user?.vpOnly && (
           <>
             <h2 className="vmsg-heading">Kalender</h2>
             <div className="vmsg-group">
