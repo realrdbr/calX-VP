@@ -1,0 +1,183 @@
+/* ===== Extras-Menü (Desktop-Sidebar + mobile Optionen) ===== */
+.extras-menu {
+  position: relative;
+  min-width: 0;
+}
+
+.extras-trigger {
+  --cut-c: var(--cal-bg, var(--bg));
+  display: flex;
+  width: 100%;
+  height: 42px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: var(--cal-muted, var(--muted));
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+
+.extras-trigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.extras-trigger .calle-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.extras-trigger:hover,
+.extras-trigger[aria-expanded="true"] {
+  --cut-c: var(--cal-field, var(--field));
+  background: var(--cal-field, var(--field));
+  color: var(--cal-text, var(--text));
+}
+
+.extras-trigger.is-active {
+  color: var(--cal-text, var(--text));
+}
+
+.extras-chevron {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-left: auto;
+  color: var(--cal-muted, var(--muted));
+  transition: transform .18s ease;
+}
+
+.extras-trigger[aria-expanded="true"] .extras-chevron {
+  transform: rotate(180deg);
+}
+
+.extras-menu--sidebar {
+  padding-top: 12px;
+  border-top: 1px solid var(--cal-border, var(--line));
+}
+
+.extras-menu--compact {
+  flex: none;
+}
+
+.extras-menu--compact .extras-trigger {
+  --cut-c: var(--cal-field, var(--field));
+  width: auto;
+  height: 38px;
+  gap: 6px;
+  padding: 0 12px;
+  background: var(--cal-field, var(--field));
+  color: var(--cal-text, var(--text));
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.extras-menu--compact .extras-trigger:hover,
+.extras-menu--compact .extras-trigger[aria-expanded="true"] {
+  --cut-c: color-mix(in srgb, var(--cal-field, var(--field)) 75%, var(--cal-text, var(--text)) 9%);
+  background: color-mix(in srgb, var(--cal-field, var(--field)) 75%, var(--cal-text, var(--text)) 9%);
+}
+
+.extras-menu--compact .calle-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.extras-menu--compact .extras-chevron {
+  width: 13px;
+  height: 13px;
+  margin-left: 0;
+}
+
+.extras-pop {
+  position: absolute;
+  z-index: 35;
+  display: grid;
+  gap: 3px;
+  min-width: 100%;
+  padding: 6px;
+  border: 1px solid var(--cal-border, var(--line));
+  border-radius: 18px;
+  background: var(--cal-surface, var(--surface));
+  color: var(--cal-text, var(--text));
+  box-shadow: 0 14px 36px #0004;
+  animation: extras-pop-in .16s cubic-bezier(.2, .8, .2, 1) both;
+}
+
+.extras-menu--sidebar .extras-pop {
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: 0;
+  transform-origin: bottom center;
+}
+
+.extras-menu--compact .extras-pop {
+  top: calc(100% + 8px);
+  right: 0;
+  left: auto;
+  width: 196px;
+  transform-origin: top right;
+}
+
+.extras-item {
+  --cut-c: var(--cal-surface, var(--surface));
+  display: flex;
+  width: 100%;
+  min-height: 42px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 999px;
+  color: var(--cal-muted, var(--muted));
+  font-size: 13.5px;
+  font-weight: 650;
+  text-align: left;
+  text-decoration: none;
+  transition: background .15s ease, color .15s ease;
+}
+
+.extras-item:hover {
+  --cut-c: var(--cal-field, var(--field));
+  background: var(--cal-field, var(--field));
+  color: var(--cal-text, var(--text));
+}
+
+.extras-item.is-active {
+  --cut-c: color-mix(in srgb, var(--cal-pink, var(--accent)) 12%, var(--cal-surface, var(--surface)));
+  background: color-mix(in srgb, var(--cal-pink, var(--accent)) 12%, var(--cal-surface, var(--surface)));
+  color: var(--cal-text, var(--text));
+  font-weight: 700;
+}
+
+.extras-item .calle-icon {
+  width: 17px;
+  height: 17px;
+}
+
+.extras-profile-slot {
+  display: none;
+  flex: none;
+}
+
+@media (max-width: 900px) {
+  .extras-profile-slot {
+    display: block;
+  }
+}
+
+@keyframes extras-pop-in {
+  from { opacity: 0; transform: translateY(6px) scale(.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .extras-pop { animation: none; }
+  .extras-chevron { transition: none; }
+}

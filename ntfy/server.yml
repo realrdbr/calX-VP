@@ -1,5 +1,5 @@
 # Private ntfy-Instanz. Nutzer und ihre individuellen Leserechte werden durch
-# `admin.py create-user` mit der ntfy-CLI angelegt.
+# `npm run admin -- create-user` mit der ntfy-CLI angelegt.
 #
 # WICHTIG: auth-default-access und behind-proxy werden NICHT hier hart
 # gesetzt, sondern bewusst aus der .env über die Compose-Environment-Variablen
@@ -10,15 +10,16 @@
 #
 # Bei einem Reverse Proxy NTFY_BEHIND_PROXY=true setzen.
 # Im vollständigen Compose-Stack läuft der VP-Versand über ein eigenes internes
-# Netzwerk. Nur dessen feste VP-IP ist vom Request-Limit ausgenommen
+# Netzwerk. Nur die festen App- und VP-IPs sind vom Request-Limit ausgenommen
 # (NTFY_VISITOR_REQUEST_LIMIT_EXEMPT_HOSTS); Authentifizierung und ACLs gelten weiter.
 #
 # Selbst gehostetes ntfy benötigt diesen Upstream für sofortige iOS-Pushs.
 upstream-base-url: "https://ntfy.sh"
-# Der ntfy-Manager entfernt den Verlauf rollierend nach ungefähr 23 Stunden.
-# So bleiben Benachrichtigungen kurz nachvollziehbar, alte Tage verschwinden
-# aber automatisch aus der App, ohne direkte SQLite-Manipulation bei laufendem ntfy.
-cache-duration: "23h"
+# Die App entfernt jede Benachrichtigung 12 Stunden nach ihrem Gültigkeitszeitpunkt
+# aus dem ntfy-Cache und aus den Clients. Die Cache-Dauer ist nur ein Sicherheitsnetz
+# für nicht zuordenbare Nachrichten und muss länger sein als der maximale Vorlauf
+# (30 Tage) plus 12 Stunden.
+cache-duration: "768h"
 manager-interval: "1m"
 # Nur authentifizierte Nutzer dürfen veröffentlichen/abonnieren (siehe oben,
 # effektiver Wert kommt aus NTFY_AUTH_DEFAULT_ACCESS).

@@ -1,4 +1,4 @@
-# journald retains docker logs support; configure the host with ops/configure_journal.py.
+# journald retains docker logs support; configure the host with ops-ts/configure_journal.ts.
 x-retained-logging: &retained-logging
   driver: journald
   options:
@@ -8,49 +8,75 @@ services:
   mariadb:
     logging: *retained-logging
     image: mariadb:11.4
-    container_name: ${MARIADB_CONTAINER_NAME:-mariadb}
+    container_name: ${MARIADB_CONTAINER_NAME:-calle_db}
     restart: unless-stopped
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=100
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-super_root_passwort_hier}
-      MYSQL_DATABASE: ${DB_NAME:-cal11}
-      MYSQL_USER: ${DB_USER:-cal11user}
+      MYSQL_DATABASE: ${DB_NAME:-calle}
+      MYSQL_USER: ${DB_USER:-calleuser}
       MYSQL_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
     volumes:
-      - mariadb_data:/var/lib/mysql
+      - calle_db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     ports:
       - "${HOST_DB_PORT:-127.0.0.1:3306}:3306"
     networks:
-      - cal11_net
+      - calle_net
 
   app:
     logging: *retained-logging
+    profiles:
+      - full
+      - calendar-only
+      - vp-only
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: ${APP_CONTAINER_NAME:-cal11_app}
+    container_name: ${APP_CONTAINER_NAME:-calle_app}
     restart: unless-stopped
     depends_on:
       mariadb:
-        condition: service_started
+        condition: service_healthy
+      ntfy:
+        condition: service_healthy
       ntfy-provisioner:
         condition: service_healthy
     environment:
       HOST: ${HOST:-0.0.0.0}
       BIND_HOST: ${BIND_HOST:-0.0.0.0}
-      CAL11_PORT: ${CAL11_PORT:-3000}
-      VP_PORT: ${VP_PORT:-8000}
-      PORT: ${CAL11_PORT:-3000}
+      CALLE_PORT: ${CALLE_PORT:-3000}
+      VP_APP_ENABLED: ${VP_APP_ENABLED:-true}
+      CALENDAR_APP_ENABLED: ${CALENDAR_APP_ENABLED:-true}
+      NOTIFY_APP_ENABLED: ${NOTIFY_APP_ENABLED:-true}
+      NOTES_APP_ENABLED: ${NOTES_APP_ENABLED:-true}
+      CONVERTER_APP_ENABLED: ${CONVERTER_APP_ENABLED:-true}
+      NTFY_PROXY_URL: http://ntfy:80
+      PORT: ${CALLE_PORT:-3000}
       NODE_ENV: ${NODE_ENV:-production}
+      ORT_DISABLE_TELEMETRY: "1"
       DB_HOST: mariadb
       DB_PORT: 3306
-      DB_USER: ${DB_USER:-cal11user}
+      DB_USER: ${DB_USER:-calleuser}
       DB_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
-      DB_NAME: ${DB_NAME:-cal11}
+      DB_NAME: ${DB_NAME:-calle}
+      NTFY_PUBLIC_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:3000/ntfy}
+      NTFY_INTERNAL_URL: http://ntfy-delivery
+      NTFY_AUTOSTART: "false"
+      NTFY_BEHIND_PROXY: ${NTFY_BEHIND_PROXY:-false}
+      NOTIFICATION_INTERVAL_SECONDS: ${NOTIFICATION_INTERVAL_SECONDS:-60}
+      NTFY_LOG_LEVEL: ${NTFY_LOG_LEVEL:-INFO}
+      NTFY_SERVER_USERNAME: ${NTFY_SERVER_USERNAME:-vpmobil_server}
+      NTFY_SERVER_PASSWORD: ${NTFY_SERVER_PASSWORD:-}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1}
       TRUST_DOCKER_GATEWAY: "true"
       TRUSTED_PROXY_HOSTS: ${TRUSTED_PROXY_HOSTS:-proxy}
-      SUPPORT_MAIL: ${SUPPORT_MAIL:-support@cal11.de}
+      SUPPORT_MAIL: ${SUPPORT_MAIL:-support@calle.de}
       PRIVACY_CONTROLLER: ${PRIVACY_CONTROLLER:-}
       PRIVACY_ADDRESS: ${PRIVACY_ADDRESS:-}
       PRIVACY_AUTHORITY: ${PRIVACY_AUTHORITY:-}
@@ -58,8 +84,7 @@ services:
       PRIVACY_TOOLS: ${PRIVACY_TOOLS:-}
       PRIVACY_RETENTION: ${PRIVACY_RETENTION:-}
       CALENDAR_PUBLIC_URL: ${CALENDAR_PUBLIC_URL:-http://127.0.0.1:3000}
-      VERTRETUNGSPLAN_PUBLIC_URL: ${VERTRETUNGSPLAN_PUBLIC_URL:-http://127.0.0.1:8000}
-      VITE_VERTRETUNGSPLAN_URL: ${VERTRETUNGSPLAN_PUBLIC_URL:-http://127.0.0.1:8000}
+      VERTRETUNGSPLAN_PUBLIC_URL: ${VERTRETUNGSPLAN_PUBLIC_URL:-http://127.0.0.1:3000}
       VITE_KALENDER_URL: ${CALENDAR_PUBLIC_URL:-http://127.0.0.1:3000}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
@@ -68,18 +93,32 @@ services:
       CALENDAR_PRIVATE_DATA_KEY: ${CALENDAR_PRIVATE_DATA_KEY:-}
       NTFY_PROVISIONER_URL: http://ntfy-provisioner:8080
       NTFY_PROVISIONER_SECRET: ${APP_ENCRYPTION_KEY:?APP_ENCRYPTION_KEY muss gesetzt sein}
+      NTFY_CACHE_FILE: /var/lib/ntfy/cache.db
       ADMIN_PANEL_PASSWORD: ${ADMIN_PANEL_PASSWORD:?ADMIN_PANEL_PASSWORD muss gesetzt sein}
+      SCHULNUMMER: ${SCHULNUMMER}
+      BENUTZERNAME: ${BENUTZERNAME}
+      PASSWORT: ${PASSWORT}
+      VPMOBIL_CACHE_DIR: /app/.vp_cache
+      GOOD_ROOMS: ${GOOD_ROOMS}
+      MEDIUM_ROOMS: ${MEDIUM_ROOMS}
+      BAD_ROOMS: ${BAD_ROOMS}
+      ALL_ROOMS: ${ALL_ROOMS}
     volumes:
       - ./uploads:/app/uploads
+      - ./data/ntfy:/var/lib/ntfy
+      - ./.local-state/converter:/app/.local-state/converter:ro
+      - vp_plan_cache:/app/.vp_cache
     ports:
-      - "${APP_BIND_HOST:-127.0.0.1}:${CAL11_PORT:-3000}:${CAL11_PORT:-3000}"
+      - "${APP_BIND_HOST:-127.0.0.1}:${CALLE_PORT:-3000}:${CALLE_PORT:-3000}"
     networks:
-      - cal11_net
+      calle_net:
+      ntfy_delivery:
+        ipv4_address: ${NTFY_DELIVERY_APP_IP:-172.30.251.3}
 
   ntfy:
     logging: *retained-logging
     image: binwiederhier/ntfy:v2.25.0
-    container_name: ${NTFY_CONTAINER_NAME:-vpmobil-ntfy}
+    container_name: ${NTFY_CONTAINER_NAME:-calle_ntfy}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/v1/health"]
       interval: 30s
@@ -89,25 +128,23 @@ services:
     command: serve
     restart: unless-stopped
     environment:
-      NTFY_BASE_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:8090}
+      NTFY_BASE_URL: ${NTFY_BASE_URL:-http://127.0.0.1:8090}
       NTFY_CACHE_FILE: /var/lib/ntfy/cache.db
       NTFY_AUTH_FILE: /var/lib/ntfy/auth.db
       NTFY_AUTH_DEFAULT_ACCESS: ${NTFY_AUTH_DEFAULT_ACCESS:-deny-all}
       NTFY_ENABLE_LOGIN: "true"
       NTFY_ENABLE_SIGNUP: "false"
       NTFY_BEHIND_PROXY: ${NTFY_BEHIND_PROXY:-false}
-      # Only the VP address on the dedicated delivery network is exempt.
-      NTFY_VISITOR_REQUEST_LIMIT_EXEMPT_HOSTS: ${NTFY_DELIVERY_VP_IP:-172.30.251.3}
+      # Exempt only the app and VP addresses on the dedicated delivery network.
+      NTFY_VISITOR_REQUEST_LIMIT_EXEMPT_HOSTS: ${NTFY_DELIVERY_APP_IP:-172.30.251.3},${NTFY_DELIVERY_VP_IP:-172.30.251.4}
       NTFY_VISITOR_REQUEST_LIMIT_BURST: ${NTFY_VISITOR_REQUEST_LIMIT_BURST:-120}
       NTFY_VISITOR_REQUEST_LIMIT_REPLENISH: ${NTFY_VISITOR_REQUEST_LIMIT_REPLENISH:-5s}
       NTFY_VISITOR_SUBSCRIPTION_LIMIT: ${NTFY_VISITOR_SUBSCRIPTION_LIMIT:-250}
     volumes:
       - ./data/ntfy:/var/lib/ntfy
       - ./ntfy/server.yml:/etc/ntfy/server.yml:ro
-    ports:
-      - "${NTFY_BIND_HOST:-127.0.0.1}:${NTFY_PORT:-8090}:80"
     networks:
-      cal11_net:
+      calle_net:
       ntfy_delivery:
         ipv4_address: ${NTFY_DELIVERY_SERVER_IP:-172.30.251.2}
         aliases:
@@ -118,13 +155,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.ntfy-provisioner
-    container_name: ${NTFY_PROVISIONER_CONTAINER_NAME:-vpmobil-ntfy-provisioner}
+    container_name: ${NTFY_PROVISIONER_CONTAINER_NAME:-calle_ntfy_provisioner}
     restart: unless-stopped
     depends_on:
       ntfy:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).close()"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -135,18 +172,21 @@ services:
     volumes:
       - ./data/ntfy:/var/lib/ntfy
     networks:
-      - cal11_net
+      - calle_net
 
   vp:
     logging: *retained-logging
+    profiles:
+      - full
+      - vp-only
     build:
       context: .
       dockerfile: Dockerfile.vp
-    container_name: ${VP_CONTAINER_NAME:-cal11_vp}
+    container_name: ${VP_CONTAINER_NAME:-calle_vp}
     restart: unless-stopped
     depends_on:
       mariadb:
-        condition: service_started
+        condition: service_healthy
       ntfy:
         condition: service_healthy
       ntfy-provisioner:
@@ -154,19 +194,24 @@ services:
     environment:
       HOST: ${HOST:-0.0.0.0}
       BIND_HOST: ${BIND_HOST:-0.0.0.0}
-      VP_PORT: ${VP_PORT:-8000}
-      PORT: ${VP_PORT:-8000}
+      CALLE_PORT: ${CALLE_PORT:-3000}
+      PORT: ${CALLE_PORT:-3000}
+      VP_APP_ENABLED: ${VP_APP_ENABLED:-true}
+      CALENDAR_APP_ENABLED: ${CALENDAR_APP_ENABLED:-true}
+      NOTIFY_APP_ENABLED: ${NOTIFY_APP_ENABLED:-true}
+      NOTES_APP_ENABLED: ${NOTES_APP_ENABLED:-true}
+      CONVERTER_APP_ENABLED: ${CONVERTER_APP_ENABLED:-true}
       DB_HOST: mariadb
       DB_PORT: 3306
-      DB_USER: ${DB_USER:-cal11user}
+      DB_USER: ${DB_USER:-calleuser}
       DB_PASSWORD: ${DB_PASSWORD:-geheimes_passwort_hier_eintragen}
-      DB_NAME: ${DB_NAME:-cal11}
+      DB_NAME: ${DB_NAME:-calle}
       APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?APP_ENCRYPTION_KEY muss gesetzt sein}
       CALENDAR_PRIVATE_DATA_KEY: ${CALENDAR_PRIVATE_DATA_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Berlin}
-      NTFY_PUBLIC_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:8090}
+      NTFY_PUBLIC_URL: ${NTFY_PUBLIC_URL:-http://127.0.0.1:3000/ntfy}
       # Fixed internal route: public/proxy URLs must not consume the delivery budget.
       NTFY_INTERNAL_URL: http://ntfy-delivery
       NTFY_AUTOSTART: "false"
@@ -182,7 +227,7 @@ services:
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1}
       TRUST_DOCKER_GATEWAY: "true"
       TRUSTED_PROXY_HOSTS: ${TRUSTED_PROXY_HOSTS:-proxy}
-      SUPPORT_MAIL: ${SUPPORT_MAIL:-support@cal11.de}
+      SUPPORT_MAIL: ${SUPPORT_MAIL:-support@calle.de}
       PRIVACY_CONTROLLER: ${PRIVACY_CONTROLLER:-}
       PRIVACY_ADDRESS: ${PRIVACY_ADDRESS:-}
       PRIVACY_AUTHORITY: ${PRIVACY_AUTHORITY:-}
@@ -190,7 +235,7 @@ services:
       PRIVACY_TOOLS: ${PRIVACY_TOOLS:-}
       PRIVACY_RETENTION: ${PRIVACY_RETENTION:-}
       CALENDAR_PUBLIC_URL: ${CALENDAR_PUBLIC_URL:-http://127.0.0.1:3000}
-      VERTRETUNGSPLAN_PUBLIC_URL: ${VERTRETUNGSPLAN_PUBLIC_URL:-http://127.0.0.1:8000}
+      VERTRETUNGSPLAN_PUBLIC_URL: ${VERTRETUNGSPLAN_PUBLIC_URL:-http://127.0.0.1:3000}
       SCHULNUMMER: ${SCHULNUMMER}
       BENUTZERNAME: ${BENUTZERNAME}
       PASSWORT: ${PASSWORT}
@@ -199,29 +244,27 @@ services:
       MEDIUM_ROOMS: ${MEDIUM_ROOMS}
       BAD_ROOMS: ${BAD_ROOMS}
       ALL_ROOMS: ${ALL_ROOMS}
-    ports:
-      - "${VP_BIND_HOST:-127.0.0.1}:${VP_PORT:-8000}:${VP_PORT:-8000}"
+      FREE_ROOM_HOUR_ENDS: ${FREE_ROOM_HOUR_ENDS:-08:30,09:15,10:20,11:05,12:35,13:20,14:30,15:15}
     volumes:
       - ./data/ntfy:/var/lib/ntfy
       - vp_plan_cache:/app/.vp_cache
     networks:
-      cal11_net:
+      calle_net:
       ntfy_delivery:
-        ipv4_address: ${NTFY_DELIVERY_VP_IP:-172.30.251.3}
+        ipv4_address: ${NTFY_DELIVERY_VP_IP:-172.30.251.4}
 
   proxy:
     logging: *retained-logging
     image: caddy:2.8
-    container_name: ${PROXY_CONTAINER_NAME:-cal11_proxy}
+    container_name: ${PROXY_CONTAINER_NAME:-calle_proxy}
     restart: unless-stopped
     environment:
       TLS_EMAIL: ${TLS_EMAIL:-}
+      CALLE_PORT: ${CALLE_PORT:-3000}
     profiles:
       - proxy
     depends_on:
       app:
-        condition: service_started
-      vp:
         condition: service_started
     ports:
       - "80:80"
@@ -231,11 +274,11 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     networks:
-      - cal11_net
+      - calle_net
 
 volumes:
-  mariadb_data:
-    name: ${DB_VOLUME_NAME:-mariadb_data}
+  calle_db_data:
+    name: ${DB_VOLUME_NAME:-calle_db_data}
   caddy_data:
     driver: local
   caddy_config:
@@ -249,6 +292,6 @@ networks:
     ipam:
       config:
         - subnet: ${NTFY_DELIVERY_SUBNET:-172.30.251.0/29}
-  cal11_net:
-    name: ${DOCKER_NET_NAME:-cal11_net}
+  calle_net:
+    name: ${DOCKER_NET_NAME:-calle_net}
     driver: bridge

@@ -33,41 +33,41 @@ export function deleteCookie(name: string) {
 
 export function getStoredSession(username: string): StoredSession | null {
   if (!username) return null;
-  const key = `cal11_session_${username.toLowerCase()}`;
+  const key = `calle_session_${username.toLowerCase()}`;
   
   try {
     localStorage.removeItem(key);
-    localStorage.removeItem('cal11_session_token');
+    localStorage.removeItem('calle_session_token');
   } catch (e) {}
 
   deleteCookie(key);
-  deleteCookie('cal11_active_token');
+  deleteCookie('calle_active_token');
   return null;
 }
 
 export function saveStoredSession(username: string, sessionToken?: string) {
   if (!username) return;
-  const key = `cal11_session_${username.toLowerCase()}`;
+  const key = `calle_session_${username.toLowerCase()}`;
   
   try {
     localStorage.removeItem(key);
-    localStorage.removeItem('cal11_session_token');
+    localStorage.removeItem('calle_session_token');
   } catch (e) {}
 
   // Sitzungen werden ausschließlich als HttpOnly-Cookie vom Server verwaltet.
   deleteCookie(key);
-  deleteCookie('cal11_active_token');
+  deleteCookie('calle_active_token');
 }
 
 export function clearStoredSession(username: string) {
   if (!username) return;
-  const key = `cal11_session_${username.toLowerCase()}`;
+  const key = `calle_session_${username.toLowerCase()}`;
   
   try {
     localStorage.removeItem(key);
-    localStorage.removeItem('cal11_session_token');
+    localStorage.removeItem('calle_session_token');
   } catch (e) {}
   
   deleteCookie(key);
-  deleteCookie('cal11_active_token');
+  deleteCookie('calle_active_token');
 }

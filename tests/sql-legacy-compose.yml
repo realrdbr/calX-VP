@@ -16,7 +16,7 @@ services:
       - ..:/work:ro
       - /dev/null:/work/.env:ro
     environment:
-      CAL11_SQL_INTEGRATION: '1'
+      CALLE_SQL_INTEGRATION: '1'
       DB_HOST: database
       DB_NAME: regression
       DB_USER: root

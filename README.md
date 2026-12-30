@@ -1,19 +1,41 @@
-# cal11 Fusion-Stack (Kalender + Vertretungsplan + ntfy)
+# calle Fusion-Stack (Kalender + Vertretungsplan + ntfy)
 
 Dieses Repository betreibt beide Anwendungen gemeinsam:
 
 - Kalender (TypeScript/React + Node)
-- Vertretungsplan inkl. Ankündigungen (Python)
+- Vertretungsplan inkl. Ankündigungen (TypeScript/Node)
 - gemeinsame MariaDB
 - ntfy für Push/Abos
 
-Die Python-App nutzt dieselbe Datenbank wie der Kalender. VP-spezifische Tabellen liegen als `vp_*` in derselben DB, und Kalender-Logins (Benutzername/PIN) werden für VP mitgenutzt.
+Beide Node-Anwendungen nutzen dieselbe Datenbank. VP-spezifische Tabellen liegen als `vp_*` in derselben DB, und Kalender-Logins (Benutzername/PIN) werden für VP mitgenutzt.
+
+## 0) Schnellinstallation (optional)
+
+Mit dem Installer `install.mjs` werden Repository, Abhaengigkeiten und eine `.env` automatisch vorbereitet:
+
+Linux/macOS/WSL:
+
+```bash
+curl -fsSL -o /tmp/calle-install.mjs https://raw.githubusercontent.com/realrdbr/calle/main/install.mjs
+node /tmp/calle-install.mjs
+```
+
+Windows PowerShell (startet CALLE ueber WSL):
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/realrdbr/calle/main/install.mjs -OutFile "$env:TEMP\calle-install.mjs"
+node "$env:TEMP\calle-install.mjs"
+```
+
+In einem bereits vorhandenen Checkout genuegt `node install.mjs`. Der Installer ueberschreibt vorhandene Installationen und `.env`-Dateien nicht. `start-all` kann danach auf jedem Betriebssystem mit `node start-all.mjs` gestartet werden; unter Windows nutzt es WSL oder ein kompatibles Bash. Wenn der aktuelle Ordner oder der Ordner des Skripts bereits eine CALLE-Installation ist, nutzt es diesen Ordner. Sonst installiert es nach  ~/calle  (Home-Verzeichnis des Benutzers).
+Mit  --dir ORDNER  kann der Zielordner frei gewählt werden.
 
 ## 1) Voraussetzungen
 
 - Docker + Docker Compose Plugin
 - Git
-- Für lokale Admin-Aufrufe optional: Python 3.11+
+- Node.js 22.16+ und npm
+- Bash fuer `start-all` (Linux/macOS); unter Windows WSL oder ein kompatibles Bash (z. B. Git Bash)
 
 ## 2) Projekt holen
 
@@ -33,6 +55,7 @@ Dann in `.env` mindestens setzen:
 - `DB_PASSWORD`
 - `DB_ROOT_PASSWORD`
 - `APP_ENCRYPTION_KEY`
+- `ADMIN_PANEL_PASSWORD`
 - `SCHULNUMMER`
 - `BENUTZERNAME`
 - `PASSWORT`
@@ -40,29 +63,58 @@ Dann in `.env` mindestens setzen:
 Den Encryption-Key erzeugst du so:
 
 ```bash
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
-## 4) Lokal testen (ohne Reverse Proxy)
+## 4) Lokal starten
 
-ggf.  python Abhängigkeiten installieren:
 ```bash
-pip install -r requirements.txt
-```
-```bash
+npm ci
 ./start-all.sh docker
 ```
 
-Danach erreichbar:
+Die gemeinsamen URLs laufen über den Kalender-Einstieg:
 
-- Kalender: `http://127.0.0.1:${CAL11_PORT}`
-- Vertretungsplan: `http://127.0.0.1:${VP_PORT}`
-- ntfy: `http://127.0.0.1:${NTFY_PORT}`
+- Kalender: `http://localhost:${CALLE_PORT}/<username>/calendar`
+- Vertretungsplan: `http://localhost:${CALLE_PORT}/<username>/vp`
+- ntfy: `http://localhost:${CALLE_PORT}/<username>/ntfy`
 
+`DB_HOST=mariadb` ist nur innerhalb des Docker-Netzes erreichbar. Für den Host-Start müssen MariaDB bereits laufen und `DB_HOST=127.0.0.1` sowie `DB_PORT=3306` in `.env` gesetzt sein. Wenn MariaDB aus Compose verwendet werden soll:
+
+```bash
+docker compose up -d mariadb
+./start-all.sh local
+```
+
+Compose überschreibt `DB_HOST` im Container automatisch mit `mariadb`. Stimmen `DB_USER`, `DB_PASSWORD` und `DB_NAME` nicht mit der MariaDB-Konfiguration überein, schlägt die Verbindung fehl.
+
+Für lokalen HTTP-Testbetrieb `CALENDAR_PUBLIC_URL` und
+`VERTRETUNGSPLAN_PUBLIC_URL` auf dieselbe Origin `http://localhost:3000`
+setzen und `COOKIE_SECURE=false` verwenden. `COOKIE_DOMAIN` bleibt dabei leer.
+Für produktiven HTTPS-Betrieb `COOKIE_SECURE=true` verwenden.
+
+Bei einer neu angelegten Datenbank zeigt das App-Log einmalig die Zugangsdaten des ersten Admins:
+
+```bash
+docker compose logs app
+```
+
+Suche nach `[Database] Erster Admin angelegt`. Bei einer bereits initialisierten Datenbank wird kein neuer Admin angelegt; nutze dort den bestehenden Account. Für Diagnose:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 mariadb app
+```
 Hinweise:
 
 - Caddy startet dabei **nicht** automatisch.
-- `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`).
+- Kalender, VP und ntfy werden im Docker-Stack ausschließlich über `CALLE_PORT` veröffentlicht. VP- und ntfy-Backends bleiben im internen Docker-Netz; dieselbe Datenbank-Session ermöglicht den gemeinsamen Login.
+- `./start-all.sh calendar-only` schaltet den Vertretungsplan ab (Kalender bleibt an); `./start-all.sh vp-only` schaltet den Kalender ab (Vertretungsplan bleibt an). Die Extras bleiben dabei aktiv und lassen sich mit `--!notify`, `--!notes` und `--!converter` einzeln abschalten. Beide Modi veröffentlichen denselben einzelnen `CALLE_PORT`.
+- Nach Codeänderungen den Stack mit `./start-all.sh docker` neu starten; das Skript baut die Container mit `--build` neu. Ein bereits laufender alter Prozess auf Port 3000 muss beendet werden, bevor der neue Stack denselben Port belegen kann.
+- Die Host-Systemjournal-Konfiguration wird auf einem passenden Linux-Host eingerichtet; in einer Container-Umgebung wird sie übersprungen.
+- `./start-all.sh` synchronisiert beim Start automatisch ntfy-Logins aus der VP-Datenbank (`sync-ntfy-users.sh`), sofern Mitteilungen aktiv sind.
+- `./start-all.sh` bezieht Etherpad für die geteilten Notizen aus dem neuesten GitHub-Release (`ether/etherpad`) und prüft einmal pro Woche, ob eine neuere Version vorliegt. Im Repository liegt keine Etherpad-Version und keine Etherpad-Konfiguration; die Laufzeitdateien werden nur lokal unter `.local-state/etherpad/` erzeugt. Bei deaktivierten Notizen (`--!notes`) wird nichts heruntergeladen; ein vorhandener Etherpad-Container wird entfernt, das Datenvolume und die Datenbankdaten bleiben erhalten.
+- Der Dateikonverter unter Extras → Dateikonverter nutzt lokale Browser-Engines (ImageMagick, Pandoc, FFmpeg). `./start-all.sh` lädt die Engines passend zur App nach `.local-state/converter/` und prüft wöchentlich auf neue npm-Versionen; Dateien werden nie an den Server übertragen. Bei `--!converter` wird nichts vorbereitet und die Seite ist nicht erreichbar.
 - In Notify können Nutzer mehrere Klassen, individuelle Stunden-Uhrzeiten sowie Kalender-Erinnerungen pro Kategorie konfigurieren.
 
 ## 5) Nutzer/Benachrichtigungen verwalten
@@ -70,23 +122,21 @@ Hinweise:
 Beispiele:
 
 ```bash
-python admin.py create-user lisa --class 11
-python admin.py send-test lisa --type morning
-python admin.py send-test lisa --type change
-python admin.py send-test lisa --type next --block 1
+npm run admin -- create-user lisa --class 11
+npm run admin -- send-test lisa --type morning
+npm run admin -- send-test lisa --type change
+npm run admin -- send-test lisa --type next --block 1
 ```
 
-Wenn du `python admin.py ...` auf dem Host ausführst, wird bei Docker/MariaDB-Setup automatisch in den `vp`-Container delegiert.
+Bei Docker/MariaDB-Setup werden Admin-Aufrufe auf dem Host automatisch in den `app`-Container delegiert.
 
 ## 6) Produktion mit Let’s Encrypt + Reverse Proxy (Caddy)
 
 ### DNS vorbereiten
 
-Lege A/AAAA-Records auf deinen Server:
-
-- `cal11.de`
-- `vp.cal11.de`
-- `notify.cal11.de`
+Lege einen A/AAAA-Record für `calle.de` auf deinen Server. Kalender, VP und
+ntfy werden anschließend über denselben Host und Port erreicht:
+`/<username>/calendar`, `/<username>/vp/...` und `/<username>/ntfy/...`.
 
 ### Firewall/Ports
 
@@ -98,13 +148,16 @@ Lege A/AAAA-Records auf deinen Server:
 Mindestens:
 
 ```dotenv
-CALENDAR_PUBLIC_URL=https://cal11.de
-VERTRETUNGSPLAN_PUBLIC_URL=https://vp.cal11.de
-NTFY_PUBLIC_URL=https://notify.cal11.de
-NTFY_INTERNAL_URL=http://ntfy
+CALENDAR_PUBLIC_URL=https://calle.de
+VERTRETUNGSPLAN_PUBLIC_URL=https://calle.de
+NTFY_PUBLIC_URL=https://calle.de/ntfy
+# ntfy listens at its internal root; the app exposes it at /<username>/ntfy.
+NTFY_BASE_URL=https://calle.de
+NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
 TLS_EMAIL=deine-mail@beispiel.de
 COOKIE_SECURE=true
+COOKIE_DOMAIN=
 NTFY_BEHIND_PROXY=true
 ```
 
@@ -125,9 +178,10 @@ Bei einem anderen Proxy, musst du das Template nutzen und mit ./start-all.sh doc
 Prüfen:
 
 ```bash
-curl -I https://cal11.de
-curl -I https://vp.cal11.de
-curl -I https://notify.cal11.de
+curl -I https://calle.de
+curl -I https://calle.de/alice/calendar
+curl -I https://calle.de/alice/vp/
+curl -I https://calle.de/alice/ntfy/v1/health
 ```
 
 ## 7) Alternative Proxy-Templates
@@ -145,11 +199,35 @@ Neben Caddy sind Templates für weitere Proxies vorhanden:
 - ntfy-Zugangsdaten sind verschlüsselt in der DB.
 - ntfy läuft standardmäßig mit `deny-all`; Nutzer dürfen nur ihr eigenes Topic lesen/schreiben, der Server nutzt einen separaten Systemzugang.
 - Für öffentliche Instanzen immer HTTPS + `COOKIE_SECURE=true`.
+- Geteilte Notizen laufen über einen internen Etherpad-Container ohne veröffentlichten Host-Port. Der Zugriff ist an die CALLE- oder VP-only-Anmeldung, PIN-Pflicht und Schreibrechte gekoppelt; Etherpad-Sitzungen bleiben im Proxy und werden nicht an den Browser ausgegeben.
+- Der Dateikonverter verarbeitet Dateien ausschließlich im Browser. Es gibt keine Upload-API und keine Server- oder Daemon-Verarbeitung; der Server liefert nur die signaturgeprüften Engine-Dateien unter `/api/converter/engine/…` aus.
+
+### Geteilte Notizen (Etherpad)
+
+Unter `/<benutzername>/notes` (und global über `/notes`) steht allen Kalender-Konten mit Schreibrechten sowie VP-only-Konten eine geteilte Notizfunktion zur Verfügung. Die Seite ist bewusst nicht in Sidebar oder Bottom-Dock verlinkt. Jede Person kann bis zu fünf eigene Dokumente erstellen und weitere Personen per Link, Benutzername oder aus den eigenen Kursen einladen. VP-only-Konten wählen ihre Kurse in den Einstellungen; diese Kurse werden auch für Notiz-Einladungen verwendet. Einladungslinks können ohne CALLE-Konto als Gast geöffnet werden, und der Editor bietet einen Vollbild-Button. Die Person, die eine Notiz erstellt hat, kann in der Verwaltung die Bearbeitung für andere sperren, den Beitritt per Link deaktivieren, Mitglieder und Gäste entfernen und entfernte Personen wieder zulassen.
+
+- Etherpad wird nicht im Repository mitgeliefert. `./start-all.sh` fragt das neueste Release von `ether/etherpad` auf GitHub ab, lädt das passende Image `ghcr.io/ether/etherpad:<version>` bei Bedarf per `docker pull` und prüft einmal pro Woche auf eine neuere Version. Die erzeugte Compose-Ergänzung und der Versionsstand liegen nur lokal unter `.local-state/etherpad/` (nicht versioniert).
+- `ETHERPAD_API_KEY` in der `.env` setzen (gleicher Wert für App und Etherpad). Ohne Eintrag nutzt Compose einen lokalen Entwicklungsschlüssel.
+- Etherpad nutzt eine SQLite-Datenbank im Named Volume `ETHERPAD_VOLUME_NAME` (Standard `calle_etherpad_data`).
+- Die Einladungsbenachrichtigungen erscheinen nur auf der Notizen-Seite.
+- Beim Löschen eines Kontos werden die eigenen Notizen samt Etherpad-Gruppen aufgeräumt.
+
+### Dateikonverter
+
+Unter `/<benutzername>/converter` (Extras → Dateikonverter) können Bilder, Dokumente, Audio und kleine Videos vollständig lokal im Browser umgewandelt werden. Die Seite ist wie die Notizen über das Extras-Menü in der Sidebar, die mobilen Optionen und die Profilkarte erreichbar. Große Videos und alles, was einen Server-Daemon bräuchte, sind bewusst deaktiviert: Bilder bis 25 MB, Dokumente bis 20 MB, Audio bis 60 MB sowie Videos bis 50 MB und 2 Minuten. Videos können auch nur als Tonspur ausgegeben werden. Größere Dateien werden mit einem Hinweis abgelehnt.
+
+- Die Engines sind npm-Pakete und werden nicht im Repository mitgeliefert: ImageMagick (`@imagemagick/magick-wasm`, x86-WASM), Pandoc (`pandoc-wasm` mit `@bjorn3/browser_wasi_shim`) und FFmpeg (`@ffmpeg/ffmpeg` mit Single-Thread-`@ffmpeg/core`).
+- `ops-ts/converter_runtime.ts` löst die neuesten kompatiblen Versionen auf, prüft die SHA-512-Integrität der npm-Tarballs, extrahiert nur die benötigten Dateien samt Lizenzen nach `.local-state/converter/versions/<runtimeId>/`, validiert die Modulstruktur und schreibt den Stand atomar in `.local-state/converter/state.json`. Schlägt ein Update fehl, bleibt die vorhandene Version aktiv.
+- Die App liest das Verzeichnis im Container schreibgeschützt unter `/app/.local-state/converter` und liefert die Dateien mit langem Cache über `/api/converter/engine/…` aus. Im Entwicklungsmodus (`npm run dev`) wird die Engine beim ersten Start automatisch im Hintergrund vorbereitet.
+- Manuell prüfen oder erzwingen: `node --import tsx ops-ts/converter_runtime.ts --prepare` beziehungsweise `--prepare --force`. Im Docker-Betrieb läuft zusätzlich der stündliche Update-Loop mit wöchentlicher Prüfung; er wird von `./start-all` und `./start-all -d` mitgestartet und mitgestoppt.
+- Im Browser laufen die Umwandlungen in Web Workern; FFmpeg nutzt einen lokalen Modul-Worker mit Single-Thread-Core. Die CSP erlaubt dafür `worker-src 'self'` und `'wasm-unsafe-eval'`.
+- Metadaten: Bilder werden automatisch gedreht und von Profilen befreit, Audio/Video ohne Metadaten geschrieben. GIF→WebP behält Animationen bei; andere GIF-Ausgaben verwenden das erste Bild.
+- Nicht als Eingabe unterstützt: SVG, PDF, AVIF (nur Ausgabe), HEIC, Office-Altformate. Dokumentmedien werden bei Bedarf als ZIP gebündelt.
 
 ## 9) Tests
 
 ```bash
-python -m unittest tests.test_accounts_and_subscriptions
+npm test
 npm run lint
 npm run build
 ```
@@ -160,12 +238,10 @@ Für `./start-all.sh docker-proxy` (Caddy) beziehungsweise `./start-all.sh docke
 (mit eigenem Reverse Proxy) gehören diese Werte in die `.env` im Projektverzeichnis:
 
 ```dotenv
-NTFY_PUBLIC_URL=https://notify.cal11.de
-NTFY_INTERNAL_URL=http://ntfy
+NTFY_PUBLIC_URL=https://calle.de/ntfy
+NTFY_INTERNAL_URL=http://ntfy-delivery
 NTFY_BEHIND_PROXY=true
 NTFY_AUTH_DEFAULT_ACCESS=deny-all
-NTFY_BIND_HOST=127.0.0.1
-NTFY_PORT=8090
 APP_TIMEZONE=Europe/Berlin
 NOTIFICATION_INTERVAL_SECONDS=60
 NTFY_LOG_LEVEL=INFO
@@ -176,14 +252,14 @@ COOKIE_SECURE=true
 ```
 
 Die öffentliche URL muss vom Handy erreichbar sein und mit DNS, TLS und dem
-Reverse Proxy übereinstimmen. `proxy/Caddyfile` enthält fest die Domains
-`cal11.de`, `vp.cal11.de` und `notify.cal11.de`; andere Domains dort ebenfalls
-anpassen. `TLS_EMAIL` für Caddy setzen. Ein Proxy auf dem Host leitet ntfy an
-`127.0.0.1:8090` weiter, der mitgelieferte Caddy an `ntfy:80`. Der VP-Container
+Reverse Proxy übereinstimmen. `proxy/Caddyfile` verwendet `calle.de`; einen
+anderen gemeinsamen Host dort ebenfalls anpassen. `TLS_EMAIL` für Caddy setzen.
+Der Host-Reverse-Proxy leitet alle Webpfade an den Kalender-Einstieg auf
+`127.0.0.1:${CALLE_PORT}`; dieser proxyt VP und ntfy intern. Der VP-Container
 sendet über `http://ntfy-delivery` im dedizierten internen Netzwerk, unabhängig
 vom öffentlichen Port. Compose setzt diesen Versandweg fest; `NTFY_INTERNAL_URL`
-in der `.env` gilt nur für lokale Ausführung/Sonderinstallationen. Ohne Proxy
-`NTFY_BEHIND_PROXY=false` verwenden und die öffentliche URL entsprechend setzen.
+in der `.env` gilt nur für lokale Ausführung/Sonderinstallationen. Ohne externen
+Reverse-Proxy `NTFY_BEHIND_PROXY=false` verwenden und die öffentliche URL entsprechend setzen.
 
 `APP_ENCRYPTION_KEY` muss der bestehende gültige Fernet-Schlüssel sein; nicht bei
 jedem Start neu erzeugen, da damit gespeicherte Zugangsdaten entschlüsselt werden.
@@ -200,11 +276,11 @@ und Passwörter kommen aus der Datenbank, nicht aus der `.env`.
 Container-Umgebungswerte. `start-all.sh` baut ebenfalls neu und synchronisiert
 Zugänge, bleibt aber im Vordergrund: **Strg+C beendet den gesamten Stack**.
 Für dauerhaften Betrieb stattdessen `docker compose up -d --build` und danach
-`bash ./sync-ntfy-users.sh` verwenden. `start-all.sh local` startet nur Python und
-Node auf dem Host und benötigt dafür eine passende lokale DB-/ntfy-Konfiguration.
+`bash ./sync-ntfy-users.sh` verwenden. `start-all.sh local` startet VP und Kalender
+auf dem Host und benötigt dafür eine passende lokale DB-/ntfy-Konfiguration.
 
 ```bash
-docker compose logs --since=30m --tail=300 vp ntfy ntfy-provisioner
+docker compose logs --since=30m --tail=300 app ntfy ntfy-provisioner
 ```
 
 Die JSON-Logs enthalten UTC-Zeitstempel, beim Worker zusätzlich Ortszeit und
@@ -243,17 +319,17 @@ Eine Erhöhung von `NTFY_VISITOR_SUBSCRIPTION_LIMIT` hilft bei Publish-429 nicht
 Die IP-Ausnahme bleibt auch nach Container-Neustarts gültig und benötigt keine
 DNS-Auflösung des VP-Dienstes beim ntfy-Start.
 
-Standardnetz: `172.30.251.0/29`, ntfy: `.2`, VP: `.3`. Falls dieses Subnetz bereits
+Standardnetz: `172.30.251.0/29`, ntfy: `.2`, Anwendung: `.3`. Falls dieses Subnetz bereits
 verwendet wird, `NTFY_DELIVERY_SUBNET`, `NTFY_DELIVERY_SERVER_IP` und
-`NTFY_DELIVERY_VP_IP` gemeinsam auf ein freies Subnetz mit zwei passenden Adressen
+`NTFY_DELIVERY_APP_IP` gemeinsam auf ein freies Subnetz mit zwei passenden Adressen
 setzen. Proxy und weitere Dienste dürfen diesem Netz nicht beitreten. Dafür
 sind sonst keine neuen `.env`-Werte nötig. `ntfy-compose.yml` allein beziehungsweise
-`start-all.sh local` richtet dieses VP-Netz nicht ein.
+`start-all.sh local` richtet dieses Anwendungsnetz nicht ein.
 
 Auf Production nach Übernahme der Dateien:
 
 ```bash
-docker compose up -d --build ntfy vp
+docker compose up -d --build app ntfy
 ```
 
 Auch `./start-all.sh docker` beziehungsweise `docker-proxy` übernimmt die Änderung.
@@ -274,22 +350,17 @@ sind davon unabhängig.
 
 Zusätzliche Prüfung der Start- und Versandkette:
 
-- Compose wartet vor dem Start von VP auf erfolgreiche Healthchecks von ntfy und
+- Compose wartet vor dem Start der Anwendung auf erfolgreiche Healthchecks von ntfy und
   Provisioner. Die Prüfungen laufen alle 30 Sekunden und lesen nur den lokalen
   Health-Endpunkt.
-- `sync-ntfy-users.sh` synchronisiert im VP-Container über den signierten
+- `sync-ntfy-users.sh` synchronisiert im App-Container über den signierten
   Provisioner. Es verwendet die DB-Startwiederholungen der Anwendung; DB- oder
   Provisionierungsfehler führen zu einem Fehlerstatus statt einem falschen Erfolg.
 - Fehlgeschlagene Planänderungsnachrichten werden im nächsten Durchlauf erneut
   versucht. Bereits erfolgreich belieferte Nutzer bleiben persistent dedupliziert.
-- `tests/ntfy_end_to_end.py` prüft mit künstlichen Daten echte Veröffentlichungen
-  und liest die Nachrichten zurück: Kalender drei/einen Tag vorher mit getrennten
-  Kategoriezeiten, Tages-/Vorabendübersicht, nächste Stunde, Deduplizierung und
-  persönliche Testnachrichten. Es ist ein expliziter Integrationstest für einen
-  isolierten Teststack (`NTFY_E2E=1`), kein Test gegen Production. Im Teststack
-  müssen `ntfy-delivery`, `ntfy-public` (öffentlicher Netzwerkweg), der signierte
-  Provisioner, eine frische Auth-/Cache-Datenbank und ein Burst-Limit von 3 mit
-  Refill 1h konfiguriert sein; externe Push-Upstreams bleiben deaktiviert.
+- `npm test` prüft ntfy-Provisionierung, ACL-Isolation, Versandplanung,
+  Deduplizierung und Fehlerbehandlung mit isolierten Daten und injizierten
+  HTTP-Clients. Es greift nicht auf Produktionskonten oder externe Push-Dienste zu.
 
 Diese Prüfungen bestätigen die korrekte Annahme und Speicherung durch ntfy.
 Die Anzeige auf einem konkreten Handy erfordert zusätzlich das richtige Abo,
@@ -321,7 +392,6 @@ Für einen Proxy auf demselben Host in `.env` setzen:
 
 ```dotenv
 APP_BIND_HOST=127.0.0.1
-VP_BIND_HOST=127.0.0.1
 NTFY_BIND_HOST=127.0.0.1
 NTFY_BEHIND_PROXY=true
 COOKIE_SECURE=true
@@ -336,7 +406,7 @@ Client-IP; andernfalls könnten Clients die IP-basierte Begrenzung manipulieren.
 Die 15-MB-Proxygrenze berücksichtigt Base64 für maximal 10 MB Dateidaten.
 Nach Änderungen nginx-Konfiguration mit `nginx -t` prüfen und neu laden.
 
-`.env`, Datenbanken, Uploads und lokale Python-Umgebungen werden aus dem
+`.env`, Datenbanken und Uploads werden aus dem
 Docker-Build-Kontext ausgeschlossen. Bereits gebaute alte Images werden dadurch
 nicht nachträglich bereinigt. Lokale `.env`-Dateirechte: `chmod 600 .env`.
 
@@ -345,27 +415,10 @@ werden ntfy-Fehlercode und Proxy-/VP-Protokolle vom betroffenen Zeitpunkt benöt
 Ein DNS-Fehler beim Upstream `ntfy.sh` kann zusätzlich iOS-Push verhindern, obwohl
 der eigene ntfy-Server die Nachricht angenommen hat.
 
-Den Versand samt Zugangsschutz reproduzierbar ohne Produktionskonten prüfen:
-
-```bash
-docker compose -p ntfy-access-e2e -f tests/ntfy-compose.e2e.yml up -d --build
-docker compose -p ntfy-access-e2e -f tests/ntfy-compose.e2e.yml exec -T vp python tests/ntfy_end_to_end.py
-docker compose -p ntfy-access-e2e -f tests/ntfy-compose.e2e.yml down -v
-```
-
-Der Teststack besitzt nur interne Netze, keine veröffentlichten Ports und eigene
-Testdaten. Der letzte Befehl entfernt ausschließlich seine Testdaten; vor einer
-Wiederholung ist diese Bereinigung erforderlich. Das Subnetz `172.30.250.0/29`
-muss frei sein. Geprüft werden die tatsächlichen TCP-Adressen des internen
-Versandwegs, Zeitsteuerung, Deduplizierung, Versand bei erschöpftem öffentlichen
-Request-Limit, angemeldete JSON-/SSE-Abos über nginx, erneute Provisionierung,
-Topic-Isolation und das Leseverbot des Server-Publishers. Dabei ist die öffentliche
-URL auf `https://notify.cal11.de` gesetzt; der Versand bleibt trotzdem intern.
-Der Test läuft aus dem neu gebauten VP-Image, ohne eingebundenen Quellcode.
-
-Loopback-Portfreigaben beschränken nur direkte Zugriffe auf die Host-Ports.
-Der Caddy-Container erreicht die Dienste weiterhin über `cal11_net`; nginx auf
-demselben Host erreicht sie über `127.0.0.1`. Die Anmeldung, Schlüssel und
+Der öffentliche Web-Einstieg ist der einzige veröffentlichte App-Port.
+Der Caddy-Container erreicht den Kalender-Einstieg über `calle_net`; Host-nginx
+erreicht ihn über `127.0.0.1`. VP und ntfy haben im Docker-Stack keine
+Host-Portfreigabe. Die Anmeldung, Schlüssel und
 persönlichen ntfy-Zugangsdaten werden durch diese Änderung nicht ersetzt.
 Öffentliche Health-/Login-Prüfungen beweisen keine interne Produktionsroute
 und keine Push-Anzeige auf einem bestimmten Endgerät.
@@ -374,7 +427,7 @@ und keine Push-Anzeige auf einem bestimmten Endgerät.
 
 Die öffentlichen Seiten `/datenschutz` und `/impressum` sowie das gemeinsame Info-Popup sind auch vor der Anmeldung erreichbar. Name, Anschrift, Hostingangaben und Supportadresse werden aus `PRIVACY_CONTROLLER`, `PRIVACY_ADDRESS`, `PRIVACY_PROCESSORS`, `PRIVACY_TOOLS`, `PRIVACY_RETENTION` und `SUPPORT_MAIL` in der lokalen `.env` gelesen. Persönliche Angaben nicht in die `.env.example` übernehmen.
 
-Docker verwendet den nativen `journald`-Treiber. `docker logs` und `docker compose logs` bleiben verfügbar; ein zusätzlicher Port oder eine nginx-Änderung ist nicht erforderlich. Die zeitliche Aufbewahrung wird einmal auf dem Linux-Server mit `sudo python3 ops/configure_journal.py --install` eingerichtet (aus `LOG_RETENTION_DAYS` in `.env`, Standard 7 Tage). Diese Frist gilt für das gesamte Systemjournal. Separate nginx-Dateilogs bleiben bei ihrer bisherigen Hostrotation. Datenbank-Anmeldeprotokolle werden weiterhin stündlich nach 30 Tagen gelöscht.
+Docker verwendet den nativen `journald`-Treiber. `docker logs` und `docker compose logs` bleiben verfügbar; ein zusätzlicher Port oder eine nginx-Änderung ist nicht erforderlich. Die zeitliche Aufbewahrung wird einmal auf dem Linux-Server mit `sudo node --import tsx ops-ts/configure_journal.ts --install` eingerichtet (aus `LOG_RETENTION_DAYS` in `.env`, Standard 7 Tage). Diese Frist gilt für das gesamte Systemjournal. Separate nginx-Dateilogs bleiben bei ihrer bisherigen Hostrotation. Datenbank-Anmeldeprotokolle werden weiterhin stündlich nach 30 Tagen gelöscht.
 
 Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Datenschutz im Betrieb](docs/datenschutz-betrieb.md).
 
@@ -383,7 +436,7 @@ Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Dat
 `./start-all` und `./start-all.sh` akzeptieren dieselben Optionen:
 
 ```sh
-./start-all [docker|docker-proxy|local] [-d] [--backups] [--restore DATEI]
+./start-all [docker|docker-proxy|calendar-only|vp-only|local] [Feature-Flags] [-d] [--backups] [--restore DATEI]
 ./start-all --stop
 ```
 
@@ -391,12 +444,30 @@ Details zu Einrichtung, Grenzen und noch zu konfigurierenden Backupfristen: [Dat
 | --- | --- |
 | `docker` | Standard: Docker-Dienste ohne mitgelieferten Caddy-Proxy starten. Auch für nginx auf dem Host. |
 | `docker-proxy` | Docker-Dienste einschließlich Caddy starten. |
-| `local` | Python und Node für die lokale Entwicklung starten; unterstützt weder `-d` noch Backups/Wiederherstellung. |
+| `calendar-only` | Nur den Kalender-Einstieg starten; VP-Routen sind nicht verfügbar. |
+| `vp-only` | Den VP-Einstieg starten; Kalender-Routen sind nicht verfügbar. |
+| `local` | VP und Kalender für die lokale Entwicklung starten; unterstützt weder `-d` noch Backups/Wiederherstellung. |
 | `-d`, `--detach` | Startmeldungen und die letzten 100 Logzeilen je Dienst anzeigen, dann das Terminal freigeben. Dienste und optionale Backups laufen unabhängig von der SSH-Verbindung weiter. |
 | `--backups` | Backups um 00:00 Uhr in `APP_TIMEZONE` und ein Abschlussbackup beim geordneten Stoppen aktivieren. Mit `-d` kombinierbar. |
 | `--restore DATEI` | Verschlüsselte Sicherung nach interaktiver Bestätigung und Sicherheitsbackup wiederherstellen, anschließend starten. Auch mit `-d` bleibt die Bestätigung im Terminal. |
 | `--stop` | Den mit `-d` gestarteten Betrieb beenden: Backup-Worker stoppen, gegebenenfalls Abschlussbackup erstellen, dann Docker-Dienste herunterfahren. Ohne weitere Optionen verwenden. |
-| `-h`, `--help` | Kurze Hilfe anzeigen. |
+| `-h`, `--help`, `--?` | Kurze Hilfe anzeigen und nichts starten. |
+
+Ohne Feature-Flags sind alle fünf Funktionen aktiv. Einzelne Funktionen lassen sich
+mit `--vp`/`--!vp`, `--calendar`/`--!calendar`, `--notify`/`--!notify`,
+`--notes`/`--!notes` und `--converter`/`--!converter` (jeweils auch `--no-…`)
+gezielt schalten (in interaktiven Shells `--!…` in Anführungszeichen setzen oder
+`--no-…` verwenden). Vertretungsplan und Kalender sind unabhängig voneinander.
+Mitteilungen, Notizen und Dateikonverter sind Extras und benötigen mindestens
+einen der beiden: Fällt beides weg (`--!vp --!calendar`), werden sie automatisch
+mit abgeschaltet; nur ein ausdrückliches `--notify`, `--notes` oder `--converter`
+ohne Vertretungsplan und Kalender meldet einen Widerspruch. `--!vp` deaktiviert
+nur den Vertretungsplan, `--!calendar` nur den Kalender. `-d`/`--backups` bleiben
+unabhängig; die Hilfe wird vor Sperre und Startaktionen ausgegeben.
+Deaktivierte Funktionen liefern keine Routen oder Menüeinträge, erzeugen keine
+Fehler und laden keine externen Inhalte (bei `--!notes` insbesondere kein Etherpad).
+Vorhandene Benutzerdaten bleiben immer erhalten; die Oberfläche blendet Menüs
+erst nach dem Laden der Sitzung und Feature-Freigaben ein.
 
 Für einen Server mit nginx und SSH beispielsweise:
 
@@ -405,7 +476,7 @@ Für einen Server mit nginx und SSH beispielsweise:
 # Später, auch nach erneuter SSH-Anmeldung, im Projektverzeichnis:
 docker compose logs -f --tail=100
 # Nur einzelne Dienste:
-docker compose logs -f --tail=100 app vp
+docker compose logs -f --tail=100 app
 # Geordnet beenden:
 ./start-all --stop
 ```

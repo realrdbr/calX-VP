@@ -1,38 +1,30 @@
-import LegalLinks from './LegalLinks';
 import { weekEventSegment, weekEventIsAllDay, intervalLanes } from '../lib/weekEventSegment';
-import { useState, useEffect, useMemo, useRef, MouseEvent, TouchEvent } from 'react';
-import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, getISOWeek } from 'date-fns';
+import { useState, useEffect, useMemo, useRef, MouseEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addDays, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, isSameWeek, getISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { fetchEvents, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchAdmins, fetchCategories, saveUserSettings } from '../lib/api';
+import { getApiUrl, fetchEvents, getCachedCalendarEvents, invalidateCalendarEventsCache, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
 import { AppEvent, Course, COURSES, User, EventCategory } from '../types';
 import EventModal from './EventModal';
 import SettingsModal from './SettingsModal';
 import AdminModal from './AdminModal';
-import { Menu, X, Settings, Shield, LogOut, ChevronLeft, ChevronRight } from 'lucide-react';
-import { VERTRETUNGSPLAN_URL } from '../lib/externalLinks';
+import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { useAccountShell } from './AccountShell';
 import InfoModal from './InfoModal';
+import PageLegalFooter from './PageLegalFooter';
+import { useSwipeNavigation, type SwipeDirection } from '../lib/useSwipeNavigation';
 
 interface Props {
   user: User;
-  onUpdatePreferences: (prefs: any, newPin?: string, newCourses?: string[], oldPin?: string) => void;
+  onUpdatePreferences: (prefs: any, newPin?: string, newCourses?: string[], oldPin?: string) => void | Promise<void>;
+  page?: 'calendar' | 'settings' | 'admin';
   isInitialSetup?: boolean;
   forcePinChange?: boolean;
+  openSettings?: boolean;
   onLogout?: () => void;
+  onStartTour?: () => void;
+  tourResetSignal?: number;
 }
-
-type EdgeSwipeDirection = 'left' | 'right';
-
-type EdgeSwipeGesture = {
-  edge: EdgeSwipeDirection | null;
-  canPullFromLeft: boolean;
-  canPullFromRight: boolean;
-  startX: number;
-  startY: number;
-  maxScrollLeft: number;
-  distance: number;
-  horizontal: boolean;
-  hapticSent: boolean;
-};
 
 function CompletionMark({ completed }: { completed?: boolean }) {
   if (!completed) return null;
@@ -44,38 +36,75 @@ function CompletionMark({ completed }: { completed?: boolean }) {
   </>;
 }
 
-const SCROLL_EDGE_EPSILON = 2;
-const EDGE_SWIPE_THRESHOLD = 96;
-const EDGE_SWIPE_MAX_PULL = 132;
+const MAX_MONTH_EVENT_LANES = 3;
 
-export default function CalendarView({ user, onUpdatePreferences, isInitialSetup = false, forcePinChange = false, onLogout }: Props) {
+export default function CalendarView({ user, onUpdatePreferences, page = 'calendar', isInitialSetup = false, forcePinChange = false, openSettings = false, onLogout, onStartTour, tourResetSignal = 0 }: Props) {
+  const navigate = useNavigate();
+  const { setThemeMode, setAccentColor, features, vpOnly } = useAccountShell();
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState<'month' | 'week'>('month');
   const eventLoadVersion = useRef(0);
-  const [rawEvents, setRawEvents] = useState<AppEvent[]>([]);
+  const cachedEventsOnMount = useRef<AppEvent[] | null>((getCachedCalendarEvents() as AppEvent[] | null) ?? null);
+  const [rawEvents, setRawEvents] = useState<AppEvent[]>(() => cachedEventsOnMount.current ?? []);
+  const [hiddenCategories, setHiddenCategories] = useState<Set<string>>(() => new Set());
   const [allCourses, setAllCourses] = useState<Course[]>(COURSES);
   const [categories, setCategories] = useState<EventCategory[]>([]);
   const [categoriesResolved, setCategoriesResolved] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(isInitialSetup);
-  const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(page === 'settings' || isInitialSetup || openSettings);
+  const [isAdminOpen, setIsAdminOpen] = useState(page === 'admin');
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedTime, setSelectedTime] = useState<string | undefined>(undefined);
   const [editingEvent, setEditingEvent] = useState<AppEvent | undefined>(undefined);
   const [editConflict, setEditConflict] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedEventsOnMount.current);
   const [requiredInfoOpen, setRequiredInfoOpen] = useState(!user.infoAcknowledged);
   const [infoAcknowledged, setInfoAcknowledged] = useState(!!user.infoAcknowledged);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [edgeSwipePreview, setEdgeSwipePreview] = useState<{ edge: EdgeSwipeDirection; distance: number; armed: boolean } | null>(null);
-  const edgeSwipeGesture = useRef<EdgeSwipeGesture | null>(null);
+  const [isMobileMonthOpen, setIsMobileMonthOpen] = useState(false);
+  const [adminMode, setAdminMode] = useState(false);
+  const [adminModeExpiresAt, setAdminModeExpiresAt] = useState<number | null>(null);
+  const previousAdminModeRef = useRef(false);
+  const calendarRootRef = useRef<HTMLDivElement>(null);
+  const [compactDisplay, setCompactDisplay] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 767);
+
+  useEffect(() => {
+    setView('month');
+    setHiddenCategories(new Set());
+    setIsMobileMonthOpen(false);
+  }, [tourResetSignal]);
+
+  useEffect(() => {
+    const element = calendarRootRef.current;
+    if (!element) return;
+    const update = () => setCompactDisplay(element.clientWidth <= 767);
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(update);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
 
   const { preferences } = user;
+  const accountBaseUrl = `/${encodeURIComponent(user.username)}`;
+  useEffect(() => setIsSettingsOpen(page === 'settings'), [page]);
+  useEffect(() => setIsAdminOpen(page === 'admin'), [page]);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('admin') === '1' && isAdmin) {
+      setIsAdminOpen(true);
+      navigate(`${accountBaseUrl}/admin`, { replace: true });
+    }
+  }, [accountBaseUrl, isAdmin, navigate]);
+
   useEffect(() => {
     setInfoAcknowledged(!!user.infoAcknowledged);
     setRequiredInfoOpen(!user.infoAcknowledged);
   }, [user.infoAcknowledged]);
+
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
   );
@@ -90,7 +119,6 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     return () => media.removeEventListener('change', update);
   }, []);
 
-  // Reactively filter events based on current user's enrolled courses
   const events = useMemo(() => {
     const userCourses = user.courses || [];
     const hasCho = userCourses.includes('CHO') || userCourses.includes('Chor');
@@ -100,33 +128,44 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
       if (categories.some(category => category.id === e.type && category.isPrivate)) {
         return true;
       }
-      // 1. Allgemein events are visible to every student
+      if (adminMode) return true;
       if (!e.courseId || e.courseId === 'ALLGEMEIN') {
         return true;
       }
-      // 2. Chor AG compatibility check (handles 'CHO' and 'Chor')
       if (e.courseId === 'CHO' || e.courseId === 'Chor') {
         return hasCho;
       }
-      // 3. Exact course match (preserves LK uppercase vs GK lowercase, e.g. DE1 vs de1)
       return userCourses.includes(e.courseId);
     });
-  }, [rawEvents, user.courses, categories]);
-  
-  // Theming variables
+  }, [rawEvents, user.courses, categories, adminMode]);
+
+  const calendarEvents = useMemo(
+    () => events.filter(event => !hiddenCategories.has(event.type)),
+    [events, hiddenCategories],
+  );
+
+  const toggleCategory = (categoryId: string) => {
+    setHiddenCategories(previous => {
+      const next = new Set(previous);
+      if (next.has(categoryId)) next.delete(categoryId);
+      else next.add(categoryId);
+      return next;
+    });
+  };
+
   const theme = {
-    bgApp: isDark ? 'bg-[#09090b]' : 'bg-[#ffffff]',
-    bgSidebar: isDark ? 'bg-[#111113]' : 'bg-[#f7f7f8]',
-    bgToolbar: isDark ? 'bg-[#111113]' : 'bg-[#fafafa]',
-    bgGridHeader: isDark ? 'bg-[#18181b]' : 'bg-[#fafafa]',
-    bgCell: isDark ? 'bg-[#09090b]' : 'bg-white',
-    bgCellAlt: isDark ? 'bg-[#111113]' : 'bg-[#f7f7f8]',
-    bgCellWeekend: isDark ? 'bg-[#0d0d0f]' : 'bg-[#fafafa]',
-    bgCellToday: isDark ? 'bg-[#102522]' : 'bg-[#f0fdfa]',
+    bgApp: isDark ? 'bg-[#131317]' : 'bg-[#f4f4f6]',
+    bgSidebar: isDark ? 'bg-[#1d1d22]' : 'bg-[#ffffff]',
+    bgToolbar: isDark ? 'bg-[#1d1d22]' : 'bg-[#ffffff]',
+    bgGridHeader: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
+    bgCell: isDark ? 'bg-[#1d1d22]' : 'bg-white',
+    bgCellAlt: isDark ? 'bg-[#131317]' : 'bg-[#f0f0f3]',
+    bgCellWeekend: isDark ? 'bg-[#18181d]' : 'bg-[#fafafa]',
+    bgCellToday: isDark ? 'bg-[#2a1a22]' : 'bg-[#fff0f4]',
     textMain: isDark ? 'text-[#fafafa]' : 'text-[#18181b]',
-    textMuted: isDark ? 'text-[#a1a1aa]' : 'text-[#52525b]',
+    textMuted: isDark ? 'text-[#8a8a96]' : 'text-[#6b6b78]',
     textFaint: isDark ? 'text-[#71717a]' : 'text-[#71717a]',
-    border: isDark ? 'border-[#27272a]' : 'border-[#e4e4e7]',
+    border: isDark ? 'border-[#2c2c35]' : 'border-[#dcdce3]',
     accent: preferences.accentColor
   };
 
@@ -148,16 +187,94 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     }
   };
 
-  const checkAdmin = async () => {
-    try {
-      if (user.status === 'ADMIN' || user.isAdmin) {
-        setIsAdmin(true);
-        return;
-      }
-      const admins = await fetchAdmins();
-      setIsAdmin(admins.map((a: string) => a.toLowerCase()).includes(user.username.toLowerCase()));
-    } catch (e) {}
+  const checkAdmin = () => {
+    setIsAdmin(user.status === 'ADMIN' || user.isAdmin === true);
   };
+
+  const loadAdminMode = async () => {
+    try {
+      const status = await fetchAdminMode();
+      setAdminMode(status.active);
+      setAdminModeExpiresAt(status.active ? status.expiresAt : null);
+    } catch (error) {
+      console.error('Failed to load admin mode:', error);
+    }
+  };
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setAdminMode(false);
+      setAdminModeExpiresAt(null);
+      return;
+    }
+    void loadAdminMode();
+    const timer = window.setInterval(() => void loadAdminMode(), 15_000);
+    const refreshOnFocus = () => {
+      if (document.visibilityState === 'visible') void loadAdminMode();
+    };
+    document.addEventListener('visibilitychange', refreshOnFocus);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshOnFocus);
+    };
+  }, [isAdmin]);
+
+  useEffect(() => {
+    const onAdminModeChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ active?: boolean; expiresAt?: number }>).detail;
+      setAdminMode(detail?.active === true);
+      setAdminModeExpiresAt(detail?.active && typeof detail.expiresAt === 'number' ? detail.expiresAt : null);
+    };
+    window.addEventListener('calle-admin-mode-change', onAdminModeChange);
+    return () => window.removeEventListener('calle-admin-mode-change', onAdminModeChange);
+  }, []);
+
+  useEffect(() => {
+    if (!adminMode) return;
+    const endWhenHidden = () => {
+      if (document.visibilityState !== 'hidden') return;
+      void exitAdminMode().then(() => {
+        setAdminMode(false);
+        setAdminModeExpiresAt(null);
+        window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+      }).catch(error => console.error('Adminmodus konnte nach dem Ausblenden nicht beendet werden:', error));
+    };
+    document.addEventListener('visibilitychange', endWhenHidden);
+    return () => document.removeEventListener('visibilitychange', endWhenHidden);
+  }, [adminMode]);
+
+  useEffect(() => {
+    if (!adminMode) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (adminModeExpiresAt !== null && now >= adminModeExpiresAt) {
+        setAdminMode(false);
+        setAdminModeExpiresAt(null);
+        window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [adminMode, adminModeExpiresAt]);
+
+  useEffect(() => {
+    if (!adminMode) return;
+    const endOnExternalNavigation = (event: globalThis.MouseEvent) => {
+      const clicked = event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
+      const link = clicked?.closest<HTMLAnchorElement>('a[href]');
+      if (!link || link.target === '_blank' || link.hasAttribute('download')) return;
+      const target = new URL(link.href, window.location.href);
+      if (!['http:', 'https:'].includes(target.protocol) || target.origin === window.location.origin) return;
+      event.preventDefault();
+      void exitAdminMode()
+        .then(() => window.location.assign(target.href))
+        .catch(error => {
+          console.error('Failed to exit admin mode before leaving:', error);
+          window.alert('Adminmodus konnte nicht beendet werden. Bitte erneut versuchen.');
+        });
+    };
+    document.addEventListener('click', endOnExternalNavigation);
+    return () => document.removeEventListener('click', endOnExternalNavigation);
+  }, [adminMode]);
 
   const loadCourses = async () => {
     try {
@@ -184,18 +301,26 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   };
 
   useEffect(() => {
+    if (previousAdminModeRef.current === adminMode || !isAdmin) return;
+    previousAdminModeRef.current = adminMode;
+    invalidateCalendarEventsCache();
+    void loadEvents();
+  }, [adminMode, isAdmin]);
+
+  useEffect(() => {
     let disposed = false;
     let refreshing = false;
     const refreshCalendarData = async () => {
       if (disposed || refreshing) return;
       refreshing = true;
       try {
+        invalidateCalendarEventsCache();
         await Promise.all([loadEvents(), loadCategories()]);
       } finally {
         refreshing = false;
       }
     };
-    const stream = new EventSource('/api/events/stream');
+    const stream = new EventSource(`${getApiUrl()}/api/events/stream`);
     stream.addEventListener('calendar-change', () => void refreshCalendarData());
     const handleOnline = () => void refreshCalendarData();
     window.addEventListener('online', handleOnline);
@@ -275,8 +400,8 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     setIsModalOpen(true);
   };
 
-  const openEditEventModal = (event: AppEvent, e: MouseEvent) => {
-    e.stopPropagation();
+  const openEditEventModal = (event: AppEvent, e?: MouseEvent) => {
+    e?.stopPropagation();
     setEditingEvent(event);
     setSelectedDate(new Date(event.date));
     setEditConflict(false);
@@ -303,106 +428,24 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     setCurrentDate(new Date());
   };
 
-  const isTouchCalendarNavigationAvailable = () => {
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-    return (navigator.maxTouchPoints || 0) > 0 || 'ontouchstart' in window;
-  };
-
-  const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
-    edgeSwipeGesture.current = null;
-    setEdgeSwipePreview(null);
-    if (!isTouchCalendarNavigationAvailable() || event.touches.length !== 1 || isMobileMenuOpen || isModalOpen || isSettingsOpen || isAdminOpen) return;
-
-    const target = event.currentTarget;
-    const maxScrollLeft = Math.max(0, target.scrollWidth - target.clientWidth);
-    const canPullFromLeft = target.scrollLeft <= SCROLL_EDGE_EPSILON;
-    const canPullFromRight = target.scrollLeft >= maxScrollLeft - SCROLL_EDGE_EPSILON;
-    if (!canPullFromLeft && !canPullFromRight) return;
-
-    edgeSwipeGesture.current = {
-      edge: null,
-      canPullFromLeft,
-      canPullFromRight,
-      startX: event.touches[0].clientX,
-      startY: event.touches[0].clientY,
-      maxScrollLeft,
-      distance: 0,
-      horizontal: false,
-      hapticSent: false,
-    };
-  };
-
-  const handleTouchMove = (event: TouchEvent<HTMLDivElement>) => {
-    const gesture = edgeSwipeGesture.current;
-    if (!gesture || event.touches.length !== 1 || !isTouchCalendarNavigationAvailable()) return;
-
-    const touch = event.touches[0];
-    const dx = touch.clientX - gesture.startX;
-    const dy = touch.clientY - gesture.startY;
-
-    let edge = gesture.edge;
-    if (!edge) {
-      if (dx > 0 && gesture.canPullFromLeft) edge = 'left';
-      else if (dx < 0 && gesture.canPullFromRight) edge = 'right';
-      else {
-        if (Math.abs(dy) > 16 && Math.abs(dx) <= Math.abs(dy)) edgeSwipeGesture.current = null;
-        return;
+  const swipeView: 'month' | 'week' = compactDisplay ? 'week' : view;
+  const calendarSwipe = useSwipeNavigation({
+    onNavigate: (direction: SwipeDirection) => {
+      if (swipeView === 'month') {
+        setCurrentDate(date => direction < 0 ? subMonths(date, 1) : addMonths(date, 1));
+      } else {
+        setCurrentDate(date => direction < 0 ? subWeeks(date, 1) : addWeeks(date, 1));
       }
-      gesture.edge = edge;
+    },
+    disabled: isModalOpen || isSettingsOpen || isAdminOpen,
+    maxOffset: 170,
+  });
+  const calendarSwipeLabel = (direction: SwipeDirection) => {
+    if (swipeView === 'month') {
+      const label = format(addMonths(currentDate, direction), 'MMMM yyyy', { locale: de });
+      return label.charAt(0).toLocaleUpperCase('de') + label.slice(1);
     }
-
-    const inwardDistance = edge === 'left' ? Math.max(0, dx) : Math.max(0, -dx);
-    const horizontalIntent = inwardDistance > 8 && inwardDistance > Math.abs(dy) * 1.15;
-    const currentTarget = event.currentTarget;
-    const currentMaxScrollLeft = Math.max(0, currentTarget.scrollWidth - currentTarget.clientWidth);
-    const stillAtRequiredScrollEdge = edge === 'left'
-      ? currentTarget.scrollLeft <= SCROLL_EDGE_EPSILON
-      : currentTarget.scrollLeft >= Math.min(gesture.maxScrollLeft, currentMaxScrollLeft) - SCROLL_EDGE_EPSILON;
-
-    if (!stillAtRequiredScrollEdge && !gesture.horizontal) {
-      edgeSwipeGesture.current = null;
-      setEdgeSwipePreview(null);
-      return;
-    }
-
-    if (!gesture.horizontal && Math.abs(dy) > 16 && inwardDistance <= Math.abs(dy)) {
-      edgeSwipeGesture.current = null;
-      setEdgeSwipePreview(null);
-      return;
-    }
-    if (!horizontalIntent && !gesture.horizontal) return;
-
-    if (event.cancelable) event.preventDefault();
-    const distance = Math.min(EDGE_SWIPE_MAX_PULL, inwardDistance);
-    const armed = distance >= EDGE_SWIPE_THRESHOLD;
-    if (armed && !gesture.hapticSent && 'vibrate' in navigator) {
-      navigator.vibrate(14);
-      gesture.hapticSent = true;
-    }
-    gesture.horizontal = true;
-    gesture.distance = distance;
-    setEdgeSwipePreview({ edge, distance, armed });
-  };
-
-  const handleTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
-    const gesture = edgeSwipeGesture.current;
-    edgeSwipeGesture.current = null;
-    setEdgeSwipePreview(null);
-    if (!gesture || !gesture.edge || event.changedTouches.length !== 1 || !gesture.horizontal) return;
-
-    const touch = event.changedTouches[0];
-    const dx = touch.clientX - gesture.startX;
-    const dy = touch.clientY - gesture.startY;
-    const finalDistance = gesture.edge === 'left' ? Math.max(0, dx) : Math.max(0, -dx);
-    if (finalDistance < EDGE_SWIPE_THRESHOLD || finalDistance <= Math.abs(dy) * 1.15) return;
-
-    if (gesture.edge === 'left') navigatePrev();
-    else navigateNext();
-  };
-
-  const handleTouchCancel = () => {
-    edgeSwipeGesture.current = null;
-    setEdgeSwipePreview(null);
+    return `KW ${getISOWeek(addWeeks(currentDate, direction))}`;
   };
 
   const getCalendarDays = () => {
@@ -420,6 +463,12 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   };
 
   const calendarDays = getCalendarDays();
+  const mobileWeekDays = eachDayOfInterval({
+    start: startOfWeek(currentDate, { weekStartsOn: 1 }),
+    end: endOfWeek(currentDate, { weekStartsOn: 1 })
+  });
+  const miniMonthStart = startOfWeek(startOfMonth(currentDate), { weekStartsOn: 1 });
+  const miniMonthDays = eachDayOfInterval({ start: miniMonthStart, end: addDays(miniMonthStart, 41) });
 
   const getCourseName = (courseId: string) => {
     if (courseId.startsWith('PRIVATE:')) return courseId.slice('PRIVATE:'.length) || 'Privat';
@@ -434,38 +483,31 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     return privateCategory?.name || getCourseName(event.courseId);
   };
 
-  const getEventTypeStyle = (type: string) => {
+  const getEventTypeStyle = (type: string, courseId?: string) => {
     let color: string | undefined = undefined;
-    
-    // 1. Explicit user custom override for this category
-    if (preferences.categoryColors && preferences.categoryColors[type]) {
+    const courseColors = preferences.courseColors;
+    if (courseId && courseColors) {
+      color = courseId === 'CHO' || courseId === 'Chor'
+        ? courseColors.CHO || courseColors.Chor
+        : courseColors[courseId];
+    }
+    if (!color && preferences.categoryColors && preferences.categoryColors[type]) {
       color = preferences.categoryColors[type];
     }
-    
-    // 2. Admin's global category color
     if (!color) {
       const cat = categories.find(c => c.id === type);
       if (cat && cat.color) {
         color = cat.color;
       }
     }
-    
-    // 3. Fallback to legacy preference fields if no category match
     if (!color) {
-      if (type === 'KLAUSUR' && preferences.colorKlausur) {
-        color = preferences.colorKlausur;
-      } else if (type === 'HAUSAUFGABE' && preferences.colorHausaufgabe) {
-        color = preferences.colorHausaufgabe;
-      } else if (type === 'SONSTIGES' && preferences.colorSonstiges) {
-        color = preferences.colorSonstiges;
-      } else if (type === 'FERIEN' && preferences.colorFerien) {
-        color = preferences.colorFerien;
-      }
+      if (type === 'KLAUSUR' && preferences.colorKlausur) color = preferences.colorKlausur;
+      else if (type === 'HAUSAUFGABE' && preferences.colorHausaufgabe) color = preferences.colorHausaufgabe;
+      else if (type === 'SONSTIGES' && preferences.colorSonstiges) color = preferences.colorSonstiges;
+      else if (type === 'FERIEN' && preferences.colorFerien) color = preferences.colorFerien;
     }
-    
-    if (!color) {
-      color = '#3d60c7';
-    }
+    if (!color) color = '#3d60c7';
+
     const hex = color.replace('#', '');
     const r = parseInt(hex.substring(0, 2), 16) || 0;
     const g = parseInt(hex.substring(2, 4), 16) || 0;
@@ -481,7 +523,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
   };
 
   const getEventCardStyle = (event: AppEvent) => {
-    const baseStyle = getEventTypeStyle(event.type);
+    const baseStyle = getEventTypeStyle(event.type, event.courseId);
     if (!isEventPast(event)) return baseStyle;
     return {
       ...baseStyle,
@@ -497,184 +539,95 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
     && (isAdmin || (!!selectedCategory && !selectedCategory.locked))
   );
 
-  // Group days by week
-  const weeks: Date[][] = [];
-  let currentWeek: Date[] = [];
-  calendarDays.forEach(day => {
-    currentWeek.push(day);
-    if (currentWeek.length === 7) {
-      weeks.push(currentWeek);
-      currentWeek = [];
-    }
-  });
-
   const abWeek = getISOWeek(currentDate) % 2 === 0 ? 'A-Woche' : 'B-Woche';
+  const todayDate = new Date();
+  const todayKey = format(todayDate, 'yyyy-MM-dd');
+  const todayEvents = calendarEvents
+    .filter(event => event.date <= todayKey && (event.endDate || event.date) >= todayKey)
+    .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+  const displayCategories = categories.length ? categories : [
+    { id: 'KLAUSUR', name: 'Klausuren', color: preferences.colorKlausur || '#e74c3c' },
+    { id: 'HAUSAUFGABE', name: 'Hausaufgaben', color: preferences.colorHausaufgabe || '#3498db' },
+    { id: 'SONSTIGES', name: 'Allgemein / Sonstiges', color: preferences.colorSonstiges || '#2ecc71' },
+    { id: 'FERIEN', name: 'Freie Tage / Ferien', color: preferences.colorFerien || '#f1c40f' },
+  ];
   const WEEK_HOURS = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, '0')}:00`);
   const weekDays = calendarDays.slice(0, 7);
-  const allDayBars = intervalLanes<{ event: AppEvent; start: number; end: number }>(events.flatMap(event => {
+  const allDayBars = intervalLanes<{ event: AppEvent; start: number; end: number }>(calendarEvents.flatMap(event => {
     const days = weekDays.flatMap((day, index) => weekEventIsAllDay(event, format(day, 'yyyy-MM-dd')) ? [index] : []);
     return days.length ? [{ event, start: days[0], end: days[days.length - 1] + 1 }] : [];
   }));
   const allDayHeight = Math.max(48, ...allDayBars.map(bar => (bar.lane + 1) * 44 + 8));
-  
+
+  const monthWeekLayouts = view === 'month'
+    ? Array.from({ length: Math.ceil(calendarDays.length / 7) }, (_, weekIndex) => {
+        const week = calendarDays.slice(weekIndex * 7, weekIndex * 7 + 7);
+        const weekStartKey = format(week[0]!, 'yyyy-MM-dd');
+        const weekEndKey = format(week[6]!, 'yyyy-MM-dd');
+        const segments = calendarEvents.flatMap(event => {
+          const eventEnd = event.endDate || event.date;
+          if (event.date > weekEndKey || eventEnd < weekStartKey) return [];
+          let startIndex = -1;
+          let endIndex = -1;
+          week.forEach((day, index) => {
+            const dayKey = format(day, 'yyyy-MM-dd');
+            if (dayKey >= event.date && dayKey <= eventEnd) {
+              if (startIndex < 0) startIndex = index;
+              endIndex = index;
+            }
+          });
+          if (startIndex < 0 || endIndex < startIndex) return [];
+          return [{
+            event,
+            start: startIndex,
+            end: endIndex + 1,
+            continuesBefore: event.date < weekStartKey,
+            continuesAfter: eventEnd > weekEndKey,
+          }];
+        }).sort((a, b) => {
+          const timeA = a.event.startTime || '';
+          const timeB = b.event.startTime || '';
+          return timeA.localeCompare(timeB) || (b.end - b.start) - (a.end - a.start) || a.event.title.localeCompare(b.event.title);
+        });
+        const allBars = intervalLanes(segments);
+        const bars = allBars.filter(bar => bar.lane < MAX_MONTH_EVENT_LANES);
+        const hiddenByDay = Array<number>(7).fill(0);
+        for (const bar of allBars) {
+          if (bar.lane < MAX_MONTH_EVENT_LANES) continue;
+          for (let index = bar.start; index < bar.end; index += 1) hiddenByDay[index] += 1;
+        }
+        return { week, bars, hiddenByDay };
+      })
+    : [];
+
   return (
-    <div className={`fixed inset-0 flex h-[100dvh] max-h-[100dvh] overflow-hidden ${theme.bgApp} ${theme.textMain}`}>
-      {/* Mobile Menu Overlay */}
-      {isMobileMenuOpen && (
-        <div 
-          className="fixed inset-0 bg-black/50 z-40 md:hidden" 
-          onClick={() => setIsMobileMenuOpen(false)}
-        />
-      )}
-
-      {/* Left Sidebar */}
-      <aside className={`fixed inset-y-0 left-0 z-50 transform ${isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:relative md:translate-x-0 transition-transform duration-200 w-64 md:w-60 border-r ${theme.border} flex min-h-0 flex-col shrink-0 ${theme.bgSidebar}`}>
-        <div className={`px-4 py-3 border-b ${theme.border} ${theme.bgApp} flex justify-between items-center`}>
-          <div>
-            <h1 className="font-semibold text-base tracking-tight mb-0.5">Jahrgangskalender</h1>
-            <div className="text-sm font-medium flex items-center gap-1.5 flex-wrap">
-              <span>{user.username}</span>
-              {isReadOnly && (
-                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-500/15 px-1.5 py-0.5 rounded">
-                  Nur Lesen
-                </span>
-              )}
-            </div>
-          </div>
-          <button 
-            className="md:hidden p-1 rounded-lg hover:opacity-75 transition-opacity" 
-            onClick={() => setIsMobileMenuOpen(false)}
-            aria-label="Menü schließen"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-        
-        <div className="p-3 flex-1 min-h-0 overflow-y-auto flex flex-col">
-          <div className={`font-bold text-xs uppercase ${theme.textMuted} mb-2 flex justify-between`}>
-            <span>Legende</span>
-          </div>
-          <div className="space-y-0.5">
-            {categories.length > 0 ? (
-              categories.map(cat => (
-                <div key={cat.id} className="flex items-center text-sm">
-                  <span 
-                    className="w-3 h-3 mr-2 inline-block rounded-sm shadow-sm" 
-                    style={{ backgroundColor: getEventTypeStyle(cat.id).backgroundColor }}
-                  ></span>
-                  {cat.name}
-                </div>
-              ))
-            ) : (
-              // Fallback during loading
-              <>
-                <div className="flex items-center text-sm">
-                  <span className="w-3 h-3 mr-2 inline-block rounded-sm shadow-sm" style={{ backgroundColor: preferences.colorKlausur || '#e74c3c' }}></span>
-                  Klausuren
-                </div>
-                <div className="flex items-center text-sm">
-                  <span className="w-3 h-3 mr-2 inline-block rounded-sm shadow-sm" style={{ backgroundColor: preferences.colorHausaufgabe || '#3498db' }}></span>
-                  Hausaufgaben
-                </div>
-                <div className="flex items-center text-sm">
-                  <span className="w-3 h-3 mr-2 inline-block rounded-sm shadow-sm" style={{ backgroundColor: preferences.colorSonstiges || '#2ecc71' }}></span>
-                  Allgemein / Sonstiges
-                </div>
-                <div className="flex items-center text-sm">
-                  <span className="w-3 h-3 mr-2 inline-block rounded-sm shadow-sm" style={{ backgroundColor: preferences.colorFerien || '#f1c40f' }}></span>
-                  Freie Tage / Ferien
-                </div>
-              </>
-            )}
-          </div>
-          
-          <section aria-label="Informationen" className={`mt-auto pt-4 pb-4 border-t border-b ${theme.border} ${theme.textMuted}`}>
-            <LegalLinks themeMode={isDark ? 'dark' : 'light'} className="!flex-col !items-stretch !gap-1" />
-          </section>
-          <div className="pt-4 flex flex-col items-stretch gap-2">
-            <a
-              href={VERTRETUNGSPLAN_URL}
-              className="text-sm font-semibold hover:opacity-80 transition-opacity"
-              style={{ color: theme.accent }}
-            >
-              Zum Vertretungsplan
-            </a>
-            {isAdmin && (
-              <button 
-                onClick={() => {
-                  setIsMobileMenuOpen(false);
-                  setIsAdminOpen(true);
-                }}
-                className="text-sm font-semibold flex items-center gap-2 hover:opacity-80 transition-opacity cursor-pointer"
-                style={{ color: theme.accent }}
-              >
-                <Shield className="w-4 h-4" />
-                <span>Admin Einstellungen</span>
-              </button>
-            )}
-            <button 
-              onClick={() => {
-                setIsMobileMenuOpen(false);
-                setIsSettingsOpen(true);
-              }}
-              className="text-sm font-semibold flex items-center gap-2 hover:opacity-80 transition-opacity cursor-pointer"
-              style={{ color: theme.accent }}
-            >
-              <Settings className="w-4 h-4" />
-              <span>Einstellungen</span>
-            </button>
-            {onLogout && (
-              <button 
-                onClick={() => {
-                  setIsMobileMenuOpen(false);
-                  onLogout();
-                }}
-                className="text-sm font-semibold flex items-center gap-2 hover:opacity-80 transition-opacity cursor-pointer text-red-500 hover:text-red-600"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Abmelden</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </aside>
-
+    <div ref={calendarRootRef} className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Main Content */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        {/* Header toolbar */}
-        <header className={`flex items-center px-3 py-2 border-b ${theme.border} ${theme.bgToolbar} gap-2 md:gap-3 flex-wrap`}>
-          <button 
-            className="md:hidden p-1 mr-1 rounded-lg hover:opacity-75"
-            onClick={() => setIsMobileMenuOpen(true)}
-            aria-label="Menü öffnen"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          
-          <div className={`flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-sm`}>
-            <button onClick={navigatePrev} className={`px-2 md:px-3 py-1 hover:opacity-80 border-r ${theme.border}`}>&lt;</button>
-            <button onClick={navigateToday} className={`px-3 md:px-4 py-1 hover:opacity-80 border-r ${theme.border}`}>Heute</button>
-            <button onClick={navigateNext} className={`px-2 md:px-3 py-1 hover:opacity-80`}>&gt;</button>
+      <div className={`${page === 'calendar' ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden' : 'hidden'}`}>
+        <header className="page-header cal-page-header">
+          <h1>Kalender</h1>
+        </header>
+        {/* Header toolbar (Desktop) */}
+        <header className={`cal-toolbar flex items-center px-3 py-2 border-b ${theme.border} ${theme.bgToolbar} gap-2 md:gap-3 flex-wrap`}>
+          <div className="calendar-nav cal-month-nav flex items-center">
+            <button type="button" onClick={navigatePrev} aria-label="Zurück" className="cal-month-arrow"><ChevronLeft /></button>
+            <button type="button" onClick={navigateToday} className="cal-month-label" title="Heute anzeigen" aria-label="Heute anzeigen">
+              {view === 'month'
+                ? format(currentDate, 'MMMM yyyy', { locale: de })
+                : <span>KW {getISOWeek(currentDate)} &bull; {abWeek}</span>}
+            </button>
+            <button type="button" onClick={navigateNext} aria-label="Weiter" className="cal-month-arrow"><ChevronRight /></button>
           </div>
-          
-          <div className={`hidden md:flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-sm`}>
-            <button onClick={() => setView('month')} className={`px-3 py-1 hover:opacity-80 ${view === 'month' ? 'font-bold' : ''}`} style={{ backgroundColor: view === 'month' ? theme.border : 'transparent' }}>Monat</button>
-            <button onClick={() => setView('week')} className={`px-3 py-1 hover:opacity-80 border-l ${theme.border} ${view === 'week' ? 'font-bold' : ''}`} style={{ backgroundColor: view === 'week' ? theme.border : 'transparent' }}>Woche</button>
-          </div>
+          {(view === 'month' ? !isSameMonth(currentDate, new Date()) : !isSameWeek(currentDate, new Date(), { weekStartsOn: 1 })) && (
+            <button type="button" className="cal-today-button" onClick={navigateToday}>Heute</button>
+          )}
 
-          <div className="font-bold text-sm md:text-lg flex items-center gap-1 md:gap-2">
-            {view === 'month' ? (
-              format(currentDate, 'MMMM yyyy', { locale: de })
-            ) : (
-              <span>KW {getISOWeek(currentDate)} &bull; {abWeek}</span>
-            )}
+          <div className="cal-view-switch hidden md:flex" role="group" aria-label="Kalenderansicht">
+            <button type="button" className={view === 'week' ? 'is-active' : ''} aria-pressed={view === 'week'} onClick={() => setView('week')}>Woche</button>
+            <button type="button" className={view === 'month' ? 'is-active' : ''} aria-pressed={view === 'month'} onClick={() => setView('month')}>Monat</button>
           </div>
 
           <div className="ml-auto flex items-center gap-2">
-            <div className={`md:hidden flex items-center border ${theme.border} rounded ${theme.bgApp} overflow-hidden text-xs`}>
-              <button onClick={() => setView('month')} className={`px-2 py-1 ${view === 'month' ? 'font-bold' : ''}`} style={{ backgroundColor: view === 'month' ? theme.border : 'transparent' }}>M</button>
-              <button onClick={() => setView('week')} className={`px-2 py-1 border-l ${theme.border} ${view === 'week' ? 'font-bold' : ''}`} style={{ backgroundColor: view === 'week' ? theme.border : 'transparent' }}>W</button>
-            </div>
             {!isReadOnly && (
               <button
                 onClick={() => openNewEventModal()}
@@ -688,284 +641,363 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
         </header>
 
         {/* Calendar Grid */}
-        <div className={`relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}>
-          {edgeSwipePreview && (
-            <div
-              className={`pointer-events-none fixed top-1/2 z-[70] grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-blue-600 text-white shadow-xl ring-1 ring-white/30 transition-[opacity,transform] duration-75 ${
-                edgeSwipePreview.armed ? 'bg-blue-500 scale-105' : ''
-              } ${edgeSwipePreview.edge === 'left' ? 'left-0' : 'right-0'}`}
-              style={{
-                opacity: Math.min(1, 0.32 + edgeSwipePreview.distance / EDGE_SWIPE_THRESHOLD),
-                transform: `translate(${edgeSwipePreview.edge === 'left' ? Math.min(56, edgeSwipePreview.distance * 0.52) : -Math.min(56, edgeSwipePreview.distance * 0.52)}px, -50%) scale(${edgeSwipePreview.armed ? 1.08 : 0.88 + Math.min(0.16, edgeSwipePreview.distance / 600)})`,
-                borderTopLeftRadius: edgeSwipePreview.edge === 'left' ? 0 : undefined,
-                borderBottomLeftRadius: edgeSwipePreview.edge === 'left' ? 0 : undefined,
-                borderTopRightRadius: edgeSwipePreview.edge === 'right' ? 0 : undefined,
-                borderBottomRightRadius: edgeSwipePreview.edge === 'right' ? 0 : undefined,
-              }}
-              aria-hidden="true"
-            >
-              {edgeSwipePreview.edge === 'left' ? <ChevronLeft className="h-7 w-7 stroke-[2.8]" /> : <ChevronRight className="h-7 w-7 stroke-[2.8]" />}
-            </div>
-          )}
-          {view === 'week' ? (
-            /* --- HOURLY WEEK VIEW --- */
-            <div className="calendar-week w-full shrink-0">
-              {/* Week View Header */}
-              <div className={`calendar-week-row grid border-b ${theme.border} ${theme.bgGridHeader} sticky top-0 z-20`}>
-                <div className={`p-2 border-r ${theme.border} text-center font-bold text-xs ${theme.textFaint} flex items-center justify-center`}>
-                  Uhrzeit
-                </div>
-                {calendarDays.slice(0, 7).map((day, idx) => {
-                  const isToday = isSameDay(day, new Date());
-                  const isWeekend = idx >= 5;
-                  return (
-                    <div
-                      key={day.toISOString()}
-                      onClick={() => openNewEventModal(day)}
-                      className={`p-2 border-r ${theme.border} text-center cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
-                    >
-                      <div className={`text-xs font-semibold ${isWeekend ? theme.textFaint : theme.textMuted}`}>
-                        {['Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.'][idx]}
-                      </div>
-                      <div className={`inline-flex items-center justify-center text-sm font-bold mt-0.5 ${isToday ? 'text-white w-7 h-7 rounded-full' : theme.textMain}`} style={{ backgroundColor: isToday ? theme.accent : 'transparent' }}>
-                        {format(day, 'd')}
-                      </div>
-                      {day.getDate() === 1 && (
-                        <div className={`text-[10px] font-bold ${theme.textMuted} mt-0.5`}>
-                          {format(day, 'MMM', {locale: de})}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+        <div ref={calendarSwipe.targetRef} className={`calendar-content relative flex-1 min-h-0 overflow-auto ${theme.bgApp} flex flex-col`}>
+          <div className="calendar-swipe-stage" style={calendarSwipe.surfaceStyle}>
+          <section className="mobile-calendar md:hidden" aria-label="Wochenübersicht">
+            <div className="mcal-card">
+              <div className="mcal-step">
+                <button type="button" onClick={navigatePrev} aria-label="Zurück">
+                  <ChevronLeft aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={`mcal-month-btn${isMobileMonthOpen ? ' is-open' : ''}`}
+                  aria-expanded={isMobileMonthOpen}
+                  onClick={() => setIsMobileMonthOpen(open => !open)}
+                >
+                  {format(currentDate, 'MMMM yyyy', { locale: de })}
+                </button>
+                <button type="button" onClick={navigateNext} aria-label="Weiter">
+                  <ChevronRight aria-hidden="true" />
+                </button>
               </div>
-
-              {/* One continuous bar per event across its visible all-day dates. */}
-              <div className={`calendar-week-row grid border-b ${theme.border} ${theme.bgSidebar}`} style={{ minHeight: allDayHeight }}>
-                <div style={{ gridColumn: 1, gridRow: 1 }} className={`p-2 border-r ${theme.border} text-[10px] font-bold ${theme.textFaint} flex items-center justify-center uppercase`}>
-                  Ganztägig
-                </div>
-                {weekDays.map((day, index) => (
-                  <div key={day.toISOString()} style={{ gridColumn: index + 2, gridRow: 1 }}
-                    onClick={() => openNewEventModal(day)}
-                    className={`border-r ${theme.border} cursor-pointer hover:bg-black/5 dark:hover:bg-white/5`} />
-                ))}
-                {allDayBars.map(({ event, start, end, lane }) => (
-                  <div key={event.id} onClick={ev => openEditEventModal(event, ev)}
-                    className="relative z-[1] min-w-0 overflow-hidden rounded-sm border border-black/10 px-1.5 py-1 text-xs cursor-pointer flex flex-col justify-center leading-tight mx-1"
-                    style={{ ...getEventCardStyle(event), gridColumn: `${start + 2} / ${end + 2}`, gridRow: 1,
-                      alignSelf: 'start', marginTop: lane * 44 + 4, height: 40 }}
-                    title={`${event.title} (${getEventCourseName(event)})`}>
-                    <CompletionMark completed={event.completed} />
-                    <span className="font-bold truncate">{event.title}</span>
-                    <span className="opacity-90 text-[10px] truncate">{getEventCourseName(event)}</span>
+              {!isSameWeek(currentDate, new Date(), { weekStartsOn: 1 }) && (
+                <button type="button" className="mcal-today" onClick={navigateToday}>Zurück zu heute</button>
+              )}
+              {isMobileMonthOpen && (
+                <div className="mcal-month">
+                  <div className="mcal-wk mcal-wk-head">
+                    {['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(day => <span key={day}>{day}</span>)}
                   </div>
-                ))}
-              </div>
-
-              {/* Fixed-height rows provide a minute-accurate 00:00–24:00 timeline. */}
-              <div className="relative">
-                {WEEK_HOURS.map(hour => (
-                  <div key={hour} className={`calendar-week-row grid border-b ${theme.border}`} style={{ height: 60 }}>
-                    <div className={`p-1.5 border-r ${theme.border} ${theme.bgSidebar} text-xs font-mono font-bold ${theme.textFaint} text-center`}>{hour}</div>
-                    {weekDays.map(day => (
-                      <div key={day.toISOString()} onClick={() => openNewEventModal(day, hour)}
-                        className={`border-r ${theme.border} cursor-pointer hover:bg-black/5 dark:hover:bg-white/5`} />
-                    ))}
-                  </div>
-                ))}
-                <div className="calendar-week-row grid absolute inset-0 pointer-events-none">
-                  <div />
-                  {weekDays.map(day => {
-                    const segments = intervalLanes<{ event: AppEvent; segment: NonNullable<ReturnType<typeof weekEventSegment>>; start: number; end: number }>(events.flatMap(event => {
-                      const segment = weekEventSegment(event, format(day, 'yyyy-MM-dd'));
-                      return segment ? [{ event, segment, start: segment.startMinute, end: segment.endMinute }] : [];
-                    }));
-                    return <div key={day.toISOString()} className="relative min-w-0">
-                      {segments.map(({ event, segment, start, end, lane, laneCount }) => (
-                        <div key={event.id} onClick={ev => openEditEventModal(event, ev)}
-                          className="absolute pointer-events-auto min-w-0 overflow-hidden rounded-sm px-1.5 text-xs cursor-pointer flex flex-col leading-tight border border-black/10"
-                          style={{ ...getEventCardStyle(event), top: start, height: end - start,
-                            left: `calc(${lane * 100 / laneCount}% + 2px)`, width: `calc(${100 / laneCount}% - 4px)` }}
-                          title={`${event.title} (${getEventCourseName(event)}) - ${segment.label}`}>
-                          <CompletionMark completed={event.completed} />
-                          <span className="text-xs font-semibold opacity-95">{segment.label}</span>
-                          <span className="font-bold truncate text-[13px]">{event.title}</span>
-                          <span className="opacity-90 text-[11px] truncate">{getEventCourseName(event)}</span>
-                        </div>
-                      ))}
-                    </div>;
+                  {Array.from({ length: 6 }, (_, weekIndex) => {
+                    const week = miniMonthDays.slice(weekIndex * 7, weekIndex * 7 + 7);
+                    const selectedWeek = week.some(day => isSameWeek(day, currentDate, { weekStartsOn: 1 }));
+                    return (
+                      <div key={weekIndex} className={`mcal-wk${selectedWeek ? ' is-sel' : ''}`}>
+                        {week.map(day => {
+                          const dayKey = format(day, 'yyyy-MM-dd');
+                          const dayEvents = calendarEvents
+                            .filter(event => event.date <= dayKey && (event.endDate || event.date) >= dayKey)
+                            .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+                          const isToday = isSameDay(day, new Date());
+                          const longEvent = dayEvents.find(event => event.endDate && event.endDate > event.date);
+                          const singleEvents = dayEvents.filter(event => !(event.endDate && event.endDate > event.date));
+                          return (
+                            <button
+                              key={dayKey}
+                              type="button"
+                              className={[
+                                !isSameMonth(day, currentDate) ? 'is-dim' : '',
+                                isToday ? 'is-today' : '',
+                              ].filter(Boolean).join(' ')}
+                              onClick={() => setCurrentDate(day)}
+                              aria-label={format(day, 'EEEE, d. MMMM', { locale: de })}
+                            >
+                              <b>{format(day, 'd')}</b>
+                              <span className="mcal-dots">
+                                {singleEvents.slice(0, 3).map(event => (
+                                  <i key={event.id} style={{ backgroundColor: getEventTypeStyle(event.type, event.courseId).backgroundColor }} />
+                                ))}
+                              </span>
+                              {longEvent && (
+                                <u
+                                  className={`${dayKey === longEvent.date ? 'is-first' : ''}${dayKey === (longEvent.endDate || longEvent.date) ? ' is-last' : ''}`}
+                                  style={{ backgroundColor: getEventTypeStyle(longEvent.type, longEvent.courseId).backgroundColor }}
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
                   })}
                 </div>
-              </div>
-              <div className={`calendar-week-row grid ${theme.bgSidebar}`}>
-                <div className={`text-center text-xs font-mono ${theme.textFaint}`}>24:00</div>
-              </div>
+              )}
             </div>
-          ) : (
-            /* --- MONTH VIEW --- */
-            <div className="min-w-[700px] flex-1 min-h-0 flex flex-col">
-              {/* Day Headers */}
-              <div className={`grid grid-cols-[40px_1fr_1fr_1fr_1fr_1fr_1fr_1fr] border-b ${theme.border} ${theme.bgGridHeader} sticky top-0 z-20`}>
-                <div className={`p-2 border-r ${theme.border}`}></div>
-                {['Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.'].map((day, idx) => (
-                  <div key={day} className={`p-2 text-sm font-bold border-r ${theme.border} text-center ${idx >= 5 ? theme.textFaint : theme.textMain}`}>
-                    {day}
+
+            <div className="mcal-toolbar">
+              <div className="mcal-filters" aria-label="Kategorien einblenden oder ausblenden">
+                {displayCategories.map(category => (
+                  <button
+                    type="button"
+                    key={category.id}
+                    className={hiddenCategories.has(category.id) ? 'is-off' : ''}
+                    aria-pressed={!hiddenCategories.has(category.id)}
+                    onClick={() => toggleCategory(category.id)}
+                  >
+                    <i style={{ backgroundColor: getEventTypeStyle(category.id).backgroundColor }} />
+                    {category.name}
+                  </button>
+                ))}
+              </div>
+              {!isReadOnly && (
+                <button type="button" className="mcal-new" onClick={() => openNewEventModal(currentDate)}>
+                  <Plus aria-hidden="true" /> Neu
+                </button>
+              )}
+            </div>
+
+            <div className="mcal-agenda">
+              {mobileWeekDays.map(day => {
+                const dayKey = format(day, 'yyyy-MM-dd');
+                const dayEvents = calendarEvents
+                  .filter(event => event.date <= dayKey && (event.endDate || event.date) >= dayKey)
+                  .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
+                const isToday = isSameDay(day, new Date());
+                return (
+                  <div
+                    key={dayKey}
+                    className={`mcal-ag${isToday ? ' is-today' : ''}`}
+                    onClick={() => { if (!isReadOnly) openNewEventModal(day); }}
+                  >
+                    <button
+                      type="button"
+                      className="mcal-date"
+                      disabled={isReadOnly}
+                      onClick={e => { e.stopPropagation(); openNewEventModal(day); }}
+                      aria-label={`Neuer Termin am ${format(day, 'EEEE, d. MMMM', { locale: de })}`}
+                    >
+                      <small>{format(day, 'EE', { locale: de }).replace('.', '')}</small>
+                      <span>{format(day, 'd')}</span>
+                    </button>
+                    <div className="mcal-entries">
+                      {dayEvents.length === 0 && <small className="mcal-empty">Keine Einträge</small>}
+                      {dayEvents.map(event => {
+                        const typeStyle = getEventCardStyle(event);
+                        const isMulti = Boolean(event.endDate && event.endDate > event.date);
+                        let info = event.startTime
+                          ? `${event.startTime}${event.endTime ? ` – ${event.endTime}` : ''}`
+                          : 'Ganztägig';
+                        if (isMulti) {
+                          const from = new Date(`${event.date}T12:00:00`).getTime();
+                          const to = new Date(`${event.endDate}T12:00:00`).getTime();
+                          const total = Math.round((to - from) / 864e5) + 1;
+                          const current = Math.round((new Date(`${dayKey}T12:00:00`).getTime() - from) / 864e5) + 1;
+                          info = `Tag ${current}/${total}`;
+                        }
+                        return (
+                          <button
+                            key={event.id}
+                            type="button"
+                            className={`mcal-evt${event.completed ? ' is-completed' : ''}`}
+                            style={{ backgroundColor: typeStyle.backgroundColor, color: typeStyle.color }}
+                            onClick={e => openEditEventModal(event, e)}
+                          >
+                            <b>{event.title}</b>
+                            <small>{info}</small>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <div className="desktop-calendar">
+            {view === 'week' ? (
+              <div className="calendar-week w-full shrink-0">
+                <div className={`calendar-week-row grid border-b ${theme.border} ${theme.bgGridHeader} sticky top-0 z-20`}>
+                  <div className={`p-2 border-r ${theme.border} text-center font-bold text-xs ${theme.textFaint} flex items-center justify-center`}>
+                    Uhrzeit
+                  </div>
+                  {calendarDays.slice(0, 7).map((day, idx) => {
+                    const isToday = isSameDay(day, new Date());
+                    const isWeekend = idx >= 5;
+                    return (
+                      <div
+                        key={day.toISOString()}
+                        onClick={() => openNewEventModal(day)}
+                        className={`p-2 border-r ${theme.border} text-center cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors`}
+                      >
+                        <div className={`text-xs font-semibold ${isWeekend ? theme.textFaint : theme.textMuted}`}>
+                          {['Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.'][idx]}
+                        </div>
+                        <div className={`inline-flex items-center justify-center text-sm font-bold mt-0.5 ${isToday ? 'text-white w-7 h-7 rounded-full' : theme.textMain}`} style={{ backgroundColor: isToday ? theme.accent : 'transparent' }}>
+                          {format(day, 'd')}
+                        </div>
+                        {day.getDate() === 1 && (
+                          <div className={`text-[10px] font-bold ${theme.textMuted} mt-0.5`}>
+                            {format(day, 'MMM', { locale: de })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className={`calendar-week-row grid border-b ${theme.border} ${theme.bgSidebar}`} style={{ minHeight: allDayHeight }}>
+                  <div style={{ gridColumn: 1, gridRow: 1 }} className={`p-2 border-r ${theme.border} text-[10px] font-bold ${theme.textFaint} flex items-center justify-center uppercase`}>
+                    Ganztägig
+                  </div>
+                  {weekDays.map((day, index) => (
+                    <div key={day.toISOString()} style={{ gridColumn: index + 2, gridRow: 1 }}
+                      onClick={() => openNewEventModal(day)}
+                      className={`border-r ${theme.border} cursor-pointer hover:bg-black/5 dark:hover:bg-white/5`} />
+                  ))}
+                  {allDayBars.map(({ event, start, end, lane }) => (
+                    <div key={event.id} onClick={ev => openEditEventModal(event, ev)}
+                      className="relative z-[1] min-w-0 overflow-hidden rounded-sm border border-black/10 px-1.5 py-1 text-xs cursor-pointer flex flex-col justify-center leading-tight mx-1"
+                      style={{ ...getEventCardStyle(event), gridColumn: `${start + 2} / ${end + 2}`, gridRow: 1,
+                        alignSelf: 'start', marginTop: lane * 44 + 4, height: 40 }}
+                      title={`${event.title} (${getEventCourseName(event)})`}>
+                      <CompletionMark completed={event.completed} />
+                      <span className="font-bold truncate">{event.title}</span>
+                      <span className="opacity-90 text-[10px] truncate">{getEventCourseName(event)}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  {WEEK_HOURS.map(hour => (
+                    <div key={hour} className={`calendar-week-row grid border-b ${theme.border}`} style={{ height: 60 }}>
+                      <div className={`p-1.5 border-r ${theme.border} ${theme.bgSidebar} text-xs font-mono font-bold ${theme.textFaint} text-center`}>{hour}</div>
+                      {weekDays.map(day => (
+                        <div key={day.toISOString()} onClick={() => openNewEventModal(day, hour)}
+                          className={`border-r ${theme.border} cursor-pointer hover:bg-black/5 dark:hover:bg-white/5`} />
+                      ))}
+                    </div>
+                  ))}
+                  <div className="calendar-week-row grid absolute inset-0 pointer-events-none">
+                    <div />
+                    {weekDays.map(day => {
+                      const segments = intervalLanes<{ event: AppEvent; segment: NonNullable<ReturnType<typeof weekEventSegment>>; start: number; end: number }>(calendarEvents.flatMap(event => {
+                        const segment = weekEventSegment(event, format(day, 'yyyy-MM-dd'));
+                        return segment ? [{ event, segment, start: segment.startMinute, end: segment.endMinute }] : [];
+                      }));
+                      return <div key={day.toISOString()} className="relative min-w-0">
+                        {segments.map(({ event, segment, start, end, lane, laneCount }) => (
+                          <div key={event.id} onClick={ev => openEditEventModal(event, ev)}
+                            className="absolute pointer-events-auto min-w-0 overflow-hidden rounded-sm px-1.5 text-xs cursor-pointer flex flex-col leading-tight border border-black/10"
+                            style={{ ...getEventCardStyle(event), top: start, height: end - start,
+                              left: `calc(${lane * 100 / laneCount}% + 2px)`, width: `calc(${100 / laneCount}% - 4px)` }}
+                            title={`${event.title} (${getEventCourseName(event)}) - ${segment.label}`}>
+                            <CompletionMark completed={event.completed} />
+                            <span className="text-xs font-semibold opacity-95">{segment.label}</span>
+                            <span className="font-bold truncate text-[13px]">{event.title}</span>
+                            <span className="opacity-90 text-[11px] truncate">{getEventCourseName(event)}</span>
+                          </div>
+                        ))}
+                      </div>;
+                    })}
+                  </div>
+                </div>
+                <div className={`calendar-week-row grid ${theme.bgSidebar}`}>
+                  <div className={`text-center text-xs font-mono ${theme.textFaint}`}>24:00</div>
+                </div>
+              </div>
+            ) : (
+              <div className="calendar-month-grid">
+                <div className="calendar-legend-strip calendar-legend-in-grid" aria-label="Kalenderlegende">
+                  {displayCategories.map(category => (
+                    <button
+                      type="button"
+                      className={`calendar-legend-item ${hiddenCategories.has(category.id) ? 'is-off' : ''}`}
+                      key={category.id}
+                      aria-pressed={!hiddenCategories.has(category.id)}
+                      onClick={() => toggleCategory(category.id)}
+                    >
+                      <i style={{ backgroundColor: getEventTypeStyle(category.id).backgroundColor }} />
+                      {category.name}
+                    </button>
+                  ))}
+                </div>
+                <div className={`calendar-month-header ${theme.bgGridHeader}`}>
+                  <span className="calendar-month-weeknumber" aria-hidden="true" />
+                  {['Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.'].map((day, index) => (
+                    <span key={day} className={index >= 5 ? theme.textFaint : theme.textMain}>{day}</span>
+                  ))}
+                </div>
+                {monthWeekLayouts.map(({ week, bars, hiddenByDay }) => (
+                  <div className="calendar-month-week" key={week[0]?.toISOString()}>
+                    <span className={`calendar-month-weeknumber ${theme.bgSidebar} ${theme.textFaint}`}>
+                      {getISOWeek(week[0]!)}
+                    </span>
+                    <div className="calendar-month-week-days">
+                      {week.map((day, dayIndex) => {
+                        const dayKey = format(day, 'yyyy-MM-dd');
+                        const isToday = isSameDay(day, todayDate);
+                        const dayClass = [
+                          'calendar-month-day',
+                          !isSameMonth(day, currentDate) ? 'is-outside' : '',
+                          dayIndex >= 5 ? 'is-weekend' : '',
+                          isToday ? 'is-today' : '',
+                        ].filter(Boolean).join(' ');
+                        return (
+                          <div
+                            key={dayKey}
+                            className={`${dayClass} ${theme.textMain}`}
+                            onClick={() => openNewEventModal(day)}
+                          >
+                            <span className={`calendar-month-day-number ${isToday ? 'is-today' : ''}`}>
+                              {format(day, 'd')}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="calendar-month-week-events">
+                      {bars.map(bar => (
+                        <button
+                          type="button"
+                          key={bar.event.id}
+                          className={[
+                            'calendar-month-event',
+                            bar.end - bar.start > 1 ? 'is-multiday' : '',
+                            bar.continuesBefore ? 'is-continued-before' : '',
+                            bar.continuesAfter ? 'is-continued-after' : '',
+                          ].filter(Boolean).join(' ')}
+                          style={{
+                            ...getEventCardStyle(bar.event),
+                            gridColumn: `${bar.start + 1} / ${bar.end + 1}`,
+                            gridRow: bar.lane + 1,
+                          }}
+                          onClick={eventClick => openEditEventModal(bar.event, eventClick)}
+                          title={`${bar.event.title} · ${getEventCourseName(bar.event)}`}
+                        >
+                          <strong>{bar.event.title}</strong>
+                          <small>
+                            {bar.event.startTime ? `${bar.event.startTime} · ` : ''}
+                            {getEventCourseName(bar.event)}
+                          </small>
+                        </button>
+                      ))}
+                      {hiddenByDay.map((count, dayIndex) => count > 0 ? (
+                        <span
+                          key={`more-${dayIndex}`}
+                          className="calendar-month-more calendar-month-more-cell"
+                          style={{ gridColumn: dayIndex + 1, gridRow: MAX_MONTH_EVENT_LANES + 1 }}
+                        >
+                          +{count} weitere
+                        </span>
+                      ) : null)}
+                    </div>
                   </div>
                 ))}
               </div>
-
-              {/* Weeks */}
-              <div className="flex-1 flex flex-col">
-                {weeks.map((week, weekIdx) => {
-                  const weekStart = new Date(week[0]);
-                  weekStart.setHours(0,0,0,0);
-                  const weekEnd = new Date(week[6]);
-                  weekEnd.setHours(23,59,59,999);
-                  
-                  const weekEvents = events.filter(e => {
-                    const start = new Date(e.date);
-                    start.setHours(0,0,0,0);
-                    const end = e.endDate ? new Date(e.endDate) : new Date(start);
-                    end.setHours(23,59,59,999);
-                    return start <= weekEnd && end >= weekStart;
-                  });
-
-                  weekEvents.sort((a, b) => {
-                    const aStart = new Date(a.date).getTime();
-                    const bStart = new Date(b.date).getTime();
-                    if (aStart !== bStart) return aStart - bStart;
-                    const aEnd = a.endDate ? new Date(a.endDate).getTime() : aStart;
-                    const bEnd = b.endDate ? new Date(b.endDate).getTime() : bStart;
-                    return (bEnd - bStart) - (aEnd - aStart);
-                  });
-
-                  const slots: { colStart: number, colEnd: number }[][] = [];
-                  const slotted: { event: AppEvent, colStart: number, colSpan: number, rowStart: number }[] = [];
-
-                  weekEvents.forEach(event => {
-                    const start = new Date(event.date);
-                    start.setHours(0,0,0,0);
-                    const end = event.endDate ? new Date(event.endDate) : new Date(start);
-                    end.setHours(23,59,59,999);
-
-                    const effectiveStart = start < weekStart ? weekStart : start;
-                    const effectiveEnd = end > weekEnd ? weekEnd : end;
-
-                    const startIdx = week.findIndex(d => isSameDay(d, effectiveStart));
-                    const endIdx = week.findIndex(d => isSameDay(d, effectiveEnd));
-
-                    const colStart = (startIdx >= 0 ? startIdx : 0) + 2;
-                    const colSpan = (endIdx >= 0 ? endIdx : 6) - (startIdx >= 0 ? startIdx : 0) + 1;
-                    const colEnd = colStart + colSpan - 1;
-
-                    let assignedSlot = -1;
-                    for (let i = 0; i < slots.length; i++) {
-                      const overlap = slots[i].some(se => !(colEnd < se.colStart || colStart > se.colEnd));
-                      if (!overlap) {
-                        assignedSlot = i;
-                        break;
-                      }
-                    }
-
-                    if (assignedSlot === -1) {
-                      assignedSlot = slots.length;
-                      slots.push([]);
-                    }
-
-                    slots[assignedSlot].push({ colStart, colEnd });
-                    slotted.push({ event, colStart, colSpan, rowStart: assignedSlot + 2 });
-                  });
-
-                  const maxRowInWeek = slotted.length > 0 ? Math.max(...slotted.map(s => s.rowStart)) : 2;
-                  const calculatedMinHeight = `${Math.max(130, (maxRowInWeek + 1) * 42 + 20)}px`;
-
-                  return (
-                    <div 
-                      key={weekIdx} 
-                      className={`relative border-b ${theme.border} flex-1`}
-                      style={{ minHeight: calculatedMinHeight }}
-                    >
-                      {/* Background Layer */}
-                      <div className="absolute inset-0 grid grid-cols-[40px_1fr_1fr_1fr_1fr_1fr_1fr_1fr]">
-                        <div className={`border-r ${theme.border} flex justify-center pt-2 ${theme.bgSidebar} text-xs font-bold ${theme.textFaint}`}>
-                          {getISOWeek(week[0])}
-                        </div>
-                        {week.map((day, dayIdx) => {
-                          const isCurrentMonth = isSameMonth(day, currentDate);
-                          const isToday = isSameDay(day, new Date());
-                          const isWeekend = dayIdx >= 5;
-                          let bgClass = theme.bgCell;
-                          if (!isCurrentMonth) bgClass = theme.bgCellAlt;
-                          else if (isToday) bgClass = theme.bgCellToday;
-                          else if (isWeekend) bgClass = theme.bgCellWeekend;
-
-                          return (
-                            <div
-                              key={day.toISOString()}
-                              onClick={() => openNewEventModal(day)}
-                              className={`border-r ${theme.border} cursor-pointer ${bgClass}`}
-                            />
-                          );
-                        })}
-                      </div>
-
-                      {/* Foreground Layer */}
-                      <div className="relative grid grid-cols-[40px_1fr_1fr_1fr_1fr_1fr_1fr_1fr] auto-rows-min gap-y-1 pb-2 pointer-events-none z-10" style={{ gridAutoRows: 'minmax(36px, auto)' }}>
-                        <div className="col-start-1 row-start-1 h-8"></div>
-                        {week.map((day, dayIdx) => {
-                          const isCurrentMonth = isSameMonth(day, currentDate);
-                          const isToday = isSameDay(day, new Date());
-                          const isWeekend = dayIdx >= 5;
-
-                          return (
-                            <div key={`date-${day.toISOString()}`} className="col-start-auto row-start-1 h-8 p-1 flex justify-between items-start pointer-events-auto" onClick={() => openNewEventModal(day)}>
-                              <div className="flex items-center">
-                                <span className={`text-sm flex items-center justify-center font-bold ${isToday ? 'text-white w-7 h-7 rounded-full' : (isWeekend ? theme.textFaint : theme.textMain)}`} style={{ backgroundColor: isToday ? theme.accent : 'transparent' }}>
-                                  {format(day, 'd')}
-                                </span>
-                                {day.getDate() === 1 && <span className={`text-xs ml-1 font-bold ${theme.textMuted}`}>{format(day, 'MMM', {locale: de})}</span>}
-                              </div>
-                            </div>
-                          );
-                        })}
-
-                        {slotted.map(se => (
-                          <div
-                            key={se.event.id}
-                            className="relative pointer-events-auto mx-1 rounded-sm border border-black/10 px-1.5 py-1 text-xs cursor-pointer flex flex-col justify-center leading-tight overflow-hidden"
-                            style={{
-                              ...getEventCardStyle(se.event),
-                              gridColumnStart: se.colStart,
-                              gridColumnEnd: `span ${se.colSpan}`,
-                              gridRowStart: se.rowStart
-                            }}
-                            onClick={(e) => openEditEventModal(se.event, e)}
-                            title={`${se.event.title} (${getEventCourseName(se.event)})${se.event.startTime ? ` [${se.event.startTime}${se.event.endTime ? `-${se.event.endTime}` : ''}]` : ''}`}
-                          >
-                            <CompletionMark completed={se.event.completed} />
-                            <div className="flex items-baseline justify-between gap-1.5 w-full overflow-hidden">
-                              <span className="font-bold truncate text-[13px]">{se.event.title}</span>
-                              {se.event.startTime && (
-                                <span className="text-[11px] font-semibold shrink-0 opacity-95">
-                                  {se.event.startTime}{se.event.endTime ? `–${se.event.endTime}` : ''}
-                                </span>
-                              )}
-                            </div>
-                            <span className="opacity-90 text-[10px] truncate w-full">
-                              {getEventCourseName(se.event)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+            )}
+          </div>
+          </div>
+          <PageLegalFooter themeMode={isDark ? 'dark' : 'light'} className="mobile-only" />
         </div>
       </div>
+
+      {calendarSwipe.state.phase !== 'idle' && calendarSwipe.peekStyle && (() => {
+        const direction = calendarSwipe.state.direction;
+        const strong = calendarSwipe.state.armed || calendarSwipe.state.phase === 'leave' || calendarSwipe.state.phase === 'enter';
+        return (
+          <div
+            className={`cal-swipe-peek ${direction === -1 ? 'is-prev' : 'is-next'}${strong ? ' is-armed' : ''}`}
+            style={calendarSwipe.peekStyle}
+            aria-hidden="true"
+          >
+            {direction === -1 ? <ChevronLeft aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            <span>{calendarSwipeLabel(direction)}</span>
+          </div>
+        );
+      })()}
 
       <InfoModal isOpen={requiredInfoOpen} required onClose={() => { if (infoAcknowledged) setRequiredInfoOpen(false); }} themeMode={preferences.themeMode || 'system'} onAcknowledge={async () => {
         await saveUserSettings(user.username, { infoAcknowledged: true });
@@ -988,7 +1020,7 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
           event={editingEvent}
           completed={rawEvents.find(item => item.id === editingEvent?.id)?.completed || false}
           onCompletionChange={editingEvent ? completed => handleCompletionChange(editingEvent.id, completed) : undefined}
-          userCourses={user.courses}
+          userCourses={adminMode ? allCourses.map(course => course.id) : user.courses}
           allCourses={allCourses}
           categories={categories}
           username={user.username}
@@ -1005,30 +1037,59 @@ export default function CalendarView({ user, onUpdatePreferences, isInitialSetup
       {isSettingsOpen && (
         <SettingsModal
           isOpen={isSettingsOpen}
-          onClose={() => setIsSettingsOpen(false)}
+          display="page"
+          onClose={() => navigate(`${accountBaseUrl}/calendar`)}
+          onLogout={onLogout}
+          onStartTour={onStartTour}
           preferences={{ ...preferences, darkMode: isDark }}
           hasPin={user.hasPin}
           initialCourses={user.courses}
           allCourses={allCourses}
           categories={categories}
-          defaultTab={forcePinChange ? 'allgemein' : isInitialSetup ? 'kurse' : 'allgemein'}
+          defaultTab={forcePinChange ? 'allgemein' : isInitialSetup ? 'kurse' : 'vp'}
           forcePinChange={forcePinChange}
           onSave={onUpdatePreferences}
+          onThemeModeChange={setThemeMode}
+          onAccentColorChange={setAccentColor}
           username={user.username}
+          className={user.className}
+          vpOnly={vpOnly}
+          features={features}
           onCategoriesChanged={async () => { await Promise.all([loadCategories(), loadEvents()]); }}
         />
       )}
 
-      {isAdminOpen && (
+      {page === 'admin' && !isAdmin && (
+        <section className="account-page-status" role="alert">
+          <h1>Kein Zugriff</h1>
+          <p>Für die Administration ist ein Administratorkonto erforderlich.</p>
+          <button type="button" onClick={() => navigate(`${accountBaseUrl}/settings`)}>Zurück zu den Einstellungen</button>
+        </section>
+      )}
+      {isAdminOpen && isAdmin && (
         <AdminModal
           isOpen={isAdminOpen}
+          display="page"
+          isAdminMode={adminMode}
           onClose={() => {
-            setIsAdminOpen(false);
+            navigate(`${accountBaseUrl}/settings`);
             loadCourses();
             loadCategories();
+            void loadAdminMode();
           }}
           username={user.username}
           preferences={{ ...preferences, darkMode: isDark }}
+          onAdminModeEnabled={(expiresAt) => {
+            setAdminMode(true);
+            setAdminModeExpiresAt(expiresAt);
+          }}
+          onAdminModeExit={async () => {
+            await exitAdminMode();
+            setAdminMode(false);
+            setAdminModeExpiresAt(null);
+            window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+            navigate(`${accountBaseUrl}/settings`);
+          }}
         />
       )}
     </div>

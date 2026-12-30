@@ -3,7 +3,7 @@ import test from 'node:test';
 import mysql from 'mysql2/promise';
 import { initDatabase, isDbConnected, closeDatabase, dbCleanupExpiredLoginAttempts, dbGetUser, dbSaveUser, dbSetRequiredPin, dbCreateEvent, dbUpdateEvent, dbGetEvents, dbDeleteEvent, verifyPin } from '../server/db';
 
-test('MariaDB PIN setup and event editor migration', { skip: process.env.CAL11_SQL_INTEGRATION !== '1' }, async () => {
+test('MariaDB PIN setup and event editor migration', { skip: process.env.CALLE_SQL_INTEGRATION !== '1' }, async () => {
   // Only the explicitly isolated regression database is permitted.
   assert.equal(process.env.DB_NAME, 'regression');
   assert.equal(process.env.DB_HOST, 'database');

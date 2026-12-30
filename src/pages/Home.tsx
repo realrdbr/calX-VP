@@ -1,22 +1,35 @@
-import { useState, FormEvent, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { checkUser, registerUser, loginUser, fetchCurrentSession, fetchLoginLockSeconds } from '../lib/api';
+import { useState, FormEvent, useEffect, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { checkUser, registerUser, loginUser, loginVpUser, fetchCurrentSession, fetchLoginLockSeconds } from '../lib/api';
 import { saveStoredSession } from '../lib/auth';
-import { Lock, User, ArrowRight, ChevronLeft, AlertCircle } from 'lucide-react';
-import AuthFooter from '../components/AuthFooter';
+import { getAccountDestination } from '../lib/accountNavigation';
+import { ArrowRight, Eye, EyeOff, User, Lock } from 'lucide-react';
 import LoginLockNotice from '../components/LoginLockNotice';
-import { VERTRETUNGSPLAN_URL } from '../lib/externalLinks';
+import CalleLogo from '../components/CalleLogo';
+import LegalLinks from '../components/LegalLinks';
+import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+import type { UserFeatures } from '../types';
 
 export default function Home() {
-  const [name, setName] = useState('');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const initialQuery = new URLSearchParams(location.search);
+  const requestedPath = initialQuery.get('next');
+  const requestedUsername = initialQuery.get('username')?.trim().toLocaleLowerCase() ?? '';
+  const [name, setName] = useState(initialQuery.get('username') ?? '');
   const [pin, setPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
+  const [vpOnly, setVpOnly] = useState(false);
   const [error, setError] = useState('');
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [loading, setLoading] = useState(false);
   const [lockUntil, setLockUntil] = useState<number | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
+  const pinSubmission = useRef(false);
+  const vpOnlyRef = useRef(false);
   const lockSeconds = lockUntil === null ? 0 : Math.max(0, Math.ceil((lockUntil - clockNow) / 1000));
-  const navigate = useNavigate();
+  const [shakePill, setShakePill] = useState(false);
+  const [shakePin, setShakePin] = useState(false);
 
   const startLockCountdown = (seconds: number) => {
     setClockNow(Date.now());
@@ -32,16 +45,11 @@ export default function Home() {
           if (remaining > 0) startLockCountdown(remaining);
           else setLockUntil(null);
         }
-      } catch {
-        // The login route remains protected server-side if status lookup fails.
-      }
+      } catch {}
     };
     void refreshLock();
     window.addEventListener('focus', refreshLock);
-    return () => {
-      disposed = true;
-      window.removeEventListener('focus', refreshLock);
-    };
+    return () => { disposed = true; window.removeEventListener('focus', refreshLock); };
   }, []);
 
   useEffect(() => {
@@ -61,22 +69,28 @@ export default function Home() {
       if (checking || disposed) return;
       checking = true;
       try {
-        const session = await fetchCurrentSession();
-        if (!disposed && session?.user?.username) {
-          navigate(`/${session.user.username}`, { replace: true });
+        const session = await fetchCurrentSession() as { user?: { username?: string; status?: string; vpOnly?: boolean; features?: UserFeatures } } | null;
+        if (!disposed && session?.user?.username
+          && (!requestedUsername || session.user.username.toLocaleLowerCase() === requestedUsername)) {
+          navigate(getAccountDestination(session.user.username, requestedPath, session.user.status === 'VP_ONLY' || session.user.vpOnly === true, VERTRETUNGSPLAN_ENABLED, window.location.origin, session.user.features), { replace: true });
+          return;
         }
-      } catch {
-        // Ohne gültige Session bleibt die Anmeldeseite unverändert.
-      } finally {
-        checking = false;
-      }
+        if (requestedUsername) {
+          const vpResponse = await fetch(`/${encodeURIComponent(requestedUsername)}/vp/api/react/session`, { credentials: 'same-origin', cache: 'no-store' });
+          if (vpResponse.ok) {
+            const value = await vpResponse.json() as { user?: { username?: string; vpOnly?: boolean; features?: UserFeatures } };
+            if (!disposed && value.user?.username
+              && value.user.username.toLocaleLowerCase() === requestedUsername) {
+              navigate(getAccountDestination(value.user.username, requestedPath, Boolean(value.user.vpOnly), VERTRETUNGSPLAN_ENABLED, window.location.origin, value.user.features), { replace: true });
+            }
+          }
+        }
+      } catch {} finally { checking = false; }
     };
     void detectLogin();
     const timer = window.setInterval(detectLogin, 3000);
     const onFocus = () => void detectLogin();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void detectLogin();
-    };
+    const onVisibility = () => { if (document.visibilityState === 'visible') void detectLogin(); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
@@ -85,34 +99,47 @@ export default function Home() {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [navigate]);
+  }, [navigate, requestedPath, requestedUsername]);
+
+  const completeLogin = async (username: string, password?: string, accountIsVpOnly?: boolean) => {
+    const isVp = accountIsVpOnly ?? vpOnlyRef.current;
+    const result = isVp
+      ? await loginVpUser(username, password)
+      : await loginUser(username, password) as { user: { username: string; features?: UserFeatures }; sessionToken?: string };
+    saveStoredSession(result.user.username, result.sessionToken);
+    navigate(getAccountDestination(result.user.username, requestedPath, isVp, VERTRETUNGSPLAN_ENABLED, window.location.origin, result.user.features), { replace: true });
+  };
 
   const handleNext = async (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-
+    if (!name.trim()) {
+      setShakePill(true);
+      setTimeout(() => setShakePill(false), 400);
+      return;
+    }
     setError('');
     setLoading(true);
     try {
       const check = await checkUser(name.trim());
       if (check.exists) {
-        if (check.status === 'VP_ONLY') {
-          setError('Dieses Konto ist nur für den Vertretungsplan freigeschaltet.');
-          return;
-        }
         if (check.blocked || check.status === 'BLOCKED') {
           setError('Dieses Konto wurde gesperrt.');
           return;
         }
+        const accountIsVpOnly = check.status === 'VP_ONLY';
+        vpOnlyRef.current = accountIsVpOnly;
+        if (accountIsVpOnly && !VERTRETUNGSPLAN_ENABLED) {
+          setError('Der Vertretungsplan ist momentan nicht verfügbar.');
+          return;
+        }
+        setVpOnly(accountIsVpOnly);
         if (check.requiresPin) {
           setStep(2);
         } else {
-          const res = await loginUser(name.trim());
-          saveStoredSession(res.user.username, res.sessionToken);
-          navigate(`/${res.user.username}`);
+          await completeLogin(name.trim(), undefined, accountIsVpOnly);
         }
       } else {
-        setError('Benutzer nicht gefunden. Kontaktiere einen Admin.');
+        setStep(3);
       }
     } catch (err: any) {
       if (err.retryAfter) {
@@ -131,191 +158,179 @@ export default function Home() {
     setError('');
     setLoading(true);
     try {
-      const res = await registerUser(name.trim(), pin);
+      const res = await registerUser(name.trim(), pin) as { user: { username: string; features?: UserFeatures }; sessionToken?: string };
       saveStoredSession(res.user.username, res.sessionToken);
-      navigate(`/${res.user.username}`);
+      navigate(getAccountDestination(res.user.username, requestedPath, false, VERTRETUNGSPLAN_ENABLED, window.location.origin, res.user.features), { replace: true });
     } catch (err: any) {
       setError(err.message || 'Registrierung fehlgeschlagen');
-    } finally {
-      setLoading(false);
-    }
+    } finally { setLoading(false); }
   };
 
-  const handleLoginWithPin = async (e: FormEvent) => {
-    e.preventDefault();
+  const submitPin = async () => {
+    if (pinSubmission.current || pin.length !== 4 || loading || lockSeconds > 0) return;
+    pinSubmission.current = true;
     setError('');
     setLoading(true);
     try {
-      const res = await loginUser(name.trim(), pin);
-      saveStoredSession(res.user.username, res.sessionToken);
-      navigate(`/${res.user.username}`);
+      await completeLogin(name.trim(), pin);
     } catch (err: any) {
       if (err.retryAfter) {
         startLockCountdown(err.retryAfter);
         setError('');
       } else {
         setError(err.message || 'Falscher PIN-Code');
+        setShakePin(true);
+        setTimeout(() => setShakePin(false), 400);
       }
     } finally {
       setLoading(false);
+      pinSubmission.current = false;
     }
   };
 
-  return (
-    <div className="min-h-screen bg-white text-[#0f172a] dark:bg-[#121212] dark:text-[#eeeeee] font-sans flex flex-col items-center w-full">
-      {/* CENTERED LOGIN BLOCK */}
-      <div className="flex-1 max-w-[480px] w-full px-6 py-8 pb-28 flex flex-col justify-center items-center">
-        {/* HEADER */}
-        <header className="mb-6 text-center">
-          <picture>
-            <source media="(prefers-color-scheme: dark)" srcSet="/icons/logo_dark.webp" />
-            <img src="/icons/logo_white.webp" alt="cal11" className="mx-auto mb-5 h-32 w-auto object-contain" />
-          </picture>
-          <h1 className="text-3xl sm:text-[32px] font-extrabold tracking-tight mb-2">
-            Jahrgangskalender
-          </h1>
-        </header>
+  const handleLoginWithPin = (e: FormEvent) => {
+    e.preventDefault();
+    void submitPin();
+  };
 
-        {/* ONE-LINE FORMULAR */}
-        <div className="w-full">
-          {error && lockSeconds <= 0 && (
-            <div className="mb-4 p-3.5 bg-[#fff1f2] dark:bg-[#3f1d24] border border-[#fecdd3] dark:border-[#7f1d3a] text-[#be123c] dark:text-[#fecdd3] text-xs sm:text-sm rounded-xl flex items-center gap-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
+  return (
+    <div className="auth-page">
+      <main className="login-wrapper">
+        <div className="logo-wrap">
+          <CalleLogo className="login-logo" withIntro />
+        </div>
+
+        <h1>Jahrgangskalender</h1>
+
+        <div className={`auth-area ${step === 2 ? 'is-validated' : ''}`}>
+          <form className={`pill-form ${shakePill ? 'shake' : ''}`} onSubmit={handleNext} autoComplete="on">
+            <div className="input-wrap">
+              <User className="w-[18px] h-[18px] shrink-0" />
+              <input
+                type="text"
+                name="username"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setError('');
+                  if (step !== 1) {
+                    setStep(1);
+                    setPin('');
+                    setShowPin(false);
+                    setVpOnly(false);
+                    vpOnlyRef.current = false;
+                  }
+                }}
+                placeholder="Benutzername"
+                aria-label="Dein Benutzername"
+                spellCheck={false}
+                autoComplete="username"
+                required
+                autoFocus
+                disabled={lockSeconds > 0}
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn-go"
+              disabled={loading || lockSeconds > 0 || !name.trim()}
+            >
+              <span>{loading ? '…' : 'Weiter'}</span>
+              <ArrowRight className="w-[16px] h-[16px]" />
+            </button>
+          </form>
+
+          <LoginLockNotice seconds={lockSeconds} />
+
+          {step === 3 && (
+            <div className="password-drawer is-open">
+              <p className="register-hint">Benutzer nicht gefunden. Mit PIN registrieren:</p>
+              <form onSubmit={handleRegister} autoComplete="on">
+                <input type="text" name="username" value={name} readOnly tabIndex={-1} aria-hidden="true" autoComplete="username" className="sr-only" />
+                <div className={`pill-form ${shakePin ? 'shake' : ''}`}>
+                  <div className="input-wrap">
+                    <Lock className="w-[18px] h-[18px] shrink-0" />
+                    <input
+                      type="password"
+                      name="password"
+                      maxLength={4}
+                      inputMode="numeric"
+                      autoComplete="new-password"
+                      value={pin}
+                      onChange={(e) => {
+                        setPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                        setError('');
+                      }}
+                      placeholder="4-stelliger PIN (optional)"
+                      aria-label="4-stelliger PIN (optional)"
+                      autoFocus
+                    />
+                  </div>
+                </div>
+                <button type="submit" disabled={loading} className="btn-login-submit">
+                  <span>{loading ? 'Wird erstellt …' : 'Erstellen'}</span>
+                  <ArrowRight className="w-[16px] h-[16px]" />
+                </button>
+                <button type="button" className="btn-back" onClick={() => { setStep(1); setPin(''); setError(''); }}>
+                  ← Zurück
+                </button>
+              </form>
             </div>
           )}
 
-          {step === 1 ? (
-            <form onSubmit={handleNext} className="w-full space-y-3">
-              <div className="w-full bg-white dark:bg-[#1e1e1e] border-[1.5px] border-[#cbd5e1] dark:border-[#444] focus-within:border-[#e91e63] rounded-xl p-1.5 pl-3.5 flex items-center shadow-none transition-colors h-[52px]">
-                <div className="text-[#94a3b8] mr-2.5 shrink-0 flex items-center">
-                  <User className="w-[18px] h-[18px]" />
-                </div>
-                <input
-                  type="text"
-                  id="name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="z.B. SophiaM"
-                  aria-label="Dein Benutzername"
-                  spellCheck={false}
-                  autoComplete="username"
-                  required
-                  autoFocus
-                  disabled={lockSeconds > 0}
-                  className="flex-1 border-none bg-transparent text-sm sm:text-[15px] font-medium outline-none min-w-0 placeholder:text-[#94a3b8]"
-                />
-                <button
-                  type="submit"
-                  disabled={loading || lockSeconds > 0 || !name.trim()}
-                  className="bg-[#e91e63] hover:bg-[#d81b60] text-white border-none rounded-lg py-2.5 px-4 text-sm font-bold cursor-pointer flex items-center gap-1.5 shrink-0 shadow-none transition-colors disabled:opacity-60"
-                >
-                  <span>{loading ? '...' : 'Weiter'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-              <LoginLockNotice seconds={lockSeconds} />
-            </form>
-          ) : step === 2 ? (
-            <form onSubmit={handleLoginWithPin} className="w-full space-y-3">
-              <div className="w-full bg-white dark:bg-[#1e1e1e] border-[1.5px] border-[#cbd5e1] dark:border-[#444] focus-within:border-[#e91e63] rounded-xl p-1.5 pl-3.5 flex items-center shadow-none transition-colors h-[52px]">
-                <div className="text-[#94a3b8] mr-2.5 shrink-0 flex items-center">
-                  <Lock className="w-[18px] h-[18px]" />
-                </div>
-                <input
-                  type="password"
-                  id="pin"
-                  maxLength={4}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder={`PIN für ${name}`}
-                  aria-label="Dein 4-stelliger PIN"
-                  required
-                  autoFocus
-                  disabled={lockSeconds > 0}
-                  className="flex-1 border-none bg-transparent text-sm sm:text-[15px] font-medium outline-none min-w-0 placeholder:text-[#94a3b8] tracking-widest"
-                />
-                <button
-                  type="submit"
-                  disabled={loading || lockSeconds > 0 || pin.length < 4}
-                  className="bg-[#e91e63] hover:bg-[#d81b60] text-white border-none rounded-lg py-2.5 px-4 text-sm font-bold cursor-pointer flex items-center gap-1.5 shrink-0 shadow-none transition-colors disabled:opacity-60"
-                >
-                  <span>{loading ? '...' : 'Entsperren'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-              <LoginLockNotice seconds={lockSeconds} />
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStep(1);
-                    setPin('');
-                    setError('');
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#64748b] dark:text-[#aaa] hover:text-[#e91e63] transition-colors py-1 cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>Anderer Benutzer</span>
-                </button>
-              </div>
-            </form>
-          ) : (
-            <form onSubmit={handleRegister} className="w-full space-y-3">
-              <div className="w-full bg-white dark:bg-[#1e1e1e] border-[1.5px] border-[#cbd5e1] dark:border-[#444] focus-within:border-[#e91e63] rounded-xl p-1.5 pl-3.5 flex items-center shadow-none transition-colors h-[52px]">
-                <div className="text-[#94a3b8] mr-2.5 shrink-0 flex items-center">
-                  <Lock className="w-[18px] h-[18px]" />
-                </div>
-                <input
-                  type="password"
-                  id="pin"
-                  maxLength={4}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder="4-stelliger PIN (optional)"
-                  aria-label="4-stelliger PIN (optional)"
-                  autoFocus
-                  className="flex-1 border-none bg-transparent text-sm sm:text-[15px] font-medium text-[#0f172a] outline-none min-w-0 placeholder:text-[#94a3b8] tracking-widest"
-                />
+          <div className={`password-drawer ${step === 2 ? 'is-open' : ''}`}>
+            <form onSubmit={handleLoginWithPin} autoComplete="on">
+              <input type="text" name="username" value={name} readOnly tabIndex={-1} aria-hidden="true" autoComplete="username" className="sr-only" />
+              <div className={`pill-form ${shakePin ? 'shake' : ''}`}>
+                <div className="input-wrap">
+                  <Lock className="w-[18px] h-[18px] shrink-0" />
+                  <input
+                    type={showPin ? 'text' : 'password'}
+                    name="password"
+                    maxLength={4}
+                    inputMode="numeric"
+                    autoComplete="current-password"
+                    value={pin}
+                    onChange={(e) => {
+                      setPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                      setError('');
+                    }}
+                    placeholder={`PIN für ${name}`}
+                    aria-label="Dein 4-stelliger PIN"
+                    required
+                    autoFocus
+                    disabled={lockSeconds > 0}
+                  />
                   <button
-                  type="submit"
-                  disabled={loading || (pin.length > 0 && pin.length < 4)}
-                    className="bg-[#e91e63] hover:bg-[#d81b60] text-white border-none rounded-lg py-2.5 px-4 text-sm font-bold cursor-pointer flex items-center gap-1.5 shrink-0 shadow-none transition-colors disabled:opacity-60"
-                >
-                  <span>{loading ? '...' : 'Erstellen'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+                    type="button"
+                    className="toggle-eye"
+                    aria-label={showPin ? 'PIN verbergen' : 'PIN anzeigen'}
+                    onClick={() => setShowPin(v => !v)}
+                  >
+                    {showPin ? <EyeOff className="w-[17px] h-[17px]" /> : <Eye className="w-[17px] h-[17px]" />}
+                  </button>
+                </div>
               </div>
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStep(1);
-                    setPin('');
-                    setError('');
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-500 hover:text-teal-700 transition-colors py-1 cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>Zurück</span>
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={loading || lockSeconds > 0 || pin.length < 4}
+                className="btn-login-submit"
+              >
+                <span>{loading ? 'Wird geprüft …' : 'Anmelden'}</span>
+                <ArrowRight className="w-[16px] h-[16px]" />
+              </button>
             </form>
-          )}
-
-          <div className="mt-4 text-center">
-            <a
-              href={VERTRETUNGSPLAN_URL}
-              className="inline-flex items-center rounded-lg border border-[#cbd5e1] dark:border-[#444] px-3 py-2 text-xs font-semibold hover:border-[#e91e63] hover:text-[#e91e63] transition-colors"
-            >
-              Zum Vertretungsplan
-            </a>
           </div>
-        </div>
-      </div>
 
-      {/* SCHLICHTE FUßZEILE ÜBER DIE GESAMTE BREITE */}
-      <AuthFooter />
+          {error && lockSeconds <= 0 && (
+            <div className="status-msg visible error" role="alert">{error}</div>
+          )}
+        </div>
+      </main>
+
+      <footer className="site-footer">
+        <LegalLinks />
+      </footer>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import InfoModal from './InfoModal';
 
 export default function LegalLinks({ themeMode = 'system', className = '' }: { themeMode?: 'light' | 'dark' | 'system'; className?: string }) {
@@ -6,9 +7,13 @@ export default function LegalLinks({ themeMode = 'system', className = '' }: { t
   return <>
     <nav aria-label="Informationen und Rechtliches" className={`legal-links ${className}`}>
       <button type="button" className="legal-link" onClick={() => setInfoOpen(true)}>Info</button>
-      <a className="legal-link" href="/datenschutz">Datenschutzerklärung</a>
-      <a className="legal-link" href="/impressum">Impressum</a>
+      <Link className="legal-link" to="/datenschutz">Datenschutzerklärung</Link>
+      <Link className="legal-link" to="/impressum">Impressum</Link>
     </nav>
-    <InfoModal isOpen={infoOpen} onClose={() => setInfoOpen(false)} themeMode={themeMode} />
+    <InfoModal
+      isOpen={infoOpen}
+      onClose={() => setInfoOpen(false)}
+      themeMode={themeMode}
+    />
   </>;
 }

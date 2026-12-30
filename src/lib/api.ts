@@ -1,4 +1,67 @@
-export const API_URL = '';
+import { normalizeUsernameRoute } from '../../server/usernameRoute';
+import type { UserFeatureKey, UserFeatures } from '../types';
+
+const calendarEventsCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
+const calendarCategoriesCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
+const CALENDAR_EVENTS_CACHE_MS = 20_000;
+const CALENDAR_CATEGORIES_CACHE_MS = 60_000;
+const CALENDAR_EVENTS_STORAGE_PREFIX = 'calle.calendar.events.v1:';
+const CALENDAR_EVENTS_STORED_DISPLAY_MS = 30 * 60 * 1000;
+const CURRENT_SESSION_CACHE_MS = 5000;
+let currentSessionCache: { at: number; value: unknown } | null = null;
+
+export function invalidateCurrentSessionCache(): void {
+  currentSessionCache = null;
+}
+
+function readStoredCalendarEvents(url: string): { at: number; etag?: string; value: unknown } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(CALENDAR_EVENTS_STORAGE_PREFIX + url);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const entry = parsed as Record<string, unknown>;
+    if (typeof entry.at !== 'number' || !Array.isArray(entry.value)) return null;
+    if (Date.now() - entry.at > CALENDAR_EVENTS_STORED_DISPLAY_MS) {
+      window.sessionStorage.removeItem(CALENDAR_EVENTS_STORAGE_PREFIX + url);
+      return null;
+    }
+    return { at: entry.at, etag: typeof entry.etag === 'string' ? entry.etag : undefined, value: entry.value };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredCalendarEvents(url: string, entry: { at: number; etag?: string; value: unknown }): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(CALENDAR_EVENTS_STORAGE_PREFIX + url, JSON.stringify(entry));
+  } catch {
+    // Storage unavailable or full: the in-memory cache still works.
+  }
+}
+
+function removeStoredCalendarEvents(url: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(CALENDAR_EVENTS_STORAGE_PREFIX + url);
+  } catch {
+    // Storage unavailable.
+  }
+}
+
+export function getApiUrl(pathname = typeof window === 'undefined' ? '/' : window.location.pathname): string {
+  const calendarRoute = normalizeUsernameRoute(pathname, 'calendar');
+  if (calendarRoute) return calendarRoute.prefix;
+  const vpRoute = normalizeUsernameRoute(pathname, 'vp');
+  if (vpRoute) return `/${encodeURIComponent(vpRoute.username)}/calendar`;
+  const accountRoute = /^\/([^/]+)\/(?:settings|admin|notes|converter|background|background-remover|hintergrund)(?:\/|$)/.exec(pathname);
+  if (accountRoute) {
+    return normalizeUsernameRoute(`/${accountRoute[1]}/calendar`, 'calendar')?.prefix ?? '';
+  }
+  return '';
+}
 
 export class ApiError extends Error {
   retryAfter?: number;
@@ -29,7 +92,9 @@ async function readError(res: Response, fallback: string) {
 }
 
 export async function checkUser(username?: string) {
-  const url = username ? `${API_URL}/api/check?username=${encodeURIComponent(username)}` : `${API_URL}/api/check`;
+  const accountPath = getApiUrl();
+  const base = `${accountPath}/api`;
+  const url = username ? `${base}/check?username=${encodeURIComponent(username)}` : `${base}/check`;
   const res = await fetch(url, { headers: getHeaders() });
   if (!res.ok) {
     const error = await res.json().catch(() => ({}));
@@ -40,20 +105,25 @@ export async function checkUser(username?: string) {
 }
 
 export async function fetchLoginLockSeconds(): Promise<number> {
-  const res = await fetch(`${API_URL}/api/login-lock`, { headers: getHeaders(), cache: 'no-store' });
+  const res = await fetch(`${getApiUrl()}/api/login-lock`, { headers: getHeaders(), cache: 'no-store' });
   if (!res.ok) return 0;
   const data = await res.json().catch(() => ({}));
   return Math.max(0, Number(data.retryAfter) || 0);
 }
 
 export async function fetchCurrentSession() {
-  const res = await fetch(`${API_URL}/api/session`, { headers: getHeaders(), credentials: 'same-origin' });
+  if (currentSessionCache && Date.now() - currentSessionCache.at < CURRENT_SESSION_CACHE_MS) {
+    return currentSessionCache.value;
+  }
+  const res = await fetch(`${getApiUrl()}/api/session`, { headers: getHeaders(), credentials: 'same-origin' });
   if (!res.ok) return null;
-  return res.json();
+  const value = await res.json();
+  currentSessionCache = { at: Date.now(), value };
+  return value;
 }
 
 export async function hasActiveSession(): Promise<boolean> {
-  const res = await fetch(`${API_URL}/api/session`, {
+  const res = await fetch(`${getApiUrl()}/api/session`, {
     headers: getHeaders(), credentials: 'same-origin', cache: 'no-store'
   });
   if (res.ok) return true;
@@ -62,17 +132,24 @@ export async function hasActiveSession(): Promise<boolean> {
 }
 
 export async function logoutSession() {
-  await fetch(`${API_URL}/api/logout`, { method: 'POST', headers: getHeaders(), credentials: 'same-origin' });
+  invalidateCurrentSessionCache();
+  await fetch(`${getApiUrl()}/api/logout`, { method: 'POST', headers: getHeaders(), credentials: 'same-origin' });
 }
 
 export async function acknowledgeInfo() {
-  const res = await fetch(`${API_URL}/api/info/acknowledge`, { method: 'POST', headers: getHeaders(), credentials: 'same-origin' });
+  const res = await fetch(`${getApiUrl()}/api/info/acknowledge`, { method: 'POST', headers: getHeaders(), credentials: 'same-origin' });
   if (!res.ok) throw new Error(await readError(res, 'Info-Bestätigung konnte nicht gespeichert werden.'));
   return res.json();
 }
 
+export async function markOnboardingDone() {
+  const res = await fetch(`${getApiUrl()}/api/onboarding/done`, { method: 'POST', headers: getHeaders(), credentials: 'same-origin' });
+  if (!res.ok) throw new Error(await readError(res, 'Einführung konnte nicht gespeichert werden.'));
+  return res.json();
+}
+
 export async function registerUser(username: string, pin?: string) {
-  const res = await fetch(`${API_URL}/api/register`, {
+  const res = await fetch(`${getApiUrl()}/api/register`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify({ username, pin }),
@@ -86,7 +163,7 @@ export async function registerUser(username: string, pin?: string) {
 }
 
 export async function loginUser(username: string, pin?: string) {
-  const res = await fetch(`${API_URL}/api/login`, {
+  const res = await fetch(`${getApiUrl()}/api/login`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify({ username, pin }),
@@ -97,11 +174,29 @@ export async function loginUser(username: string, pin?: string) {
     throw new ApiError(error.error || 'Login failed', retryAfter);
   }
   const data = await res.json();
+  invalidateCurrentSessionCache();
   return data;
 }
 
+export async function loginVpUser(username: string, pin?: string) {
+  const body = new URLSearchParams({ username, pin: pin ?? '' });
+  const res = await fetch(`/${encodeURIComponent(username)}/vp/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    credentials: 'same-origin',
+    body,
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    const retryAfter = Number(error.retryAfter || res.headers.get('Retry-After')) || undefined;
+    throw new ApiError(error.error || 'Anmeldung am Vertretungsplan fehlgeschlagen', retryAfter);
+  }
+  invalidateCurrentSessionCache();
+  return res.json() as Promise<{ user: { username: string; features?: UserFeatures }; sessionToken?: string }>;
+}
+
 export async function loginWithSessionToken(username: string, sessionToken: string) {
-  const res = await fetch(`${API_URL}/api/login`, {
+  const res = await fetch(`${getApiUrl()}/api/login`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify({ username, sessionToken }),
@@ -111,17 +206,18 @@ export async function loginWithSessionToken(username: string, sessionToken: stri
     throw new Error(error.error || 'Session ungültig');
   }
   const data = await res.json();
+  invalidateCurrentSessionCache();
   return data;
 }
 
 export async function fetchUser(username: string) {
-  const res = await fetch(`${API_URL}/api/users/${username}`, { headers: getHeaders() });
+  const res = await fetch(`${getApiUrl()}/api/users/${username}`, { headers: getHeaders() });
   if (!res.ok) throw new Error('User not found');
   return res.json();
 }
 
 export async function saveUserSettings(username: string, data: any) {
-  const res = await fetch(`${API_URL}/api/users/${username}`, {
+  const res = await fetch(`${getApiUrl()}/api/users/${username}`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify(data),
@@ -134,7 +230,7 @@ export async function saveUserSettings(username: string, data: any) {
 }
 
 export async function uploadFile(filename: string, mimeType: string, data: string, privateAttachment = false) {
-  const res = await fetch(`${API_URL}/api/upload`, {
+  const res = await fetch(`${getApiUrl()}/api/upload`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify({ filename, mimeType, data, privateAttachment }),
@@ -146,24 +242,86 @@ export async function uploadFile(filename: string, mimeType: string, data: strin
   return res.json();
 }
 
+export function getCachedCalendarEvents(): unknown[] | null {
+  const url = `${getApiUrl()}/api/events`;
+  const memory = calendarEventsCache.get(url);
+  if (memory?.value !== undefined) return memory.value as unknown[];
+  const stored = readStoredCalendarEvents(url);
+  if (!stored) return null;
+  calendarEventsCache.set(url, { value: stored.value, savedAt: stored.at });
+  return stored.value as unknown[];
+}
+
 export async function fetchEvents() {
-  const res = await fetch(`${API_URL}/api/events`, { headers: getHeaders() });
-  if (!res.ok) throw new Error((await res.json()).error || 'Termine konnten nicht geladen werden.');
-  return res.json();
+  const url = `${getApiUrl()}/api/events`;
+  const cached = calendarEventsCache.get(url);
+  if (cached?.value !== undefined && Date.now() - cached.savedAt < CALENDAR_EVENTS_CACHE_MS) return cached.value;
+  if (cached?.pending) return cached.pending;
+  const stored = cached?.value === undefined ? readStoredCalendarEvents(url) : null;
+  const entry = cached ?? { savedAt: 0 };
+  const pending = (async () => {
+    try {
+      const headers: Record<string, string> = { ...getHeaders() };
+      if (stored?.etag) headers['If-None-Match'] = stored.etag;
+      const res = await fetch(url, { headers });
+      if (res.status === 304 && stored) {
+        writeStoredCalendarEvents(url, { at: Date.now(), etag: stored.etag, value: stored.value });
+        return stored.value;
+      }
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(error.error || 'Termine konnten nicht geladen werden.');
+      }
+      const value = await res.json();
+      writeStoredCalendarEvents(url, { at: Date.now(), etag: res.headers.get('ETag') ?? undefined, value });
+      return value;
+    } catch (error) {
+      if (stored) return stored.value;
+      throw error;
+    }
+  })();
+  entry.pending = pending;
+  calendarEventsCache.set(url, entry);
+  try {
+    const value = await pending;
+    if (entry.pending === pending) {
+      entry.value = value;
+      entry.savedAt = Date.now();
+      delete entry.pending;
+    }
+    while (calendarEventsCache.size > 8) calendarEventsCache.delete(calendarEventsCache.keys().next().value!);
+    return value;
+  } catch (error) {
+    if (entry.pending === pending) calendarEventsCache.delete(url);
+    throw error;
+  }
+}
+
+export function hasFreshCalendarEventsCache(): boolean {
+  const entry = calendarEventsCache.get(`${getApiUrl()}/api/events`);
+  return entry?.value !== undefined && Date.now() - entry.savedAt < CALENDAR_EVENTS_CACHE_MS;
+}
+
+export function invalidateCalendarEventsCache(): void {
+  const url = `${getApiUrl()}/api/events`;
+  calendarEventsCache.delete(url);
+  removeStoredCalendarEvents(url);
 }
 
 export async function createEvent(eventData: any) {
-  const res = await fetch(`${API_URL}/api/events`, {
+  const res = await fetch(`${getApiUrl()}/api/events`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify(eventData),
   });
   if (!res.ok) throw new Error((await res.json()).error || 'Termin konnte nicht erstellt werden.');
-  return res.json();
+  const result = await res.json();
+  invalidateCalendarEventsCache();
+  return result;
 }
 
 export async function updateEvent(id: string, eventData: any) {
-  const res = await fetch(`${API_URL}/api/events/${id}`, {
+  const res = await fetch(`${getApiUrl()}/api/events/${id}`, {
     method: 'PUT',
     headers: getHeaders(),
     body: JSON.stringify(eventData),
@@ -173,36 +331,30 @@ export async function updateEvent(id: string, eventData: any) {
     error.status = res.status;
     throw error;
   }
-  return res.json();
+  const result = await res.json();
+  invalidateCalendarEventsCache();
+  return result;
 }
 
 export async function deleteEvent(id: string) {
-  const res = await fetch(`${API_URL}/api/events/${id}`, {
+  const res = await fetch(`${getApiUrl()}/api/events/${id}`, {
     method: 'DELETE',
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error((await res.json()).error || 'Termin konnte nicht gelöscht werden.');
-  return res.json();
-}
-
-export async function submitFeedback(username: string, text: string) {
-  const res = await fetch(`${API_URL}/api/feedback`, {
-    method: 'POST',
-    headers: getHeaders(),
-    body: JSON.stringify({ username, text }),
-  });
-  if (!res.ok) throw new Error('Failed to submit feedback');
-  return res.json();
+  const result = await res.json();
+  invalidateCalendarEventsCache();
+  return result;
 }
 
 export async function fetchCourses() {
-  const res = await fetch(`${API_URL}/api/courses`, { headers: getHeaders() });
+  const res = await fetch(`${getApiUrl()}/api/courses`, { headers: getHeaders() });
   return res.json();
 }
 
 export async function saveCourse(courseData: { id?: string; name: string; teacher: string; type: 'LK' | 'GK' | 'AG' }, adminToken?: string) {
   if (courseData.id) {
-    const res = await fetch(`${API_URL}/api/courses/${courseData.id}`, {
+    const res = await fetch(`${getApiUrl()}/api/courses/${courseData.id}`, {
       method: 'PUT',
       headers: getHeaders(adminToken),
       credentials: adminToken ? 'same-origin' : undefined,
@@ -211,7 +363,7 @@ export async function saveCourse(courseData: { id?: string; name: string; teache
     if (!res.ok) throw new Error(await readError(res, 'Kurs konnte nicht gespeichert werden.'));
     return res.json();
   }
-  const res = await fetch(`${API_URL}/api/courses`, {
+  const res = await fetch(`${getApiUrl()}/api/courses`, {
     method: 'POST',
     headers: getHeaders(adminToken),
     credentials: adminToken ? 'same-origin' : undefined,
@@ -222,7 +374,7 @@ export async function saveCourse(courseData: { id?: string; name: string; teache
 }
 
 export async function reorderCourses(courseIds: string[], adminToken?: string) {
-  const res = await fetch(`${API_URL}/api/courses/reorder`, {
+  const res = await fetch(`${getApiUrl()}/api/courses/reorder`, {
     method: 'PUT',
     headers: getHeaders(adminToken),
     credentials: adminToken ? 'same-origin' : undefined,
@@ -233,7 +385,7 @@ export async function reorderCourses(courseIds: string[], adminToken?: string) {
 }
 
 export async function deleteCourse(id: string, adminToken?: string) {
-  const res = await fetch(`${API_URL}/api/courses/${id}`, {
+  const res = await fetch(`${getApiUrl()}/api/courses/${id}`, {
     method: 'DELETE',
     headers: getHeaders(adminToken),
     credentials: adminToken ? 'same-origin' : undefined,
@@ -243,7 +395,7 @@ export async function deleteCourse(id: string, adminToken?: string) {
 }
 
 export async function resetCoursesToDefaults() {
-  const res = await fetch(`${API_URL}/api/courses/reset-defaults`, {
+  const res = await fetch(`${getApiUrl()}/api/courses/reset-defaults`, {
     method: 'POST',
     headers: getHeaders(),
   });
@@ -255,12 +407,12 @@ export async function resetCoursesToDefaults() {
 }
 
 export async function fetchAdmins() {
-  const res = await fetch(`${API_URL}/api/admins`, { headers: getHeaders() });
+  const res = await fetch(`${getApiUrl()}/api/admins`, { headers: getHeaders() });
   return res.json();
 }
 
 export async function addAdmin(username: string) {
-  const res = await fetch(`${API_URL}/api/admins`, {
+  const res = await fetch(`${getApiUrl()}/api/admins`, {
     method: 'POST',
     headers: getHeaders(),
     body: JSON.stringify({ username }),
@@ -273,7 +425,7 @@ export async function addAdmin(username: string) {
 }
 
 export async function removeAdmin(username: string) {
-  const res = await fetch(`${API_URL}/api/admins/${username}`, {
+  const res = await fetch(`${getApiUrl()}/api/admins/${username}`, {
     method: 'DELETE',
     headers: getHeaders(),
   });
@@ -285,7 +437,7 @@ export async function removeAdmin(username: string) {
 }
 
 export async function adminElevate(password: string) {
-  const res = await fetch(`${API_URL}/api/admin/elevate`, {
+  const res = await fetch(`${getApiUrl()}/api/admin/elevate`, {
     method: 'POST',
     headers: getHeaders(),
     credentials: 'same-origin',
@@ -293,11 +445,29 @@ export async function adminElevate(password: string) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Admin-Passwort wurde abgelehnt.');
-  return data as { adminToken: string; expiresIn: number };
+  return data as { adminToken: string; expiresIn: number; expiresAt: number };
+}
+
+export async function fetchAdminMode() {
+  const res = await fetch(`${getApiUrl()}/api/admin/mode`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Adminstatus konnte nicht geladen werden.'));
+  return res.json() as Promise<{ active: boolean; expiresAt: number | null }>;
+}
+
+export async function exitAdminMode() {
+  const res = await fetch(`${getApiUrl()}/api/admin/exit`, {
+    method: 'POST',
+    headers: getHeaders(),
+    credentials: 'same-origin',
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Adminmodus konnte nicht beendet werden.'));
 }
 
 export async function adminFetchUsers(adminToken?: string) {
-  const res = await fetch(`${API_URL}/api/admin/users`, {
+  const res = await fetch(`${getApiUrl()}/api/admin/users`, {
     headers: getHeaders(adminToken),
     credentials: 'same-origin',
   });
@@ -306,7 +476,7 @@ export async function adminFetchUsers(adminToken?: string) {
 }
 
 export async function adminUpdateUserStatus(username: string, status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY', adminToken?: string, pin?: string) {
-  const res = await fetch(`${API_URL}/api/admin/users/${username}/status`, {
+  const res = await fetch(`${getApiUrl()}/api/admin/users/${username}/status`, {
     method: 'PUT',
     headers: getHeaders(adminToken),
     credentials: 'same-origin',
@@ -316,19 +486,47 @@ export async function adminUpdateUserStatus(username: string, status: 'ACTIVE' |
   return res.json();
 }
 
-export async function adminAddUser(username: string, pin?: string, adminToken?: string, vpOnly = false, className?: string) {
-  const res = await fetch(`${API_URL}/api/admin/users`, {
+export async function adminAddUser(
+  username: string,
+  pin?: string,
+  adminToken?: string,
+  status: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY' = 'ACTIVE',
+  className?: string,
+  features?: Partial<UserFeatures>,
+) {
+  const res = await fetch(`${getApiUrl()}/api/admin/users`, {
     method: 'POST',
     headers: getHeaders(adminToken),
     credentials: 'same-origin',
-    body: JSON.stringify({ username, pin, vpOnly, className })
+    body: JSON.stringify({ username, pin, status, vpOnly: status === 'VP_ONLY', className, ...(features ? { features } : {}) })
   });
   if (!res.ok) throw new Error(await readError(res, 'Benutzer konnte nicht angelegt werden.'));
-  return res.json();
+  return res.json() as Promise<{ success: boolean; username: string; isTeacher?: boolean; status?: string; features?: UserFeatures }>;
+}
+
+export async function adminUpdateUserFeatures(
+  username: string,
+  features: Partial<Record<UserFeatureKey, boolean>>,
+  adminToken?: string,
+) {
+  const res = await fetch(`${getApiUrl()}/api/admin/users/${encodeURIComponent(username)}/features`, {
+    method: 'PUT',
+    headers: getHeaders(adminToken),
+    credentials: 'same-origin',
+    body: JSON.stringify({ features }),
+  });
+  if (!res.ok) throw new Error(await readError(res, 'Features konnten nicht gespeichert werden.'));
+  return res.json() as Promise<{
+    success: boolean;
+    username: string;
+    features: UserFeatures;
+    status?: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'VP_ONLY';
+    vpOnly?: boolean;
+  }>;
 }
 
 export async function adminDeleteUser(username: string, adminToken?: string) {
-  const res = await fetch(`${API_URL}/api/admin/users/${username}`, {
+  const res = await fetch(`${getApiUrl()}/api/admin/users/${username}`, {
     method: 'DELETE',
     headers: getHeaders(adminToken),
     credentials: 'same-origin',
@@ -338,7 +536,7 @@ export async function adminDeleteUser(username: string, adminToken?: string) {
 }
 
 export async function adminResetUserPin(username: string, adminToken?: string) {
-  const res = await fetch(`${API_URL}/api/admin/users/${username}/reset-pin`, {
+  const res = await fetch(`${getApiUrl()}/api/admin/users/${username}/reset-pin`, {
     method: 'PUT',
     headers: getHeaders(adminToken),
     credentials: 'same-origin',
@@ -348,7 +546,7 @@ export async function adminResetUserPin(username: string, adminToken?: string) {
 }
 
 export async function adminSetUserPin(username: string, pin: string, adminToken?: string) {
-  const res = await fetch(`${API_URL}/api/admin/users/${username}/pin`, {
+  const res = await fetch(`${getApiUrl()}/api/admin/users/${username}/pin`, {
     method: 'PUT',
     headers: getHeaders(adminToken),
     credentials: 'same-origin',
@@ -359,75 +557,113 @@ export async function adminSetUserPin(username: string, pin: string, adminToken?
 }
 
 export async function fetchCategories() {
-  const res = await fetch(`${API_URL}/api/categories`, { headers: getHeaders() });
-  return res.json();
+  const url = `${getApiUrl()}/api/categories`;
+  const cached = calendarCategoriesCache.get(url);
+  if (cached?.value !== undefined && Date.now() - cached.savedAt < CALENDAR_CATEGORIES_CACHE_MS) return cached.value;
+  if (cached?.pending) return cached.pending;
+  const entry = cached ?? { savedAt: 0 };
+  const pending = (async () => {
+    const res = await fetch(url, { headers: getHeaders() });
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.error || 'Kategorien konnten nicht geladen werden.');
+    }
+    return res.json();
+  })();
+  entry.pending = pending;
+  calendarCategoriesCache.set(url, entry);
+  try {
+    const value = await pending;
+    if (entry.pending === pending) {
+      entry.value = value;
+      entry.savedAt = Date.now();
+      delete entry.pending;
+    }
+    while (calendarCategoriesCache.size > 8) calendarCategoriesCache.delete(calendarCategoriesCache.keys().next().value!);
+    return value;
+  } catch (error) {
+    if (entry.pending === pending) calendarCategoriesCache.delete(url);
+    throw error;
+  }
+}
+
+function invalidateCalendarCategoriesCache(): void {
+  calendarCategoriesCache.delete(`${getApiUrl()}/api/categories`);
 }
 
 export async function createPrivateCategory(name: string, color: string) {
-  const res = await fetch(`${API_URL}/api/private-categories`, {
+  const res = await fetch(`${getApiUrl()}/api/private-categories`, {
     method: 'POST', headers: getHeaders(), body: JSON.stringify({ name, color })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Kategorie konnte nicht erstellt werden.');
+  invalidateCalendarCategoriesCache();
   return data;
 }
 
 export async function deletePrivateCategory(id: string) {
-  const res = await fetch(`${API_URL}/api/private-categories/${encodeURIComponent(id)}`, {
+  const res = await fetch(`${getApiUrl()}/api/private-categories/${encodeURIComponent(id)}`, {
     method: 'DELETE', headers: getHeaders()
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Kategorie konnte nicht gelöscht werden.');
+  invalidateCalendarCategoriesCache();
   return data;
 }
 
 export async function saveCategory(category: { id?: string; name: string; color: string; sort_order?: number; locked?: boolean }, adminToken?: string) {
   if (category.id) {
-    const res = await fetch(`${API_URL}/api/categories/${category.id}`, {
+    const res = await fetch(`${getApiUrl()}/api/categories/${category.id}`, {
       method: 'PUT',
       headers: getHeaders(adminToken),
       credentials: adminToken ? 'same-origin' : undefined,
       body: JSON.stringify(category),
     });
     if (!res.ok) throw new Error(await readError(res, 'Kategorie konnte nicht gespeichert werden.'));
+    invalidateCalendarCategoriesCache();
     return res.json();
   }
-  const res = await fetch(`${API_URL}/api/categories`, {
+  const res = await fetch(`${getApiUrl()}/api/categories`, {
     method: 'POST',
     headers: getHeaders(adminToken),
     credentials: adminToken ? 'same-origin' : undefined,
     body: JSON.stringify(category),
   });
   if (!res.ok) throw new Error(await readError(res, 'Kategorie konnte nicht gespeichert werden.'));
+  invalidateCalendarCategoriesCache();
   return res.json();
 }
 
 export async function deleteCategory(id: string, adminToken?: string) {
-  const res = await fetch(`${API_URL}/api/categories/${id}`, {
+  const res = await fetch(`${getApiUrl()}/api/categories/${id}`, {
     method: 'DELETE',
     headers: getHeaders(adminToken),
     credentials: adminToken ? 'same-origin' : undefined,
   });
   if (!res.ok) throw new Error(await readError(res, 'Kategorie konnte nicht gelöscht werden.'));
+  invalidateCalendarCategoriesCache();
   return res.json();
 }
 
 export async function reorderCategories(categoryIds: string[], adminToken?: string) {
-  const res = await fetch(`${API_URL}/api/categories/reorder`, {
+  const res = await fetch(`${getApiUrl()}/api/categories/reorder`, {
     method: 'PUT',
     headers: getHeaders(adminToken),
     credentials: adminToken ? 'same-origin' : undefined,
     body: JSON.stringify({ categoryIds }),
   });
   if (!res.ok) throw new Error(await readError(res, 'Kategorie-Reihenfolge konnte nicht gespeichert werden.'));
+  invalidateCalendarCategoriesCache();
   return res.json();
 }
 
 
 export async function setEventCompleted(id: string, completed: boolean): Promise<{ id: string; completed: boolean }> {
-  const res = await fetch(`${API_URL}/api/events/${encodeURIComponent(id)}/completion`, {
+  const res = await fetch(`${getApiUrl()}/api/events/${encodeURIComponent(id)}/completion`, {
     method: 'PUT', headers: getHeaders(), body: JSON.stringify({ completed }),
   });
   if (!res.ok) throw new Error((await res.json()).error || 'Erledigt-Status konnte nicht gespeichert werden.');
-  return res.json();
+  const result = await res.json();
+  invalidateCalendarEventsCache();
+  return result;
 }

@@ -23,17 +23,38 @@ export interface UserPreferences {
   colorSonstiges: string;
   colorFerien: string;
   categoryColors?: Record<string, string>;
+  courseColors?: Record<string, string>;
   forcePinChange?: boolean;
+  vpBlockMode?: boolean;
+  vpShowTimes?: boolean;
+  onboardingDone?: boolean;
 }
+
+export type UserFeatureKey = 'vp' | 'calendar' | 'notify' | 'notes' | 'converter' | 'background';
+
+export type UserFeatures = Record<UserFeatureKey, boolean>;
+
+export const USER_FEATURE_KEYS: readonly UserFeatureKey[] = ['vp', 'calendar', 'notify', 'notes', 'converter', 'background'];
+
+export const USER_FEATURE_LABELS: Record<UserFeatureKey, string> = {
+  vp: 'Vertretungsplan',
+  calendar: 'Kalender',
+  notify: 'Notify',
+  notes: 'Notizen',
+  converter: 'Dateikonverter',
+  background: 'Hintergrundentferner',
+};
 
 export interface User {
   username: string;
+  className?: string;
   courses: string[];
   hasPin?: boolean;
   preferences: UserPreferences;
   status?: 'ACTIVE' | 'READ_ONLY' | 'BLOCKED' | 'ADMIN' | 'VP_ONLY';
   isAdmin?: boolean;
   infoAcknowledged?: boolean;
+  features?: UserFeatures;
 }
 
 export type EventType = string;

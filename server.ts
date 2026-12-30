@@ -4,11 +4,28 @@ import { permitsPinSetupRequest, requiresPersonalPin } from './server/pinPolicy'
 import legalDefaults from './public/legal-defaults.json';
 import privacySections from './public/privacy.json';
 import { setVisibleEventCompletion } from "./server/eventCompletion";
+import { isAccountReactPageRoute, isSharedVpBootstrapRoute, isVpReactPageRequest, isVpReactPageRoute, normalizeNtfyRoute, normalizeUsernameRoute, prefixRootRelativeUrls } from './server/usernameRoute';
+import { attachLocalProxyUpgrades, createLocalServiceProxy } from './server/localServiceProxy';
+import { registerNotesPadNonOwnerSocket } from './server/notesPadConnections';
+import { registerNotesRoutes, cleanupNotesForDeletedUser, notesGuestTokenFromCookieHeader, notesGuestTokenHash } from './server/notesRoutes';
+import { registerConverterRuntimeRoutes } from './server/converterRuntime';
+import { initNotesSchema, notesGetByPadId, notesGetGuestByTokenHash, notesGetGuestSessionContext, notesGetSessionIdsForUser } from './server/notesStore';
+import { getEtherpadReadOnlyPadId, injectEtherpadSessionCookie, transformEtherpadPadHtml } from './server/etherpad';
+import { CALENDAR_SESSION_COOKIE, VP_SESSION_COOKIE, clearCookieFor, sessionTokensFromCookieHeader } from './server/sessionCookies';
+import {
+  adminModeCookie,
+  adminModeTokenFromCookie,
+  clearAdminModeCookie,
+  clearAdminPlanPresetCookie,
+  createAdminModeToken,
+  verifyAdminModeToken,
+} from './server/adminMode';
 import express from 'express';
 import { uploadDownloads } from './server/uploadDownloads';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { spawn } from 'node:child_process';
 import { createServer as createViteServer } from 'vite';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -19,6 +36,7 @@ import {
   dbSetInfoAcknowledged,
   dbSetVpOnlyInfoAcknowledged,
   dbGetUsers,
+  dbGetVpSubjectKeys,
   dbSaveUser,
   dbSetRequiredPin,
   dbAdminSetUserPin,
@@ -28,6 +46,7 @@ import {
   dbResetUserPin,
   dbCreateVpOnlyUser,
   dbDeleteUser,
+  dbSetUserFeatureOverrides,
   dbGetEvents,
   dbGetCompletedEventIds,
   dbGetPrivateCalendar,
@@ -44,8 +63,9 @@ import {
   dbGetCalendarIpLoginLockRemaining,
   dbCleanupExpiredLoginAttempts,
   dbGetEventById,
-  dbCreateFeedback,
   dbGetCourses,
+  dbGetUserCourseIds,
+  dbSaveVpOnlyCourses,
   dbSaveCourse,
   dbDeleteCourse,
   dbReorderCourses,
@@ -58,6 +78,7 @@ import {
   generateSessionToken,
   verifySessionToken,
   getSessionUsername,
+  getVpOnlySessionUsername,
   deleteSessionToken,
   deleteUserSessions,
   dbGetAdmins,
@@ -65,6 +86,26 @@ import {
   dbAddAdmin,
   dbRemoveAdmin
 } from './server/db';
+import {
+  get_free_rooms_cached,
+  get_free_rooms_for_date,
+  get_free_rooms_from_cache,
+  get_room_plan_for_page,
+  get_week_plans_for_page,
+  warm_free_room_caches_from_disk,
+} from './server/vp/data';
+import { buildFreeRoomDetails, findClassLessonRoomsInPlan, roomCategorySetsFromEnv } from './server/vp/roomCategories';
+import { responseCompression } from './server/responseCompression';
+import { lessonMatchesCourseIds, lessonMatchesSubjectKeys } from './server/vp/subjectFilter';
+import { monday } from './server/vp/date';
+import {
+  allFeaturesEnabled,
+  defaultUserFeatures,
+  featureOverridesFromResolved,
+  parseUserFeaturePatch,
+  resolveUserFeatures,
+  type UserFeatureKey,
+} from './server/userFeatures';
 
 function sanitizeUser(user: any) {
   if (!user) return null;
@@ -77,6 +118,20 @@ function sanitizeUser(user: any) {
 
 function validCalendarDate(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+}
+
+function requestCookieValue(header: string | undefined, name: string): string {
+  for (const part of (header ?? '').split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0 || part.slice(0, index).trim() !== name) continue;
+    const raw = part.slice(index + 1).trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return '';
 }
 
 function eventRetentionCutoff(): string {
@@ -100,6 +155,36 @@ const ADMIN_ELEVATION_MS = 15 * 60 * 1000;
 const ADMIN_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const ADMIN_PASSWORD_LOCK_MS = 30 * 60 * 1000;
 const ADMIN_PASSWORD_MAX_FAILURES = 5;
+type CalendarRequest = express.Request & { calendarPathUsername?: string };
+
+function matchNotesPadRoute(requestUrl: string): { username: string; prefix: string; targetPath: string } | null {
+  const queryIndex = requestUrl.indexOf('?');
+  const pathname = queryIndex < 0 ? requestUrl : requestUrl.slice(0, queryIndex);
+  const query = queryIndex < 0 ? '' : requestUrl.slice(queryIndex);
+  const match = /^\/([^/]+)\/notes\/pad(?=\/|$)/.exec(pathname);
+  if (!match) return null;
+  let username: string;
+  try {
+    username = decodeURIComponent(match[1]!);
+  } catch {
+    return null;
+  }
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]{2,63}$/u.test(username)) return null;
+  const prefix = pathname.slice(0, match[0].length);
+  const remainder = pathname.slice(match[0].length);
+  return { username, prefix, targetPath: `${remainder || '/'}${query}` };
+}
+
+function notesPadIdFromTargetPath(targetPath: string): string | null {
+  const pathOnly = targetPath.split('?', 1)[0] || '';
+  const match = /^\/p\/([^/]+)(?:\/timeslider)?\/?$/.exec(pathOnly);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]!);
+  } catch {
+    return null;
+  }
+}
 
 function adminSecretHash(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
@@ -144,32 +229,324 @@ async function deleteNtfyReader(username: string) {
   await callNtfyProvisioner('delete', { username });
 }
 
+let backgroundRemoverPromise: Promise<any> | null = null;
+
+function createRateLimiter(windowMs: number, max: number, keyFn: (req: express.Request) => string) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits) {
+      if (entry.resetAt <= now) hits.delete(key);
+    }
+  }, Math.min(windowMs, 60000));
+  timer.unref();
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const key = keyFn(req);
+    const now = Date.now();
+    const entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      hits.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (entry.count >= max) {
+      res.status(429).set('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+      return res.json({ error: 'Zu viele Anfragen. Bitte später erneut versuchen.' });
+    }
+    entry.count += 1;
+    next();
+  };
+}
+
 async function startServer() {
+  // ONNX Runtime (bgcut) liest diese Variable beim Erstellen der Laufzeit.
+  // Telemetrie ist hier nicht gewuenscht und wuerde ohne CA-Bundle nur warnen.
+  if (!process.env.ORT_DISABLE_TELEMETRY) process.env.ORT_DISABLE_TELEMETRY = '1';
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Server] Unbehandelte Promise-Ablehnung:', reason);
+  });
   const app = express();
   await configureProxyTrust(app);
   app.disable('x-powered-by');
+  const runningInDocker = fs.existsSync('/.dockerenv');
+  const vpEnabled = process.env.VP_APP_ENABLED !== 'false';
+  const calendarEnabled = process.env.CALENDAR_APP_ENABLED !== 'false';
+  const baseFeatureEnabled = vpEnabled || calendarEnabled;
+  const notifyEnabled = baseFeatureEnabled && process.env.NOTIFY_APP_ENABLED !== 'false';
+  const notesEnabled = baseFeatureEnabled && process.env.NOTES_APP_ENABLED !== 'false';
+  const converterEnabled = baseFeatureEnabled && process.env.CONVERTER_APP_ENABLED !== 'false';
+  const backgroundEnabled = baseFeatureEnabled && process.env.BACKGROUND_APP_ENABLED !== 'false';
+  const publicPort = (process.env.CALLE_PORT || '3000').trim();
+  const vpProxy = createLocalServiceProxy(
+    `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`,
+    (requestUrl, method) => {
+      const route = normalizeUsernameRoute(requestUrl, 'vp');
+      if (!route) return null;
+      if (isVpReactPageRequest(method ?? '', requestUrl)) return null;
+      return requestUrl;
+    },
+  );
+  const vpBootstrapProxy = createLocalServiceProxy(
+    `http://${runningInDocker ? 'vp' : '127.0.0.1'}:${runningInDocker ? publicPort : '8000'}`,
+    (requestUrl, method) => {
+      if (calendarEnabled || !vpEnabled || (method !== 'GET' && method !== 'HEAD')) return null;
+      const pathname = requestUrl.split('?', 1)[0]!;
+      return ['/api/check', '/api/login-lock', '/api/session'].includes(pathname) ? requestUrl : null;
+    },
+  );
+  const etherpadBase = (process.env.ETHERPAD_INTERNAL_URL || (runningInDocker ? 'http://etherpad:9001' : 'http://127.0.0.1:9001')).trim().replace(/\/+$/, '');
+  const etherpadProxy = createLocalServiceProxy(
+    etherpadBase,
+    (requestUrl) => {
+      if (!notesEnabled) return null;
+      const route = matchNotesPadRoute(requestUrl);
+      return route ? route.targetPath : null;
+    },
+    (request, targetPath, contentType, body) => {
+      if (!/text\/html/i.test(contentType)) return null;
+      const pathOnly = targetPath.split('?', 1)[0]!;
+      if (!/^\/p\/[^/]+\/?$/.test(pathOnly) && !/^\/p\/[^/]+\/timeslider\/?$/.test(pathOnly)) return null;
+      const query = new URLSearchParams(targetPath.includes('?') ? targetPath.slice(targetPath.indexOf('?') + 1) : '');
+      const theme = query.get('calleTheme') === 'dark' ? 'dark' : 'light';
+      const accent = query.get('calleAccent') || '';
+      const readOnly = (request as any).calleNotesReadOnly === true;
+      return Buffer.from(transformEtherpadPadHtml(body.toString('utf8'), { theme, accent, readOnly }));
+    },
+  );
+  const ntfyProxy = createLocalServiceProxy(
+    process.env.NTFY_PROXY_URL || 'http://127.0.0.1:8090',
+    normalizeNtfyRoute,
+    (request, targetPath, contentType, body) => {
+      const match = /^\/([^/]+)\/ntfy(?=\/|$)/.exec(request.url.split('?', 1)[0]!);
+      if (!match) return null;
+      let username: string;
+      try { username = decodeURIComponent(match[1]!); } catch { return null; }
+      const prefix = `/${encodeURIComponent(username)}/ntfy`;
+      const source = body.toString('utf8');
+      // ntfy serves the same SPA shell for both its root and topic URLs. The
+      // topic route is what "Website öffnen" uses, so rewrite every HTML
+      // shell response or its config.js/assets escape the username prefix.
+      if (/text\/html/i.test(contentType)) {
+        return Buffer.from(prefixRootRelativeUrls(source, prefix));
+      }
+      if (/javascript/i.test(contentType) && targetPath.split('?', 1)[0] === '/config.js') {
+        const baseUrl = `${request.protocol}://${request.get('host')}${prefix}`;
+        return Buffer.from(source
+          .replace(/("base_url"\s*:\s*)"[^"]*"/, `$1${JSON.stringify(baseUrl)}`)
+          .replace(/("app_root"\s*:\s*)"\/"/, `$1"${prefix}/"`));
+      }
+      if (/javascript/i.test(contentType) && targetPath.startsWith('/static/media/index-')) {
+        let rewritten = source
+          .replaceAll('`/static/', `\`${prefix}/static/`)
+          .replaceAll('"/static/', `"${prefix}/static/`)
+          .replaceAll("'/static/", `'${prefix}/static/`)
+          .replace('login:`/login`', `login:\`${prefix}/login\``)
+          .replace('signup:`/signup`', `signup:\`${prefix}/signup\``)
+          .replace('account:`/account`', `account:\`${prefix}/account\``)
+          .replace('settings:`/settings`', `settings:\`${prefix}/settings\``)
+          .replace('passwordResetRequest:`/reset-password`', `passwordResetRequest:\`${prefix}/reset-password\``)
+          .replace('subscription:`/:topic`', `subscription:\`${prefix}/:topic\``)
+          .replace('subscriptionExternal:`/:baseUrl/:topic`', `subscriptionExternal:\`${prefix}/:baseUrl/:topic\``)
+          .replace('passwordReset:`/account/password/reset/:token`', `passwordReset:\`${prefix}/account/password/reset/:token\``)
+          .replace('emailVerify:`/account/email/verify/:token`', `emailVerify:\`${prefix}/account/email/verify/:token\``)
+          .replace('e.baseUrl===tE.base_url?`/${e.topic}`', `e.baseUrl===tE.base_url?\`${prefix}/\${e.topic}\``)
+          .replace('`/sw.js`', `\`${prefix}/sw.js\``)
+          .replace('scope:`/`', `scope:\`${prefix}/\``);
+        return Buffer.from(rewritten);
+      }
+      if (/javascript/i.test(contentType) && targetPath === '/sw.js') {
+        return Buffer.from(source
+          .replace('importScripts(`/config.js`)', `importScripts(\`${prefix}/config.js\`)`)
+          .replace('xe(`/app.html`)', `xe(\`${prefix}/app.html\`)`));
+      }
+      return null;
+    },
+  );
   app.use((req, res, next) => {
     const scriptNonce = crypto.randomBytes(16).toString('base64');
     res.locals.scriptNonce = scriptNonce;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-      res.setHeader('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-${scriptNonce}'`);
+      res.setHeader('Content-Security-Policy', `default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'nonce-${scriptNonce}' 'wasm-unsafe-eval'; worker-src 'self'`);
     }
     next();
   });
-  const PORT = Number.parseInt(process.env.CAL11_PORT || '3000', 10);
+  app.use(responseCompression());
+  const resolveNotesPadSession = async (cookieHeader: string | undefined, routeUsername: string): Promise<
+    | { kind: 'user'; username: string; vpOnly: boolean }
+    | { kind: 'guest'; sessionId: string }
+    | null
+  > => {
+    for (const token of sessionTokensFromCookieHeader(cookieHeader)) {
+      const calendarUser = await getSessionUsername(token);
+      if (calendarUser && calendarUser.toLowerCase() === routeUsername.toLowerCase()) {
+        return { kind: 'user', username: calendarUser, vpOnly: false };
+      }
+      const vpOnlyUser = await getVpOnlySessionUsername(token);
+      if (vpOnlyUser && vpOnlyUser.toLowerCase() === routeUsername.toLowerCase()) {
+        return { kind: 'user', username: vpOnlyUser, vpOnly: true };
+      }
+    }
+    const guestToken = notesGuestTokenFromCookieHeader(cookieHeader);
+    if (guestToken) {
+      const context = await notesGetGuestSessionContext(notesGuestTokenHash(guestToken));
+      if (context?.guest.etherpadSessionId && context.note.owner.toLowerCase() === routeUsername.toLowerCase()) {
+        return { kind: 'guest', sessionId: context.guest.etherpadSessionId };
+      }
+    }
+    return null;
+  };
+  const resolveNotesPadSessionIds = async (
+    session: { kind: 'user'; username: string; vpOnly: boolean } | { kind: 'guest'; sessionId: string },
+  ): Promise<string[] | null> => {
+    if (session.kind === 'guest') return [session.sessionId];
+    const user = await dbGetUser(session.username);
+    const isVpOnly = session.vpOnly || user?.status === 'VP_ONLY' || user?.vpOnly === true;
+    if (!user || user.status === 'BLOCKED' || user.status === 'READ_ONLY' || (!isVpOnly && requiresPersonalPin(user))) {
+      return null;
+    }
+    const features = user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly });
+    if (!features.notes) return null;
+    return notesGetSessionIdsForUser(session.username);
+  };
+  if (notesEnabled) {
+    // Embedded Etherpad documents use their own scripts and styles, so CALLE's
+    // strict page CSP must not apply to the proxied pad responses. The pad is
+    // only framed by the same origin.
+    app.use(async (req, res, next) => {
+      const route = matchNotesPadRoute(req.url);
+      if (!route) return next();
+      res.removeHeader('Content-Security-Policy');
+      res.removeHeader('X-Frame-Options');
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const access = await resolveNotesPadSession(req.headers.cookie, route.username);
+        if (!access) {
+          return res.status(401).type('text/plain').send('Anmeldung erforderlich.');
+        }
+        const sessionIds = await resolveNotesPadSessionIds(access);
+        if (!sessionIds || sessionIds.length === 0) {
+          return res.status(403).type('text/plain').send('Kein Zugriff auf Notizen.');
+        }
+        const pathOnly = route.targetPath.split('?', 1)[0] || '';
+        const queryIndex = route.targetPath.indexOf('?');
+        const rawQuery = queryIndex >= 0 ? route.targetPath.slice(queryIndex + 1) : '';
+        const isSocketIoRequest = pathOnly === '/socket.io' || pathOnly === '/socket.io/' || pathOnly.startsWith('/socket.io/');
+        let padId = notesPadIdFromTargetPath(route.targetPath);
+        if (!padId && isSocketIoRequest) padId = (new URLSearchParams(rawQuery).get('padId') || '').trim() || null;
+        const note = padId ? await notesGetByPadId(padId) : null;
+        if (access.kind === 'guest' && note) {
+          const owner = await dbGetUser(note.owner);
+          const ownerFeatures = owner?.features ?? resolveUserFeatures(null, { vpOnly: Boolean(owner && (owner.vpOnly === true || owner.status === 'VP_ONLY')) });
+          if (!owner || owner.status === 'BLOCKED' || !ownerFeatures.notes) {
+            return res.status(403).type('text/plain').send('Kein Zugriff auf Notizen.');
+          }
+        }
+        const isReadOnlyPad = Boolean(padId && padId.startsWith('r.'));
+        const isOwner = access.kind === 'user' && Boolean(note && note.owner.toLowerCase() === access.username.toLowerCase());
+        const lockedForUser = Boolean(note?.editLocked) && !isOwner;
+        if (isSocketIoRequest && padId && !isReadOnlyPad && lockedForUser) {
+          return res.status(403).type('text/plain').send('Bearbeitung gesperrt.');
+        }
+        if (lockedForUser && padId && !isReadOnlyPad && /^\/p\/[^/]+(?:\/timeslider)?\/?$/.test(pathOnly)
+          && (req.method === 'GET' || req.method === 'HEAD')) {
+          try {
+            const readOnlyId = await getEtherpadReadOnlyPadId(padId);
+            const query = queryIndex >= 0 ? route.targetPath.slice(queryIndex) : '';
+            const suffix = /\/timeslider\/?$/.test(pathOnly) ? '/timeslider' : '';
+            return res.redirect(302, `${route.prefix}/p/${encodeURIComponent(readOnlyId)}${suffix}${query}`);
+          } catch (error) {
+            console.warn('[NotesProxy] Lese-ID nicht verfügbar, nutze Lese-Ansicht:', (error as Error).message);
+          }
+        }
+        (req as any).calleNotesReadOnly = isReadOnlyPad || lockedForUser;
+        req.headers.cookie = injectEtherpadSessionCookie(req.headers.cookie, sessionIds);
+        req.headers['x-proxy-path'] = route.prefix;
+        next();
+      } catch (error) {
+        console.error('[NotesProxy]', error);
+        res.status(502).type('text/plain').send('Notizen sind gerade nicht erreichbar.');
+      }
+    });
+    app.use(etherpadProxy.middleware);
+  }
+  if (vpEnabled || notifyEnabled) app.use(vpProxy.middleware);
+  app.use(vpBootstrapProxy.middleware);
+  if (notifyEnabled) app.use(ntfyProxy.middleware);
+  app.use((req, res, next) => {
+    if (!vpEnabled && !notifyEnabled && normalizeUsernameRoute(req.url, 'vp')) {
+      return res.status(404).type('text/plain').send('Nicht gefunden');
+    }
+    if (!calendarEnabled) {
+      const pathname = req.path;
+      const accountPage = isAccountReactPageRoute(req.url);
+      const vpRoute = normalizeUsernameRoute(req.url, 'vp');
+      if (pathname === '/icons' || pathname.startsWith('/icons/')) return next();
+      if (((vpEnabled || notifyEnabled) && vpRoute) || (notifyEnabled && normalizeNtfyRoute(req.url))) return next();
+      if (baseFeatureEnabled && (pathname.startsWith('/assets/')
+        || (process.env.NODE_ENV !== 'production' && (
+          pathname === '/@vite/client'
+          || pathname === '/@react-refresh'
+          || pathname.startsWith('/src/')
+          || pathname.startsWith('/node_modules/.vite/')
+        )))) return next();
+      if ((vpEnabled || notifyEnabled) && isSharedVpBootstrapRoute(req.method, pathname)) return next();
+      // Extras and account settings stay reachable when the calendar is off,
+      // as long as at least one main feature keeps the account shell alive.
+      if (accountPage && notesEnabled
+        && (pathname === '/notes' || pathname.startsWith('/notes/') || /^\/[^/]+\/notes(?:\/|$)/.test(pathname))) return next();
+      if (accountPage && converterEnabled && /^\/[^/]+\/converter\/?$/.test(pathname)) return next();
+      if (accountPage && backgroundEnabled && /^\/[^/]+\/(background|background-remover|hintergrund)(?:\/.*)?$/.test(pathname)) return next();
+      if (accountPage && baseFeatureEnabled && /^\/[^/]+\/settings\/?$/.test(pathname)) return next();
+      if (accountPage && baseFeatureEnabled && /^\/[^/]+\/?$/.test(pathname)) return next();
+      if (notesEnabled && (pathname === '/api/notes' || pathname.startsWith('/api/notes/') || pathname === '/api/vp-only/courses')) return next();
+      if (converterEnabled && (pathname === '/api/converter' || pathname.startsWith('/api/converter/'))) return next();
+      if (backgroundEnabled && (pathname === '/api/background' || pathname.startsWith('/api/background/'))) return next();
+      // The browser resolves converter API calls through the calendar username
+      // prefix; the rewrite middleware below maps this to /api/converter.
+      if (converterEnabled && /^\/[^/]+\/calendar\/api\/converter(?:\/|$)/.test(pathname)) return next();
+      if (backgroundEnabled && /^\/[^/]+\/calendar\/api\/background(?:\/|$)/.test(pathname)) return next();
+      if (pathname.startsWith('/api/')) {
+        return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
+      }
+      return res.status(404).type('text/plain').send('Nicht gefunden');
+    }
+    next();
+  });
+  app.use('/api', (req, res, next) => {
+    if (!notesEnabled && (req.path === '/notes' || req.path.startsWith('/notes/') || req.path === '/vp-only/courses')) {
+      return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
+    }
+    if (!converterEnabled && (req.path === '/converter' || req.path.startsWith('/converter/'))) {
+      return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
+    }
+    if (!backgroundEnabled && (req.path === '/background' || req.path.startsWith('/background/') || req.path === '/background-remover' || req.path.startsWith('/background-remover/'))) {
+      return res.status(404).json({ code: 'FEATURE_DISABLED', error: 'Diese Funktion ist deaktiviert.' });
+    }
+    next();
+  });
+  app.use((req, _res, next) => {
+    const route = normalizeUsernameRoute(req.url, 'calendar');
+    if (route) {
+      (req as CalendarRequest).calendarPathUsername = route.username;
+      req.url = route.rewrittenUrl;
+    }
+    next();
+  });
+  const PORT = Number.parseInt(process.env.CALLE_PORT || '3000', 10);
   const requestedHost = process.env.BIND_HOST || process.env.HOST || '127.0.0.1';
-  const runningInDocker = fs.existsSync('/.dockerenv');
   const HOST = runningInDocker && (requestedHost === '127.0.0.1' || requestedHost === 'localhost')
     ? '0.0.0.0'
     : requestedHost;
 
   // Initialize DB or in-memory fallback
   await initDatabase();
+  await initNotesSchema();
   await dbCleanupExpiredEvents();
   await dbCleanupExpiredLoginAttempts();
   setInterval(() => { void dbCleanupExpiredLoginAttempts().catch(error => console.error('[Cleanup] Anmeldeprotokolle:', error)); }, 3600000).unref();
@@ -189,14 +566,14 @@ async function startServer() {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
 
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  app.use(express.json({ limit: '16mb' }));
+  app.use(express.urlencoded({ limit: '16mb', extended: true }));
   app.use('/uploads', uploadDownloads(uploadsDir));
   app.use('/icons', express.static(path.join(process.cwd(), 'icons')));
 
   app.get('/api/legal', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ controller: process.env.PRIVACY_CONTROLLER || legalDefaults.PRIVACY_CONTROLLER, address: process.env.PRIVACY_ADDRESS || legalDefaults.PRIVACY_ADDRESS, supportMail: process.env.SUPPORT_MAIL || 'support@cal11.de', sections: privacySections.map(([title, body]) =>
+    res.json({ controller: process.env.PRIVACY_CONTROLLER || legalDefaults.PRIVACY_CONTROLLER, address: process.env.PRIVACY_ADDRESS || legalDefaults.PRIVACY_ADDRESS, supportMail: process.env.SUPPORT_MAIL || 'support@calle.de', sections: privacySections.map(([title, body]) =>
       [title, renderLegalText(body, Object.fromEntries(Object.entries(legalDefaults).map(([key, fallback]) => [key, process.env[key]?.trim() || fallback])))]) });
   });
 
@@ -215,7 +592,11 @@ async function startServer() {
     try {
       const allowed = new Set([process.env.CALENDAR_PUBLIC_URL, process.env.VERTRETUNGSPLAN_PUBLIC_URL]
         .filter(Boolean).map(value => new URL(String(value)).origin));
-      if (!allowed.has(origin)) return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' });
+      const requestHost = req.get('host')?.toLowerCase();
+      const parsedOrigin = new URL(origin);
+      const sameHostOrigin = ['http:', 'https:'].includes(parsedOrigin.protocol)
+        && parsedOrigin.host.toLowerCase() === requestHost;
+      if (!allowed.has(parsedOrigin.origin) && !sameHostOrigin) return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' });
     } catch { return res.status(403).json({ error: 'Ungültige Herkunft der Anfrage.' }); }
     next();
   });
@@ -231,6 +612,8 @@ async function startServer() {
   
   app.get('/api/check', async (req, res) => {
     const username = (req.query.username as string || '').toLowerCase();
+    const routeUsername = (req as CalendarRequest).calendarPathUsername;
+    if (routeUsername && username !== routeUsername.toLowerCase()) return res.status(404).json({ error: 'Not Found' });
     if (!username) return res.json({ exists: false });
     const ipAddress = req.ip || req.socket.remoteAddress || 'unknown';
     const ipLockRemaining = await dbGetCalendarIpLoginLockRemaining(ipAddress);
@@ -250,7 +633,14 @@ async function startServer() {
     }
     if (user.status === 'BLOCKED' || user.status === 'VP_ONLY') {
       const blocked = user.status === 'BLOCKED';
-      return res.json({ exists: true, available: false, requiresPin: false, blocked, status: user.status, error: blocked ? 'Dieses Konto wurde gesperrt.' : 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
+      return res.json({
+        exists: true,
+        available: false,
+        requiresPin: user.status === 'VP_ONLY' && Boolean(user.pin),
+        blocked,
+        status: user.status,
+        error: blocked ? 'Dieses Konto wurde gesperrt.' : 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.',
+      });
     }
     return res.json({ exists: true, available: false, requiresPin: !!user.pin, status: user.status || 'ACTIVE' });
   });
@@ -262,6 +652,8 @@ async function startServer() {
   app.post('/api/login', async (req, res) => {
     const { username, pin, sessionToken } = req.body;
     const uname = (username || '').toLowerCase();
+    const routeUsername = (req as CalendarRequest).calendarPathUsername;
+    if (routeUsername && uname !== routeUsername.toLowerCase()) return res.status(404).json({ error: 'Not Found' });
     const ipAddress = req.ip || req.socket.remoteAddress || 'unknown';
     const recordLoginAttempt = (successful: boolean) => dbRecordCalendarLoginAttempt(uname, ipAddress, successful);
     const remainingSeconds = await dbGetCalendarIpLoginLockRemaining(ipAddress);
@@ -339,6 +731,10 @@ async function startServer() {
     if (!username) {
       return res.status(401).json({ error: 'Ungültige oder abgelaufene Sitzung. Bitte erneut anmelden.' });
     }
+    const routeUsername = (req as CalendarRequest).calendarPathUsername;
+    if (routeUsername && username.toLowerCase() !== routeUsername.toLowerCase()) {
+      return res.status(404).json({ error: 'Not Found' });
+    }
 
     const user = await dbGetUser(username);
     if (user && (user.status === 'BLOCKED' || user.status === 'VP_ONLY')) {
@@ -363,6 +759,81 @@ async function startServer() {
     });
   };
 
+  const notesSessionTokens = (req: express.Request): string[] => {
+    const tokens = sessionTokensFromCookieHeader(req.headers.cookie);
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) tokens.push(authHeader.substring(7));
+    const headerToken = req.headers['x-session-token'];
+    if (typeof headerToken === 'string' && headerToken) tokens.push(headerToken);
+    return tokens;
+  };
+
+  const resolveNotesSessionUser = async (req: express.Request): Promise<{ username: string; vpOnly: boolean } | null> => {
+    for (const token of notesSessionTokens(req)) {
+      const calendarUser = await getSessionUsername(token);
+      if (calendarUser) return { username: calendarUser, vpOnly: false };
+      const vpOnlyUser = await getVpOnlySessionUsername(token);
+      if (vpOnlyUser) return { username: vpOnlyUser, vpOnly: true };
+    }
+    return null;
+  };
+
+  const featureDisabledMessage = (feature: UserFeatureKey): string => {
+    if (feature === 'notes') return 'Notizen sind für dieses Konto deaktiviert.';
+    if (feature === 'converter') return 'Der Dateikonverter ist für dieses Konto deaktiviert.';
+    if (feature === 'background') return 'Der Hintergrundentferner ist für dieses Konto deaktiviert.';
+    if (feature === 'vp') return 'Der Vertretungsplan ist für dieses Konto deaktiviert.';
+    if (feature === 'notify') return 'Notify ist für dieses Konto deaktiviert.';
+    return 'Der Kalender ist für dieses Konto deaktiviert.';
+  };
+
+  const requireAccountFeature = (feature: UserFeatureKey | null, options: { write?: boolean } = {}) =>
+    async (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      const session = await resolveNotesSessionUser(req);
+      if (!session) {
+        return res.status(401).json({ error: 'Nicht authentifiziert (Session-Token fehlt).' });
+      }
+      const routeUsername = (req as CalendarRequest).calendarPathUsername;
+      if (routeUsername && session.username.toLowerCase() !== routeUsername.toLowerCase()) {
+        return res.status(404).json({ error: 'Not Found' });
+      }
+      const user = await dbGetUser(session.username);
+      if (!user) return res.status(401).json({ error: 'Konto nicht gefunden.' });
+      const isVpOnly = session.vpOnly || user.status === 'VP_ONLY' || user.vpOnly === true;
+      if (user.status === 'BLOCKED') {
+        return res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+      }
+      if (user.status === 'VP_ONLY' && !session.vpOnly) {
+        return res.status(403).json({ error: 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
+      }
+      if (feature) {
+        const features = (await dbIsAdmin(session.username))
+          ? allFeaturesEnabled()
+          : (user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly }));
+        if (!features[feature] || (feature === 'calendar' && isVpOnly)) {
+          return res.status(403).json({ code: 'FEATURE_DISABLED', error: featureDisabledMessage(feature) });
+        }
+      }
+      if (options.write && user.status === 'READ_ONLY') {
+        return res.status(403).json({ error: 'Dein Konto hat aufgrund unangemessener Aktivitäten nur Leserechte.' });
+      }
+      if (!isVpOnly && requiresPersonalPin(user) && !permitsPinSetupRequest(req.method, req.path, session.username)) {
+        return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
+      }
+      (req as any).authenticatedUser = session.username;
+      (req as any).authUserStatus = user.status;
+      (req as any).notesVpOnly = isVpOnly;
+      next();
+    };
+
+  const requireFeatureAuth = (feature: UserFeatureKey | null) => requireAccountFeature(feature);
+  const requireFeatureWriteAuth = (feature: UserFeatureKey) => requireAccountFeature(feature, { write: true });
+  const requireNotesWriteAuth = requireFeatureWriteAuth('notes');
+  const requireVpOnlyCoursesAuth = requireFeatureAuth(null);
+  const requireVpOnlyCoursesWriteAuth = requireAccountFeature(null, { write: true });
+  const requireCalendarAuth = requireFeatureAuth('calendar');
+  const requireCalendarWriteAuth = requireFeatureWriteAuth('calendar');
+
   const requireAdmin = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     requireAuth(req, res, async () => {
       const currentUser = (req as any).authenticatedUser;
@@ -373,32 +844,201 @@ async function startServer() {
     });
   };
 
+  if (notesEnabled) {
+    app.get('/api/notes/session', async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const session = await resolveNotesSessionUser(req);
+        if (session) {
+          const user = await dbGetUser(session.username);
+          if (!user) {
+            res.status(401).json({ error: 'Konto nicht gefunden.' });
+            return;
+          }
+          const isVpOnly = session.vpOnly || user.status === 'VP_ONLY' || user.vpOnly === true;
+          if (user.status === 'BLOCKED') {
+            res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+            return;
+          }
+          const features = user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly });
+          if (!features.notes) {
+            res.status(403).json({ code: 'FEATURE_DISABLED', error: 'Notizen sind für dieses Konto deaktiviert.' });
+            return;
+          }
+          res.json({ actor: isVpOnly ? 'vp' : 'user', username: user.username, vpOnly: isVpOnly, status: user.status, features });
+          return;
+        }
+        const guestToken = notesGuestTokenFromCookieHeader(req.headers.cookie);
+        if (guestToken) {
+          const guest = await notesGetGuestByTokenHash(notesGuestTokenHash(guestToken));
+          if (guest) {
+            res.json({ actor: 'guest', guest: { displayName: guest.displayName, noteId: guest.noteId } });
+            return;
+          }
+        }
+        res.status(401).json({ error: 'Nicht angemeldet.' });
+      } catch (error) {
+        console.error('[NotesSession]', error);
+        res.status(500).json({ error: 'Sitzung konnte nicht geprüft werden.' });
+      }
+    });
+    app.get('/api/vp-only/courses', requireVpOnlyCoursesAuth, async (req, res) => {
+      try {
+        if (!(req as any).notesVpOnly) return res.status(403).json({ error: 'Nur für VP-only-Konten verfügbar.' });
+        const username = String((req as any).authenticatedUser || '');
+        const [courses, selected] = await Promise.all([dbGetCourses(), dbGetUserCourseIds(username)]);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ courses, selected });
+      } catch (error) {
+        console.error('[VpOnlyCourses]', error);
+        res.status(500).json({ error: 'Kurse konnten nicht geladen werden.' });
+      }
+    });
+    app.put('/api/vp-only/courses', requireVpOnlyCoursesWriteAuth, async (req, res) => {
+      try {
+        if (!(req as any).notesVpOnly) return res.status(403).json({ error: 'Nur für VP-only-Konten verfügbar.' });
+        const username = String((req as any).authenticatedUser || '');
+        const requested = Array.isArray(req.body?.courses)
+          ? req.body.courses.filter((value: unknown): value is string => typeof value === 'string')
+          : [];
+        if (!requested.length) return res.status(400).json({ error: 'Bitte wähle Kurse aus.' });
+        const selected = await dbSaveVpOnlyCourses(username, requested);
+        res.json({ success: true, selected });
+      } catch (error) {
+        console.error('[VpOnlyCourses]', error);
+        if (error instanceof Error && error.message === 'Bitte wähle Kurse aus.') {
+          return res.status(400).json({ error: error.message });
+        }
+        res.status(500).json({ error: 'Kurse konnten nicht gespeichert werden.' });
+      }
+    });
+    registerNotesRoutes(app, requireNotesWriteAuth);
+  }
+
   const requireElevatedAdmin = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     requireAdmin(req, res, () => {
       const currentUser = String((req as any).authenticatedUser || '').toLowerCase();
       const provided = String(req.get('X-Admin-Token') || '');
       const elevation = adminElevations.get(currentUser);
-      if (!elevation || elevation.expiresAt <= Date.now()) {
+      if (elevation && elevation.expiresAt <= Date.now()) {
         adminElevations.delete(currentUser);
-        return res.status(403).json({ error: 'Adminbereich nicht entsperrt oder abgelaufen.' });
       }
       const providedHash = adminSecretHash(provided);
-      if (!provided || !crypto.timingSafeEqual(Buffer.from(providedHash, 'hex'), Buffer.from(elevation.tokenHash, 'hex'))) {
-        return res.status(403).json({ error: 'Admin-Elevation ungültig.' });
+      const tokenMatches = Boolean(
+        provided
+        && elevation
+        && elevation.expiresAt > Date.now()
+        && crypto.timingSafeEqual(Buffer.from(providedHash, 'hex'), Buffer.from(elevation.tokenHash, 'hex')),
+      );
+      const adminModeToken = adminModeTokenFromCookie(req.headers.cookie);
+      const adminModeExpiresAt = adminModeToken
+        ? verifyAdminModeToken(adminModeToken, currentUser, process.env.APP_ENCRYPTION_KEY || '')
+        : null;
+      if (!adminModeExpiresAt || (provided && !tokenMatches)) {
+        return res.status(403).json({ error: 'Adminbereich nicht entsperrt oder abgelaufen.' });
       }
       next();
     });
   };
 
+  if (converterEnabled) registerConverterRuntimeRoutes(app, requireFeatureAuth('converter'));
+  if (backgroundEnabled) {
+    const { bgcut } = await import('bgcut');
+    // Modell schon beim Start laden, damit die erste Anfrage nicht darauf wartet.
+    if (!backgroundRemoverPromise) {
+      backgroundRemoverPromise = bgcut({ engine: 'cpu' }).catch((error) => {
+        console.error('[Background] Vorwärmung fehlgeschlagen:', error);
+        backgroundRemoverPromise = null;
+        throw error;
+      });
+    }
+    app.post('/api/background/remove', createRateLimiter(5 * 60 * 1000, 30, (req) => `bg:${req.ip || req.socket.remoteAddress || 'unknown'}`), requireFeatureAuth('background'), async (req, res) => {
+      try {
+        const image = typeof req.body?.image === 'string' ? req.body.image : '';
+        if (!image) return res.status(400).json({ error: 'Kein Bild übergeben.' });
+        if (image.length > 14 * 1024 * 1024) return res.status(413).json({ error: 'Das Bild ist zu groß (maximal 10 MB).' });
+        const match = /^data:([^;]+);base64,(.+)$/s.exec(image);
+        if (match && !/^image\//i.test(match[1])) return res.status(400).json({ error: 'Nur Bilddateien sind erlaubt.' });
+        const base64 = match?.[2] || image;
+        const input = Buffer.from(base64, 'base64');
+        if (!input.length) return res.status(400).json({ error: 'Das Bild ist leer.' });
+        if (input.length > 10 * 1024 * 1024) return res.status(413).json({ error: 'Das Bild ist zu groß (maximal 10 MB).' });
+        // Reusable BiRefNet-Lite runtime: one warm instance serves every request.
+        if (!backgroundRemoverPromise) {
+          backgroundRemoverPromise = bgcut({ engine: 'cpu' });
+        }
+        const remover = await backgroundRemoverPromise;
+        const output = await remover.removeBackground(input, { format: 'png' });
+        const result = Buffer.from(output.data);
+        res.json({ image: `data:image/png;base64,${result.toString('base64')}` });
+      } catch (error) {
+        console.error('[Background]', error);
+        res.status(500).json({ error: error instanceof Error ? error.message : 'Hintergrund konnte nicht entfernt werden.' });
+      }
+    });
+
+    let cachedBackgroundRelease: { data: unknown; expiresAt: number } | null = null;
+    app.get('/api/background/release', requireFeatureAuth('background'), async (_req, res) => {
+      try {
+        const now = Date.now();
+        if (cachedBackgroundRelease && cachedBackgroundRelease.expiresAt > now) {
+          res.setHeader('Cache-Control', 'no-store');
+          return res.json(cachedBackgroundRelease.data);
+        }
+        const response = await fetch('https://api.github.com/repos/zidniryi/unbagrnd/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'calle-background-remover' },
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw new Error(`GitHub antwortet mit HTTP ${response.status}.`);
+        const release = await response.json() as {
+          tag_name?: string;
+          name?: string;
+          html_url?: string;
+          body?: string;
+          published_at?: string;
+          assets?: Array<{ name: string; browser_download_url: string; size: number; content_type?: string }>;
+        };
+        const data = {
+          version: release.tag_name || release.name || '',
+          url: release.html_url || 'https://github.com/zidniryi/unbagrnd/releases/latest',
+          publishedAt: release.published_at || '',
+          notes: typeof release.body === 'string' ? release.body.slice(0, 4000) : '',
+          assets: Array.isArray(release.assets) ? release.assets.map(asset => ({
+            name: asset.name,
+            url: asset.browser_download_url,
+            size: asset.size,
+            contentType: asset.content_type || '',
+          })) : [],
+        };
+        cachedBackgroundRelease = { data, expiresAt: now + 60 * 60 * 1000 };
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(data);
+      } catch (error) {
+        res.status(502).json({ error: error instanceof Error ? error.message : 'Release konnte nicht geladen werden.' });
+      }
+    });
+  }
+
   const calendarStreams = new Map<express.Response, string>();
+  const calendarEventsResponseCache = new Map<string, { body: string; etag: string; expiresAt: number }>();
+  const CALENDAR_EVENTS_RESPONSE_TTL_MS = 15_000;
+  const invalidateCalendarEventsResponseCache = (owner?: string) => {
+    if (owner) {
+      const prefix = owner.toLowerCase();
+      for (const key of [...calendarEventsResponseCache.keys()]) {
+        if (key === prefix || key.startsWith(`${prefix}:`)) calendarEventsResponseCache.delete(key);
+      }
+    } else calendarEventsResponseCache.clear();
+  };
   const broadcastCalendarChange = (privateOwner?: string) => {
+    invalidateCalendarEventsResponseCache(privateOwner);
     const payload = `event: calendar-change\ndata: ${JSON.stringify({ changedAt: Date.now() })}\n\n`;
     for (const [stream, username] of calendarStreams) {
       if (!privateOwner || username === privateOwner.toLowerCase()) stream.write(payload);
     }
   };
 
-  app.get('/api/events/stream', requireAuth, (req, res) => {
+  app.get('/api/events/stream', requireCalendarAuth, (req, res) => {
     const username = String((req as any).authenticatedUser).toLowerCase();
     const openStreams = Array.from(calendarStreams.values()).filter(value => value === username).length;
     if (openStreams >= 4) return res.status(429).json({ error: 'Zu viele Live-Verbindungen für dieses Konto.' });
@@ -433,46 +1073,63 @@ async function startServer() {
   });
 
   app.post('/api/users/:username', requireAuth, async (req, res) => {
-    const username = (req.params.username as string || '').toLowerCase();
-    const authUser = (req as any).authenticatedUser;
+    try {
+      const username = (req.params.username as string || '').toLowerCase();
+      const authUser = (req as any).authenticatedUser;
 
-    if (authUser !== username) {
-      return res.status(403).json({ error: 'Sie dürfen nur Ihr eigenes Profil bearbeiten.' });
-    }
+      if (authUser !== username) {
+        return res.status(403).json({ error: 'Sie dürfen nur Ihr eigenes Profil bearbeiten.' });
+      }
 
-    const existing = await dbGetUser(username);
-    if (!existing) {
-      return res.status(404).json({ error: 'Benutzer nicht gefunden' });
-    }
+      const existing = await dbGetUser(username);
+      if (!existing) {
+        return res.status(404).json({ error: 'Benutzer nicht gefunden' });
+      }
 
-    const { preferences, courses, oldPin, newPin } = req.body;
+      const { preferences, courses, oldPin, newPin } = req.body;
 
-    let pinToSave: string | undefined = undefined;
-    if (newPin !== undefined) {
-      if (existing.pin && !existing.preferences?.forcePinChange) {
-        if (!oldPin || !verifyPin(oldPin, existing.pin)) {
-          return res.status(400).json({ error: 'Der aktuelle PIN ist falsch.' });
+      let pinToSave: string | undefined = undefined;
+      if (newPin !== undefined) {
+        if (existing.pin && !existing.preferences?.forcePinChange) {
+          if (!oldPin || !verifyPin(oldPin, existing.pin)) {
+            return res.status(400).json({ error: 'Der aktuelle PIN ist falsch.' });
+          }
         }
+        if (typeof newPin !== 'string' || !/^\d{4}$/.test(newPin)) {
+          return res.status(400).json({ error: 'Die neue PIN muss exakt vier Ziffern enthalten.' });
+        }
+        pinToSave = newPin;
       }
-      if (typeof newPin !== 'string' || !/^\d{4}$/.test(newPin)) {
-        return res.status(400).json({ error: 'Die neue PIN muss exakt vier Ziffern enthalten.' });
+
+      const sanitizedPreferences = preferences && typeof preferences === 'object' && !Array.isArray(preferences)
+        ? { ...preferences }
+        : preferences;
+      if (sanitizedPreferences && typeof sanitizedPreferences === 'object' && 'courseColors' in sanitizedPreferences) {
+        const rawCourseColors = (sanitizedPreferences as { courseColors?: unknown }).courseColors;
+        const courseColors = rawCourseColors && typeof rawCourseColors === 'object' && !Array.isArray(rawCourseColors)
+          ? Object.fromEntries(Object.entries(rawCourseColors as Record<string, unknown>).filter(([courseId, color]) =>
+            /^[A-Za-z0-9_-]{1,32}$/.test(courseId) && typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)))
+          : {};
+        (sanitizedPreferences as Record<string, unknown>).courseColors = courseColors;
       }
-      pinToSave = newPin;
-    }
+      const updated = await dbSaveUser(username, {
+        preferences: { ...existing.preferences, ...sanitizedPreferences, forcePinChange: pinToSave ? false : !!existing.preferences?.forcePinChange },
+        courses,
+        pin: pinToSave
+      });
+      if (Object.prototype.hasOwnProperty.call(req.body || {}, 'infoAcknowledged')) {
+        await dbSetInfoAcknowledged(username, !!req.body.infoAcknowledged);
+      }
 
-    const updated = await dbSaveUser(username, {
-      preferences: { ...existing.preferences, ...preferences, forcePinChange: pinToSave ? false : !!existing.preferences?.forcePinChange },
-      courses,
-      pin: pinToSave
-    });
-    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'infoAcknowledged')) {
-      await dbSetInfoAcknowledged(username, !!req.body.infoAcknowledged);
+      invalidateCalendarEventsResponseCache(username);
+      const token = await generateSessionToken(username);
+      res.setHeader('Set-Cookie', sessionCookies(token));
+      const currentUser = await dbGetUser(username);
+      res.json({ user: sanitizeUser(currentUser ?? { ...updated, infoAcknowledged: false }) });
+    } catch (error) {
+      console.error('[Settings] Speichern fehlgeschlagen:', error);
+      if (!res.headersSent) res.status(500).json({ error: 'Einstellungen konnten nicht gespeichert werden.' });
     }
-
-    const token = await generateSessionToken(username);
-    res.setHeader('Set-Cookie', sessionCookies(token));
-    const currentUser = await dbGetUser(username);
-    res.json({ user: sanitizeUser({ ...updated, infoAcknowledged: !!currentUser?.infoAcknowledged }) });
   });
 
   app.post('/api/pin', requireAuth, async (req, res) => {
@@ -504,28 +1161,80 @@ async function startServer() {
     res.json({ success: true });
   });
 
+  app.post('/api/onboarding/done', requireAuth, async (req, res) => {
+    try {
+      const username = String((req as any).authenticatedUser);
+      const user = await dbGetUser(username);
+      if (!user) return res.status(404).json({ error: 'Benutzer nicht gefunden.' });
+      await dbSaveUser(username, { preferences: { ...(user.preferences || {}), onboardingDone: true } });
+      res.json({ success: true });
+    } catch (error) {
+      console.error('[Onboarding] Speichern fehlgeschlagen:', error);
+      res.status(500).json({ error: 'Einführung konnte nicht gespeichert werden.' });
+    }
+  });
+
   app.post('/api/logout', requireAuth, async (req, res) => {
     const tokens = cookieTokens(req);
     if (req.headers.authorization?.startsWith('Bearer ')) {
       tokens.push(req.headers.authorization.substring(7));
     }
+    const username = String((req as any).authenticatedUser || '').toLowerCase();
     await Promise.all(Array.from(new Set(tokens.filter(Boolean))).map(deleteSessionToken));
-    await deleteUserSessions((req as any).authenticatedUser);
-    res.setHeader('Set-Cookie', sessionCookies('', 0));
+    await deleteUserSessions(username);
+    adminElevations.delete(username);
+    res.setHeader('Set-Cookie', [...sessionCookies('', 0), clearAdminModeCookie(cookieSecure)]);
     res.json({ success: true });
   });
 
-  app.get('/api/events', requireAuth, async (req, res) => {
-    const username = (req as any).authenticatedUser;
+  app.get('/api/events', requireCalendarAuth, async (req, res) => {
+    const username = String((req as any).authenticatedUser).toLowerCase();
+    const now = Date.now();
     const user = await dbGetUser(username);
-    const visibleCourses = user?.status === 'ADMIN' ? undefined : (user?.courses || []);
-    const [events, privateData] = await Promise.all([dbGetEvents(false, visibleCourses), dbGetPrivateCalendar(username)]);
-    const completed = await dbGetCompletedEventIds(username);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json([...events, ...privateData.events].map(event => ({ ...event, completed: completed.has(event.id) })));
+    const modeToken = adminModeTokenFromCookie(req.headers.cookie);
+    const adminModeActive = Boolean(
+      modeToken
+      && await dbIsAdmin(username)
+      && verifyAdminModeToken(modeToken, username, process.env.APP_ENCRYPTION_KEY || '')
+    );
+    const showAllEvents = user?.status === 'ADMIN' || adminModeActive;
+    const cacheKey = `${username}:${showAllEvents ? 'all' : 'own'}`;
+    let cached = calendarEventsResponseCache.get(cacheKey);
+    if (!cached || cached.expiresAt <= now) {
+      const [allEvents, privateData, completed] = await Promise.all([
+        dbGetEvents(false),
+        dbGetPrivateCalendar(username),
+        dbGetCompletedEventIds(username),
+      ]);
+      const visibleCourses = showAllEvents ? undefined : (user?.courses || []);
+      const allowedCourses = visibleCourses ? new Set(visibleCourses.map(String)) : null;
+      const visibleEvents = allowedCourses
+        ? allEvents.filter(event => event.courseId === 'ALLGEMEIN' || allowedCourses.has(String(event.courseId)))
+        : allEvents;
+      const body = JSON.stringify([...visibleEvents, ...privateData.events].map(event => ({ ...event, completed: completed.has(event.id) })));
+      cached = {
+        body,
+        etag: `"${crypto.createHash('sha1').update(body).digest('base64url')}"`,
+        expiresAt: now + CALENDAR_EVENTS_RESPONSE_TTL_MS,
+      };
+      calendarEventsResponseCache.set(cacheKey, cached);
+      if (calendarEventsResponseCache.size > 500) {
+        const oldest = calendarEventsResponseCache.keys().next().value;
+        if (oldest !== undefined) calendarEventsResponseCache.delete(oldest);
+      }
+    }
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.setHeader('Vary', 'Cookie');
+    res.setHeader('ETag', cached.etag);
+    const ifNoneMatch = req.headers['if-none-match'];
+    if (typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some(tag => tag.trim() === cached.etag)) {
+      res.status(304).end();
+      return;
+    }
+    res.type('application/json; charset=utf-8').send(cached.body);
   });
 
-  app.put('/api/events/:id/completion', requireAuth, async (req, res) => {
+  app.put('/api/events/:id/completion', requireCalendarAuth, async (req, res) => {
     if (!req.is('application/json')) return res.status(415).json({ error: 'JSON erforderlich.' });
     try {
       const owner = String((req as any).authenticatedUser).toLowerCase();
@@ -539,7 +1248,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/events', requireWriteAuth, async (req, res) => {
+  app.post('/api/events', requireCalendarWriteAuth, async (req, res) => {
     const { title, date, endDate, startTime, endTime, courseId, type, description, author, attachments } = req.body;
     const currentUser = (req as any).authenticatedUser;
     if (typeof title !== 'string' || !title.trim() || title.length > 255 || !validCalendarDate(date)
@@ -554,11 +1263,11 @@ async function startServer() {
     if (!isPrivateType && !globalCategory) {
       return res.status(400).json({ error: 'Die gewählte Kategorie ist nicht verfügbar.' });
     }
-    if (globalCategory?.locked && !(await dbIsAdmin(currentUser))) {
+    const isAdmin = await dbIsAdmin(currentUser);
+    if (globalCategory?.locked && !isAdmin) {
       return res.status(403).json({ error: 'Fehler beim Speichern einer gesperrten Kategorie.' });
     }
 
-    const isAdmin = await dbIsAdmin(currentUser);
     const courses = await dbGetCourses();
     if (!isPrivateType && courseId !== 'ALLGEMEIN' && (!courses.some(course => course.id === courseId)
       || (!isAdmin && !(await dbGetUser(currentUser))?.courses.includes(courseId)))) {
@@ -583,7 +1292,7 @@ async function startServer() {
     res.status(201).json(saved);
   });
 
-  app.put('/api/events/:id', requireWriteAuth, async (req, res) => {
+  app.put('/api/events/:id', requireCalendarWriteAuth, async (req, res) => {
     const id = req.params.id as string;
     const currentUser = (req as any).authenticatedUser;
     const expectedUpdatedAt = typeof req.body?.expectedUpdatedAt === 'string' ? req.body.expectedUpdatedAt : undefined;
@@ -643,7 +1352,7 @@ async function startServer() {
     res.json(updated);
   });
 
-  app.delete('/api/events/:id', requireWriteAuth, async (req, res) => {
+  app.delete('/api/events/:id', requireCalendarWriteAuth, async (req, res) => {
     const id = req.params.id as string;
     const currentUser = (req as any).authenticatedUser;
     if (await dbDeletePrivateEvent(currentUser, id)) {
@@ -686,8 +1395,51 @@ async function startServer() {
 
     adminPasswordAttempts.delete(key);
     const adminToken = crypto.randomBytes(32).toString('base64url');
-    adminElevations.set(currentUser, { tokenHash: adminSecretHash(adminToken), expiresAt: now + ADMIN_ELEVATION_MS });
-    res.json({ adminToken, expiresIn: ADMIN_ELEVATION_MS / 1000 });
+    let modeToken: string;
+    let expiresAt: number;
+    try {
+      ({ token: modeToken, expiresAt } = createAdminModeToken(currentUser, process.env.APP_ENCRYPTION_KEY || '', now));
+    } catch (error) {
+      console.error('[AdminMode] Elevation cookie could not be created:', error);
+      return res.status(503).json({ error: 'Der Admin-Modus ist nicht korrekt konfiguriert.' });
+    }
+    adminElevations.set(currentUser, { tokenHash: adminSecretHash(adminToken), expiresAt });
+    res.append('Set-Cookie', adminModeCookie(modeToken, cookieSecure));
+    res.append('Set-Cookie', clearAdminPlanPresetCookie(currentUser, cookieSecure));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ adminToken, expiresIn: Math.ceil((expiresAt - now) / 1000), expiresAt });
+  });
+
+  app.get('/api/admin/mode', requireAuth, async (req, res) => {
+    const currentUser = String((req as any).authenticatedUser || '').toLowerCase();
+    if (!(await dbIsAdmin(currentUser))) return res.json({ active: false, expiresAt: null });
+    const token = adminModeTokenFromCookie(req.headers.cookie);
+    const expiresAt = token
+      ? verifyAdminModeToken(token, currentUser, process.env.APP_ENCRYPTION_KEY || '')
+      : null;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ active: expiresAt !== null, expiresAt });
+  });
+
+  app.post('/api/admin/exit', async (req, res, next) => {
+    try {
+      let currentUser = String((req as any).authenticatedUser || '').toLowerCase();
+      if (!currentUser) {
+        const pathUsername = (req as CalendarRequest).calendarPathUsername;
+        const modeToken = adminModeTokenFromCookie(req.headers.cookie);
+        const validUntil = pathUsername && modeToken
+          ? verifyAdminModeToken(modeToken, pathUsername, process.env.APP_ENCRYPTION_KEY || '')
+          : null;
+        if (!pathUsername || validUntil === null) return res.status(401).end();
+        currentUser = pathUsername.toLowerCase();
+      }
+      adminElevations.delete(currentUser);
+      res.setHeader('Set-Cookie', [clearAdminModeCookie(cookieSecure), clearAdminPlanPresetCookie(currentUser, cookieSecure)]);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.get('/api/admins', requireAdmin, async (req, res) => {
@@ -718,19 +1470,8 @@ async function startServer() {
     res.json(updated);
   });
 
-  app.post('/api/feedback', requireAuth, async (req, res) => {
-    const { username, text } = req.body;
-    if (typeof text !== 'string' || text.trim().length === 0 || text.length > 5000) {
-      return res.status(400).json({ error: 'Das Feedback ist ungültig oder zu lang.' });
-    }
-    const currentUser = (req as any).authenticatedUser;
-    const newFeedback = { id: uuidv4(), username: currentUser || username, text, date: new Date().toISOString() };
-    const saved = await dbCreateFeedback(newFeedback);
-    res.status(201).json(saved);
-  });
-
   // File Upload API Route (Saves files to disk instead of DB, max 10MB)
-  app.post('/api/upload', requireWriteAuth, async (req, res) => {
+  app.post('/api/upload', createRateLimiter(5 * 60 * 1000, 60, (req) => `upload:${req.ip || req.socket.remoteAddress || 'unknown'}`), requireCalendarWriteAuth, async (req, res) => {
     try {
       const { filename, mimeType, data, privateAttachment } = req.body;
       if (!data) return res.status(400).json({ error: 'Data is required' });
@@ -831,21 +1572,39 @@ async function startServer() {
     const users = await dbGetUsers();
     
     // Add isAdmin flag to each user for the frontend
-    const usersWithAdminFlag = await Promise.all(users.map(async (u) => ({
-      ...u,
-      isAdmin: await dbIsAdmin(u.username)
-    })));
+    const usersWithAdminFlag = await Promise.all(users.map(async (u) => {
+      const isAdmin = await dbIsAdmin(u.username);
+      return {
+        ...u,
+        isAdmin,
+        features: isAdmin ? allFeaturesEnabled() : u.features,
+      };
+    }));
     
     res.json(usersWithAdminFlag);
   });
 
   app.post('/api/admin/users', requireElevatedAdmin, async (req, res) => {
-    const { username, pin, vpOnly, className } = req.body;
+    const { username, pin, vpOnly, className, status: requestedStatus } = req.body;
     const uname = String(username || '').trim();
     if (!uname) return res.status(400).json({ error: 'Username erforderlich' });
+    const allowedStatuses = ['ACTIVE', 'READ_ONLY', 'BLOCKED', 'VP_ONLY'];
+    if (requestedStatus !== undefined && !allowedStatuses.includes(requestedStatus)) {
+      return res.status(400).json({ error: 'Ungültiger Kontostatus.' });
+    }
+    const status = typeof requestedStatus === 'string' ? requestedStatus : (vpOnly ? 'VP_ONLY' : 'ACTIVE');
+    const isVpOnly = status === 'VP_ONLY';
     if (pin !== undefined && pin !== '' && (typeof pin !== 'string' || !/^\d{4}$/.test(pin))) {
       return res.status(400).json({ error: 'Die PIN muss leer sein oder exakt vier Ziffern enthalten.' });
     }
+    const featureInput = parseUserFeaturePatch(req.body?.features);
+    if ('error' in featureInput) return res.status(400).json({ error: featureInput.error });
+    if (isVpOnly && featureInput.patch.calendar === true) {
+      return res.status(400).json({ error: 'Der Kalender kann für VP-only-Konten nicht aktiviert werden.' });
+    }
+    const defaultFeatures = defaultUserFeatures({ vpOnly: isVpOnly });
+    const desiredFeatures = resolveUserFeatures({ ...defaultFeatures, ...featureInput.patch }, { vpOnly: isVpOnly });
+    const featureOverrides = featureOverridesFromResolved(desiredFeatures, defaultFeatures);
     
     const existing = await dbGetUser(uname);
     if (existing) return res.status(400).json({ error: 'Username bereits vergeben' });
@@ -859,7 +1618,7 @@ async function startServer() {
     if (isTeacher && (typeof pin !== 'string' || !/^\d{4}$/.test(pin))) {
       return res.status(400).json({ error: 'Lehreraccounts brauchen eine vierstellige Start-PIN.' });
     }
-    if (vpOnly) {
+    if (isVpOnly) {
       if (!pin) return res.status(400).json({ error: 'VP-only-Nutzer brauchen eine vierstellige Start-PIN.' });
       const ntfyUsername = `u_${crypto.randomBytes(12).toString('hex')}`;
       const ntfyPassword = crypto.randomBytes(32).toString('base64url');
@@ -875,7 +1634,13 @@ async function startServer() {
           ntfyUsername,
           ntfyPassword,
         });
-        return res.status(201).json({ success: true, username: created.username, vpOnly: true, isTeacher });
+        try {
+          await dbSetUserFeatureOverrides(created.username, featureOverrides);
+        } catch (featureError) {
+          await dbDeleteUser(created.username).catch(() => undefined);
+          throw featureError;
+        }
+        return res.status(201).json({ success: true, username: created.username, vpOnly: true, isTeacher, status: created.status, features: desiredFeatures });
       } catch (error: any) {
         await deleteNtfyReader(ntfyUsername).catch(() => undefined);
         return res.status(400).json({ error: error.message || 'VP-only-Nutzer konnte nicht angelegt werden.' });
@@ -885,6 +1650,7 @@ async function startServer() {
     await dbSaveUser(uname.toLowerCase(), {
       courses: [],
       pin: pin || undefined,
+      status,
       className: String(className || process.env.VP_DEFAULT_CLASS || '11').trim(),
       preferences: {
         darkMode: false,
@@ -896,14 +1662,22 @@ async function startServer() {
       }
     });
     if (isTeacher) await dbSetInfoAcknowledged(uname, false);
-    res.status(201).json({ success: true, username: uname.toLowerCase(), isTeacher });
+    try {
+      await dbSetUserFeatureOverrides(uname.toLowerCase(), featureOverrides);
+    } catch (featureError) {
+      await dbDeleteUser(uname).catch(() => undefined);
+      throw featureError;
+    }
+    res.status(201).json({ success: true, username: uname.toLowerCase(), isTeacher, status, features: desiredFeatures });
   });
 
   app.delete('/api/admin/users/:username', requireElevatedAdmin, async (req, res) => {
     const target = req.params.username as string;
     if (await dbIsAdmin(target)) return res.status(400).json({ error: 'Admins können nicht gelöscht werden.' });
     
+    if (notesEnabled) await cleanupNotesForDeletedUser(target);
     await dbDeleteUser(target);
+    invalidateCalendarEventsResponseCache(target);
     res.json({ success: true });
   });
 
@@ -924,25 +1698,62 @@ async function startServer() {
       return res.status(400).json({ error: 'Eine Start-PIN muss leer sein oder exakt vier Ziffern enthalten.' });
     }
     const statusChanged = status !== existing.status;
-    const switchingBetweenCalendarModes = !existing.vpOnly
-      && ['ACTIVE', 'READ_ONLY', 'BLOCKED'].includes(existing.status)
-      && ['ACTIVE', 'READ_ONLY', 'BLOCKED'].includes(status);
-    const requirePinSetup = statusChanged && !switchingBetweenCalendarModes;
-    if (existing.vpOnly && (status === 'VP_ONLY' || status === 'BLOCKED')) {
-      await dbSetVpOnlyAccountActive(target, status === 'VP_ONLY');
+    // Legacy VP-only accounts become regular feature-managed accounts as soon
+    // as their admin status is changed. Keep their PIN unless a new one is given.
+    if (existing.vpOnly && status === 'VP_ONLY') {
+      await dbSetVpOnlyAccountActive(target, true);
       if (statusChanged) await dbResetVpOnlyPin(target);
       await deleteUserSessions(target);
       return res.json({ success: true, status });
     }
-    const preferences = { ...(existing.preferences || {}), ...(requirePinSetup ? { forcePinChange: true } : {}) };
     await dbSaveUser(target, {
       status,
-      ...(statusChanged && pin ? { pin } : (requirePinSetup ? { pin: null } : {})),
-      preferences
+      ...(statusChanged && pin ? { pin } : {}),
     });
-    if (existing.vpOnly && status !== 'VP_ONLY' && status !== 'BLOCKED') await dbPromoteVpOnlyUser(target);
+    if (existing.vpOnly) await dbPromoteVpOnlyUser(target);
     await deleteUserSessions(target);
+    invalidateCalendarEventsResponseCache(target);
     res.json({ success: true, status });
+  });
+
+  app.put('/api/admin/users/:username/features', requireElevatedAdmin, async (req, res) => {
+    const target = String(req.params.username || '').trim().toLowerCase();
+    const existing = await dbGetUser(target);
+    if (!existing) return res.status(404).json({ error: 'Kalendernutzer nicht gefunden.' });
+    if (existing.status === 'ADMIN' || await dbIsAdmin(target)) {
+      return res.status(400).json({ error: 'Features von Admins können nicht geändert werden.' });
+    }
+    const parsed = parseUserFeaturePatch(req.body?.features);
+    if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+    if (Object.keys(parsed.patch).length === 0) {
+      return res.status(400).json({ error: 'Keine Feature-Änderung angegeben.' });
+    }
+    const wasVpOnly = existing.vpOnly === true || existing.status === 'VP_ONLY';
+    const promoteToCalendar = wasVpOnly && parsed.patch.calendar === true;
+    const featureOptions = { vpOnly: wasVpOnly && !promoteToCalendar };
+    const defaults = defaultUserFeatures(featureOptions);
+    const desiredFeatures = resolveUserFeatures({ ...(existing.features ?? defaults), ...parsed.patch }, featureOptions);
+    if (wasVpOnly && !promoteToCalendar) desiredFeatures.calendar = false;
+    const overrides = featureOverridesFromResolved(desiredFeatures, defaults);
+    const promotedStatus = existing.status === 'BLOCKED' ? 'BLOCKED' : 'ACTIVE';
+    try {
+      await dbSetUserFeatureOverrides(target, overrides);
+      if (promoteToCalendar) {
+        await dbSaveUser(target, { status: promotedStatus });
+        await dbPromoteVpOnlyUser(target);
+      }
+    } catch (error) {
+      console.error('[Admin] Features speichern fehlgeschlagen:', error);
+      return res.status(500).json({ error: 'Features konnten nicht gespeichert werden.' });
+    }
+    invalidateCalendarEventsResponseCache(target);
+    res.json({
+      success: true,
+      username: existing.username || target,
+      features: desiredFeatures,
+      status: promoteToCalendar ? promotedStatus : existing.status,
+      vpOnly: promoteToCalendar ? false : wasVpOnly,
+    });
   });
 
   app.put('/api/admin/users/:username/reset-pin', requireElevatedAdmin, async (req, res) => {
@@ -970,13 +1781,13 @@ async function startServer() {
     }
   });
 
-  app.get('/api/categories', requireAuth, async (req, res) => {
+  app.get('/api/categories', requireCalendarAuth, async (req, res) => {
     const username = (req as any).authenticatedUser;
     const [categories, privateData] = await Promise.all([dbGetCategories(), dbGetPrivateCalendar(username)]);
     res.json([...categories, ...privateData.categories]);
   });
 
-  app.post('/api/private-categories', requireWriteAuth, async (req, res) => {
+  app.post('/api/private-categories', requireCalendarWriteAuth, async (req, res) => {
     const username = (req as any).authenticatedUser;
     const name = String(req.body.name || '').trim();
     const color = String(req.body.color || '').trim();
@@ -994,7 +1805,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/private-categories/:id', requireWriteAuth, async (req, res) => {
+  app.delete('/api/private-categories/:id', requireCalendarWriteAuth, async (req, res) => {
     const deleted = await dbDeletePrivateCategory((req as any).authenticatedUser, req.params.id as string);
     if (!deleted) return res.status(404).json({ error: 'Private Kategorie nicht gefunden.' });
     broadcastCalendarChange((req as any).authenticatedUser);
@@ -1031,15 +1842,243 @@ async function startServer() {
     res.status(400).json({ error: 'Invalid payload' });
   });
 
+  // Free rooms API endpoint (calendar sessions and VP-only sessions).
+  app.get('/api/vp-free-rooms', async (req, res) => {
+    try {
+      const date = String(req.query.date || '');
+      const hour = parseInt(String(req.query.hour || ''), 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(hour) || hour < 1 || hour > 12) {
+        return res.status(400).json({ error: 'Invalid date or hour.' });
+      }
+      let username = '';
+      let accountClass = '';
+      let vpOnlySession = false;
+      for (const candidate of cookieTokens(req)) {
+        const calendarUser = await getSessionUsername(candidate);
+        if (calendarUser) {
+          const calendarAccount = await dbGetUser(calendarUser);
+          if (calendarAccount && calendarAccount.status !== 'BLOCKED' && calendarAccount.status !== 'VP_ONLY') {
+            username = calendarUser;
+            accountClass = String(calendarAccount.className || '');
+            break;
+          }
+        }
+        const vpOnlyUser = await getVpOnlySessionUsername(candidate);
+        if (vpOnlyUser) { username = vpOnlyUser; vpOnlySession = true; break; }
+      }
+      if (!username) return res.status(401).json({ error: 'Nicht authentifiziert.' });
+      const routeUsername = (req as CalendarRequest).calendarPathUsername;
+      if (routeUsername && routeUsername.toLowerCase() !== username.toLowerCase()) {
+        return res.status(404).json({ error: 'Not Found' });
+      }
+      const account = await dbGetUser(username);
+      if (!account || account.status === 'BLOCKED') {
+        return res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+      }
+      if (account.status === 'VP_ONLY' && !vpOnlySession) {
+        return res.status(403).json({ error: 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
+      }
+      const isVpOnly = vpOnlySession || account?.vpOnly === true;
+      if (!isVpOnly && requiresPersonalPin(account)) {
+        return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
+      }
+      if (!accountClass) accountClass = String(account?.className || '');
+      const accountFeatures = (await dbIsAdmin(username)) ? allFeaturesEnabled() : (account.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly }));
+      if (!accountFeatures.vp) {
+        return res.status(403).json({ code: 'FEATURE_DISABLED', error: 'Der Vertretungsplan ist für dieses Konto deaktiviert.' });
+      }
+      const rooms = await get_free_rooms_for_date(date, hour);
+      if (!rooms) return res.status(404).json({ error: 'Für dieses Datum sind keine Raumdaten verfügbar.' });
+      const roomsByHour: Record<number, number[]> = { [hour]: rooms };
+      let plan: unknown = null;
+      try {
+        plan = await get_room_plan_for_page(date, false);
+      } catch {
+        plan = null;
+      }
+      if (plan) {
+        for (let period = hour + 1; period <= 8; period += 1) {
+          roomsByHour[period] = get_free_rooms_cached(date, period, plan);
+        }
+      } else {
+        for (let period = hour + 1; period <= 8; period += 1) {
+          const cached = get_free_rooms_from_cache(date, period);
+          if (cached) roomsByHour[period] = cached;
+        }
+      }
+      let nextLessonClass = accountClass;
+      let nextLessonFilter: { subjectKeys?: Set<string>; courseIds?: Set<string> } = {};
+      if (plan) {
+        if (isVpOnly) {
+          const userKey = username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user';
+          nextLessonClass = requestCookieValue(req.headers.cookie, `selected_class_${userKey}`)
+            || requestCookieValue(req.headers.cookie, 'selected_class')
+            || accountClass;
+          const subjectKeys = await dbGetVpSubjectKeys(username, nextLessonClass);
+          nextLessonFilter = { subjectKeys: new Set(subjectKeys ?? []) };
+        } else {
+          const userCourses = Array.isArray(account?.courses)
+            ? account.courses.map((value: unknown) => String(value ?? '').trim()).filter(Boolean)
+            : [];
+          nextLessonFilter = { courseIds: new Set(userCourses) };
+        }
+      }
+      const details = buildFreeRoomDetails({
+        freeRoomsByHour: roomsByHour,
+        selectedPeriod: hour,
+        categories: roomCategorySetsFromEnv(process.env),
+        nextLessonRooms: findClassLessonRoomsInPlan(plan, nextLessonClass, hour + 1, nextLessonFilter),
+      });
+      res.setHeader('Cache-Control', 'private, max-age=30, stale-while-revalidate=60');
+      res.setHeader('Vary', 'Cookie');
+      res.json({ rooms: details.map(detail => String(detail.room)), details });
+    } catch (err) { console.error('Free rooms fetch failed:', err); res.status(502).json({ error: 'Service unreachable.' }); }
+  });
+
+  // Daily VP schedule for the shared daily overview (calendar sessions and VP-only sessions).
+  app.get('/api/vp-day', async (req, res) => {
+    const date = String(req.query.date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ error: 'Ungültiges Datum.' });
+    }
+    let username = '';
+    let vpOnlySession = false;
+    for (const candidate of cookieTokens(req)) {
+      const calendarUser = await getSessionUsername(candidate);
+      if (calendarUser) {
+        const calendarAccount = await dbGetUser(calendarUser);
+        if (calendarAccount && calendarAccount.status !== 'BLOCKED' && calendarAccount.status !== 'VP_ONLY') { username = calendarUser; break; }
+      }
+      const vpOnlyUser = await getVpOnlySessionUsername(candidate);
+      if (vpOnlyUser) { username = vpOnlyUser; vpOnlySession = true; break; }
+    }
+    if (!username) return res.status(401).json({ error: 'Nicht authentifiziert (Session-Token fehlt).' });
+    try {
+      const user = await dbGetUser(username);
+      if (!user || user.status === 'BLOCKED') {
+        return res.status(403).json({ error: 'Dein Konto wurde gesperrt.' });
+      }
+      if (user.status === 'VP_ONLY' && !vpOnlySession) {
+        return res.status(403).json({ error: 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
+      }
+      const isVpOnly = vpOnlySession || user.vpOnly === true;
+      if (!isVpOnly && requiresPersonalPin(user)) {
+        return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
+      }
+      const vpFeatures = (await dbIsAdmin(username)) ? allFeaturesEnabled() : (user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly }));
+      if (!vpFeatures.vp) {
+        return res.status(403).json({ code: 'FEATURE_DISABLED', error: 'Der Vertretungsplan ist für dieses Konto deaktiviert.' });
+      }
+      const accountClass = String(user?.className || '').trim();
+      const plans = await get_week_plans_for_page(monday(date));
+      const plan = (plans.get(date) ?? null) as Record<string, any> | null;
+      const classes = Object.keys(plan?.klassen ?? {});
+      const normalized = accountClass.toLocaleLowerCase('de');
+      let className = classes.find(name => name.toLocaleLowerCase('de') === normalized) ?? null;
+      if (!className) {
+        const grade = normalized.match(/^\s*(\d+)/)?.[1];
+        const gradeClasses = grade ? classes.filter(name => new RegExp(`^${grade}(?:\\D|$)`, 'i').test(name)) : [];
+        className = gradeClasses.find(name => name.toLowerCase() === `${grade}a`) ?? gradeClasses[0] ?? classes[0] ?? null;
+      }
+      const classItem = className ? plan?.klassen?.[className] : null;
+      const rawStunden = classItem?.stunden ?? {};
+      const userCourses = Array.isArray(user?.courses)
+        ? user.courses.map((value: unknown) => String(value ?? '').trim()).filter(Boolean)
+        : [];
+      const storedSubjectKeys = className ? await dbGetVpSubjectKeys(username, className) : null;
+      const subjectKeyFilter = new Set(storedSubjectKeys ?? []);
+      const courseFilter = new Set(subjectKeyFilter.size ? [] : userCourses);
+      let stunden: Record<string, unknown> = rawStunden;
+      if ((subjectKeyFilter.size || courseFilter.size) && rawStunden && typeof rawStunden === 'object') {
+        const filtered: Record<string, unknown> = {};
+        for (const [period, entries] of Object.entries(rawStunden)) {
+          if (!Array.isArray(entries)) continue;
+          const matching = entries.filter((lesson: any) => {
+            if (!lesson || typeof lesson !== 'object') return false;
+            return subjectKeyFilter.size
+              ? lessonMatchesSubjectKeys(lesson, subjectKeyFilter, classItem)
+              : lessonMatchesCourseIds(lesson, courseFilter, classItem);
+          });
+          if (matching.length) filtered[period] = matching;
+        }
+        stunden = filtered;
+      }
+      res.json({
+        className,
+        plan: plan ? {
+          zeitstempel: plan.zeitstempel ?? null,
+          zeitplan: plan.zeitplan ?? null,
+          zusatzinfo: plan.zusatzinfo ?? null,
+          unterrichtsfrei: Boolean(plan.unterrichtsfrei)
+            || (Array.isArray(plan.freieTage) && plan.freieTage.includes(date)),
+          stunden,
+          kurse: classItem?.kurse ?? {},
+        } : null,
+      });
+    } catch (err) {
+      console.error('VP-Tagesplan konnte nicht geladen werden:', err);
+      res.status(502).json({ error: 'Der Stundenplan konnte nicht geladen werden.' });
+    }
+  });
+
+  const clientRuntimeConfig = () => {
+    const publicHostRaw = (process.env.HOST || '127.0.0.1').trim();
+    const publicHost = (publicHostRaw === '0.0.0.0' || publicHostRaw === '::') ? '127.0.0.1' : publicHostRaw;
+    const calendarPort = (process.env.CALLE_PORT || '3000').trim();
+    const calendarFallback = `http://${publicHost}:${calendarPort}`;
+    const preferred = (process.env.CALENDAR_PUBLIC_URL || '').trim();
+    return {
+      kalenderUrl: preferred || calendarFallback,
+      vpEnabled,
+      calendarEnabled,
+      notifyEnabled,
+      notesEnabled,
+      converterEnabled,
+      backgroundEnabled,
+    };
+  };
+  const clientRuntimeConfigJson = () => JSON.stringify(clientRuntimeConfig())
+    .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+
   if (process.env.NODE_ENV !== 'production') {
+    if (converterEnabled) {
+      const converterStateFile = path.join(process.cwd(), '.local-state', 'converter', 'state.json');
+      if (!fs.existsSync(converterStateFile)) {
+        try {
+          const prepare = spawn(process.execPath, [
+            '--import', 'tsx', path.join(process.cwd(), 'ops-ts', 'converter_runtime.ts'), '--prepare',
+          ], { cwd: process.cwd(), detached: true, stdio: 'ignore' });
+          prepare.on('error', () => undefined);
+          prepare.unref();
+        } catch (error) {
+          console.warn('[Konverter] Vorbereitung im Entwicklungsmodus konnte nicht gestartet werden:', error);
+        }
+      }
+    }
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
+      plugins: [{
+        name: 'calle-runtime-config',
+        transformIndexHtml(html) {
+          const script = `<script>window.__CALLE_RUNTIME_CONFIG__=${clientRuntimeConfigJson()};</script>`;
+          return html.includes('</head>') ? html.replace('</head>', `${script}</head>`) : `${script}${html}`;
+        },
+      }],
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath, { index: false }));
+    app.use(express.static(distPath, {
+      index: false,
+      setHeaders(response, assetPath) {
+        if (assetPath.includes(`${path.sep}assets${path.sep}`) && /-[A-Za-z0-9_-]{8,}\.(?:js|css|svg|png|woff2?)$/i.test(assetPath)) {
+          response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          response.setHeader('Cache-Control', 'public, max-age=300');
+        }
+      },
+    }));
     const indexHtmlPath = path.join(distPath, 'index.html');
     const indexHtmlTemplate = fs.readFileSync(indexHtmlPath, 'utf-8');
     app.get('*', (req, res) => {
@@ -1048,47 +2087,81 @@ async function startServer() {
       if (sensitiveProbe || probePath.includes('..')) {
         return res.status(404).type('text/plain').send('Nicht gefunden');
       }
-      if (!['/', '/datenschutz', '/impressum', '/info'].includes(req.path)
+      const isVpReactRoute = isVpReactPageRoute(req.path);
+      const isAccountReactRoute = isAccountReactPageRoute(req.path);
+      if (!['/', '/datenschutz', '/impressum', '/info'].includes(req.path) && !isVpReactRoute && !isAccountReactRoute
         && req.path.split('/').filter(Boolean).length > 1) {
         return res.status(404).type('text/plain').send('Nicht gefunden');
       }
-      const publicHostRaw = (process.env.HOST || '127.0.0.1').trim();
-      const publicHost = (publicHostRaw === '0.0.0.0' || publicHostRaw === '::') ? '127.0.0.1' : publicHostRaw;
-      const calendarPort = (process.env.CAL11_PORT || process.env.PORT || '3000').trim();
-      const vpPort = (process.env.VP_PORT || '8000').trim();
-      const calendarFallback = `http://${publicHost}:${calendarPort}`;
-      const vpFallback = `http://${publicHost}:${vpPort}`;
-      const resolveUrl = (preferred: string | undefined, fallback: string): string => {
-        const normalized = (preferred || '').trim();
-        if (!normalized) return fallback;
-        return normalized;
-      };
-      const runtimeConfig = {
-        kalenderUrl: resolveUrl(process.env.CALENDAR_PUBLIC_URL, calendarFallback),
-        vertretungsplanUrl: resolveUrl(process.env.VERTRETUNGSPLAN_PUBLIC_URL, vpFallback),
-      };
-      const runtimeConfigJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
-      const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CAL11_RUNTIME_CONFIG__=${runtimeConfigJson};</script>`;
+      const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CALLE_RUNTIME_CONFIG__=${clientRuntimeConfigJson()};</script>`;
       const html = indexHtmlTemplate.includes('</head>')
         ? indexHtmlTemplate.replace('</head>', `${runtimeConfigScript}</head>`)
         : `${runtimeConfigScript}${indexHtmlTemplate}`;
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(html);
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on ${HOST}:${PORT}`);
+    try {
+      warm_free_room_caches_from_disk();
+    } catch (error) {
+      console.warn('[vp-data] Freie-Räume-Cache konnte nicht vorbereitet werden:', error);
+    }
   });
+  const notesPadUpgradeProxy = {
+    handleUpgrade: (request: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): boolean => {
+      if (!notesEnabled) return false;
+      const route = matchNotesPadRoute(request.url || '/');
+      if (!route) return false;
+      void (async () => {
+        try {
+          const access = await resolveNotesPadSession(request.headers.cookie, route.username);
+          if (!access || socket.destroyed) return void socket.destroy();
+          const sessionIds = await resolveNotesPadSessionIds(access);
+          if (!sessionIds || socket.destroyed) {
+            socket.destroy();
+            return;
+          }
+          const queryIndex = route.targetPath.indexOf('?');
+          const query = new URLSearchParams(queryIndex >= 0 ? route.targetPath.slice(queryIndex + 1) : '');
+          const padId = (query.get('padId') || '').trim();
+          const isReadOnlyPad = padId.startsWith('r.');
+          const note = padId && !isReadOnlyPad ? await notesGetByPadId(padId) : null;
+          const isOwner = access.kind === 'user' && Boolean(note && note.owner.toLowerCase() === access.username.toLowerCase());
+          if (note?.editLocked && !isOwner && !isReadOnlyPad) {
+            socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+          request.headers.cookie = injectEtherpadSessionCookie(request.headers.cookie, sessionIds);
+          request.headers['x-proxy-path'] = route.prefix;
+          if (note && !isReadOnlyPad && !isOwner) registerNotesPadNonOwnerSocket(note.etherpadPadId, socket);
+          etherpadProxy.handleUpgrade(request, socket, head);
+        } catch (error) {
+          console.error('[NotesProxy] WebSocket:', error);
+          socket.destroy();
+        }
+      })();
+      return true;
+    },
+  };
+  const upgradeProxies: Array<{ handleUpgrade: (request: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => boolean }> = [];
+  if (vpEnabled || notifyEnabled) upgradeProxies.push(vpProxy);
+  if (notifyEnabled) upgradeProxies.push(ntfyProxy);
+  if (notesEnabled) upgradeProxies.push(notesPadUpgradeProxy);
+  attachLocalProxyUpgrades(server, upgradeProxies, process.env.NODE_ENV === 'production');
 }
 
 startServer();
-  const SESSION_COOKIE = 'cal11_session';
+  const SESSION_COOKIE = CALENDAR_SESSION_COOKIE;
   const cookieSecure = (process.env.COOKIE_SECURE || 'true').toLowerCase() === 'true'
-    || [process.env.CALENDAR_PUBLIC_URL, process.env.VERTRETUNGSPLAN_PUBLIC_URL].some(url => url?.startsWith('https://'));
+    || process.env.CALENDAR_PUBLIC_URL?.startsWith('https://');
   function resolveCookieDomain(): string {
     const configured = (process.env.COOKIE_DOMAIN || '').trim().replace(/^\./, '').toLowerCase();
-    const hosts = ['CALENDAR_PUBLIC_URL', 'VERTRETUNGSPLAN_PUBLIC_URL'].map(name => {
+    const hosts = ['CALENDAR_PUBLIC_URL'].map(name => {
       try {
         return new URL(process.env[name] || '').hostname.toLowerCase();
       } catch {
@@ -1101,30 +2174,19 @@ startServer();
       }
       return configured;
     }
-    const [calendarHost, vpHost] = hosts;
-    if (calendarHost && vpHost && calendarHost !== vpHost) {
-      if (vpHost.endsWith(`.${calendarHost}`)) return calendarHost;
-      if (calendarHost.endsWith(`.${vpHost}`)) return vpHost;
-    }
     return '';
   }
   const cookieDomain = resolveCookieDomain();
   function cookieTokens(req: express.Request): string[] {
-    const raw = req.headers.cookie || '';
-    const tokens: string[] = [];
-    for (const part of raw.split(';')) {
-      const [name, ...value] = part.trim().split('=');
-      if (name === SESSION_COOKIE) {
-        const token = decodeURIComponent(value.join('='));
-        if (token && !tokens.includes(token)) tokens.push(token);
-      }
-    }
-    return tokens;
+    return sessionTokensFromCookieHeader(req.headers.cookie);
   }
   function sessionCookie(token: string, maxAgeSeconds = 14 * 86400, domain = cookieDomain): string {
     return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Max-Age=${maxAgeSeconds}; Path=/; HttpOnly; SameSite=Lax${cookieSecure ? '; Secure' : ''}${domain ? `; Domain=${domain}` : ''}`;
   }
   function sessionCookies(token: string, maxAgeSeconds = 14 * 86400): string[] {
     const shared = sessionCookie(token, maxAgeSeconds);
-    return cookieDomain ? [sessionCookie('', 0, ''), shared] : [shared];
+    const cookies = cookieDomain ? [sessionCookie('', 0, ''), shared] : [shared];
+    cookies.push(clearCookieFor(VP_SESSION_COOKIE, cookieSecure));
+    if (cookieDomain) cookies.push(clearCookieFor(VP_SESSION_COOKIE, cookieSecure, cookieDomain));
+    return cookies;
   }

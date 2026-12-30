@@ -7,9 +7,7 @@ npm-debug.log
 
 data
 uploads
-.venv
 .vp_cache
-__pycache__
 .env.*
 !.env.example
 

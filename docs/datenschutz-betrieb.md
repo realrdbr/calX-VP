@@ -2,7 +2,7 @@
 
 Die Datenschutzerklärung bildet die Anwendung ab, ersetzt aber keine Prüfung der konkreten Betreiberpflichten. Eine Zugangsbeschränkung begründet nicht automatisch die Haushaltsausnahme. Name und Anschrift werden ausschließlich aus der lokalen `.env` übernommen und auf der Datenschutzerklärung veröffentlicht. Die `.env` ist von Git und Docker-Build-Kontext ausgeschlossen.
 
-`SUPPORT_MAIL`, `PRIVACY_CONTROLLER`, `PRIVACY_ADDRESS`, `PRIVACY_PROCESSORS` und `PRIVACY_RETENTION` werden zur Laufzeit in beiden Diensten verwendet. Die Werte sind öffentlich. Nach einer Änderung Docker-Container neu erstellen. Name und Hosting entsprechen den Betreiberangaben; nginx ist selbst betriebene Software, kein eigener Empfänger. STRATO-Vertrag zur Auftragsverarbeitung und tatsächlichen Rechenzentrumsstandort prüfen. Eventuelle externe Push-Dienste hängen von ntfy- und App-Konfiguration ab.
+`SUPPORT_MAIL`, `PRIVACY_CONTROLLER`, `PRIVACY_ADDRESS`, `PRIVACY_PROCESSORS` und `PRIVACY_RETENTION` werden zur Laufzeit in der Anwendung verwendet. Die Werte sind öffentlich. Nach einer Änderung Docker-Container neu erstellen. Name und Hosting entsprechen den Betreiberangaben; nginx ist selbst betriebene Software, kein eigener Empfänger. STRATO-Vertrag zur Auftragsverarbeitung und tatsächlichen Rechenzentrumsstandort prüfen. Eventuelle externe Push-Dienste hängen von ntfy- und App-Konfiguration ab.
 
 ## Zusätzliches Löschkonzept – noch einzurichten
 
@@ -19,7 +19,7 @@ Produktion über HTTPS betreiben und `COOKIE_SECURE=true` setzen. Die PIN-Pflich
 
 ## Containerlogs ohne zusätzlichen Dienst oder Port
 
-Compose verwendet den nativen Docker-Treiber `journald`. Das setzt einen Linux-Docker-Host mit systemd-journald voraus. `docker logs CONTAINER` und `docker compose logs --tail=200 app vp` funktionieren weiterhin. nginx benötigt keine Konfigurationsänderung.
+Compose verwendet den nativen Docker-Treiber `journald`. Das setzt einen Linux-Docker-Host mit systemd-journald voraus. `docker logs CONTAINER` und `docker compose logs --tail=200 app` funktionieren weiterhin. nginx benötigt keine Konfigurationsänderung.
 
 Die Frist wird von journald auf dem Host verwaltet, nicht von Compose. Die Änderung von `.env` allein aktiviert daher keine Löschung. Der Betreiber hat der Aufbewahrung von 7 Tagen für das **gesamte Systemjournal** ausdrücklich zugestimmt. Andere dort gespeicherte Serverlogs sind ebenfalls betroffen.
 
@@ -27,23 +27,23 @@ Vom Projektverzeichnis auf dem Server aus:
 
 ```sh
 # Konfiguration zuerst anzeigen; liest ausschließlich LOG_RETENTION_DAYS.
-python3 ops/configure_journal.py
+node --import tsx ops-ts/configure_journal.ts
 # Hostkonfiguration und stündliche Bereinigung einrichten.
-sudo python3 ops/configure_journal.py --install
+sudo node --import tsx ops-ts/configure_journal.ts --install
 # Bestehende Container mit dem neuen Logging-Treiber neu erstellen.
 docker compose up -d --build
 # Logs wie gewohnt lesen.
-docker compose logs --tail=200 app vp
+docker compose logs --tail=200 app
 ```
 
-Das Skript benötigt nur Python 3. Es liest die `.env` als Text und führt keine Shellbefehle daraus aus. Es installiert eine journald-Drop-in-Datei und eine systemd-Service-/Timerdatei. `MaxRetentionSec` legt die Aufbewahrung fest, `MaxFileSec=1h` begrenzt Journaldateien zeitlich. Der stündliche Timer rotiert und bereinigt archivierte Dateien zusätzlich, auch bei geringem Logaufkommen. journald löscht ganze Dateien, nicht einzelne Zeilen; Rotation und Prüfintervall können die tatsächliche Verweildauer verlängern. Während der Server ausgeschaltet ist, läuft keine Bereinigung. Speicherlimits des Hosts können früher löschen.
+Das Skript benötigt Node.js und liest die `.env` als Text; Werte daraus werden nicht als Shellbefehle ausgeführt. Es installiert eine journald-Drop-in-Datei und eine systemd-Service-/Timerdatei. `MaxRetentionSec` legt die Aufbewahrung fest, `MaxFileSec=1h` begrenzt Journaldateien zeitlich. Der stündliche Timer rotiert und bereinigt archivierte Dateien zusätzlich, auch bei geringem Logaufkommen. journald löscht ganze Dateien, nicht einzelne Zeilen; Rotation und Prüfintervall können die tatsächliche Verweildauer verlängern. Während der Server ausgeschaltet ist, läuft keine Bereinigung. Speicherlimits des Hosts können früher löschen.
 
 Prüfen:
 
 ```sh
-systemctl status cal11-journal-retention.timer
-systemctl cat cal11-journal-retention.service
-journalctl -u cal11-journal-retention.service --since today
+systemctl status calle-journal-retention.timer
+systemctl cat calle-journal-retention.service
+journalctl -u calle-journal-retention.service --since today
 systemd-analyze cat-config systemd/journald.conf
 ```
 
@@ -53,7 +53,7 @@ Separate nginx-Dateilogs, rsyslog-Kopien und Backups unterliegen ihren eigenen H
 
 ## Verifikation
 
-Die Regressionstests prüfen PIN-Pflicht, Überschreibschutz, gelöschte und verschobene Termine, aktuelle Kurszuordnung sowie die sichere Erzeugung der Journal-Konfiguration. `tests/sql-privacy-pin.test.ts` läuft nur mit `CAL11_SQL_INTEGRATION=1` gegen die ausdrücklich isolierte Datenbank `regression` auf Host `database` und ist im normalen Testlauf deaktiviert.
+Die Regressionstests prüfen PIN-Pflicht, Überschreibschutz, gelöschte und verschobene Termine, aktuelle Kurszuordnung sowie die sichere Erzeugung der Journal-Konfiguration. `tests/sql-privacy-pin.test.ts` läuft nur mit `CALLE_SQL_INTEGRATION=1` gegen die ausdrücklich isolierte Datenbank `regression` auf Host `database` und ist im normalen Testlauf deaktiviert.
 
 Kalendererinnerungen werden nur zum errechneten Versandtermin mit einem Nachholfenster von 20 Minuten gesendet. Alte Erinnerungen werden nicht an späteren Tagen nachgeholt. Vor dem Versand werden aktueller Datensatz, Löschstatus, Kurszuordnung und Benachrichtigungseinstellungen erneut gelesen. Eine bereits zugestellte Push-Mitteilung kann dadurch nicht rückwirkend geändert werden.
 
@@ -105,7 +105,7 @@ Diese Tatsachen dürfen nicht durch erfundene Fristen oder Zusicherungen ersetzt
 `start-all` richtet neben journald `/etc/logrotate.d/nginx` ein und aktiviert den
 vorhandenen `logrotate.timer`. Voraussetzung ist ein installiertes logrotate-Paket
 mit systemd-Timer. Die vorherige nginx-Rotationsregel wird einmalig nach
-`/etc/nginx-logrotate.cal11-original` gesichert. Eine Friständerung oder diese neue
+`/etc/nginx-logrotate.calle-original` gesichert. Eine Friständerung oder diese neue
 Regel ändert den Fingerabdruck und löst die Einrichtung erneut aus.
 
 Erfasst werden ausschließlich reguläre nginx-Logpfade `/var/log/nginx/*.log`.
