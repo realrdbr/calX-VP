@@ -221,11 +221,11 @@ aside.side {
 }
 .admin-subnav-link:hover small, .admin-subnav-link.on small { background: var(--surface); color: var(--muted); }
 .sub-nav .admin-subnav-exit {
-  display: grid; width: 22px; min-width: 22px; flex: none; place-items: center;
-  padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--field); color: var(--muted);
+  display: grid; width: 22px; min-width: 22px; height: 22px; align-self: center; flex: none; place-items: center;
+  padding: 0; border: 0; border-radius: 50%; background: var(--field); color: var(--muted);
   box-shadow: none; cursor: pointer;
 }
-.sub-nav .admin-subnav-exit:hover { transform: none; border-color: color-mix(in srgb, var(--muted) 40%, var(--line)); background: color-mix(in srgb, var(--muted) 12%, var(--surface)); color: var(--text); }
+.sub-nav .admin-subnav-exit:hover { transform: none; background: color-mix(in srgb, var(--muted) 12%, var(--surface)); color: var(--text); }
 .admin-subnav-exit svg { width: 11px; height: 11px; }
 
 .side-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 12px; padding-top: 8px; }
