@@ -28,12 +28,7 @@ interface Props {
 
 function CompletionMark({ completed }: { completed?: boolean }) {
   if (!completed) return null;
-  return <>
-    <span className="sr-only">Erledigt</span>
-    <svg aria-hidden="true" className="pointer-events-none absolute inset-0 z-10 h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
-      <line x1="100" y1="0" x2="0" y2="100" stroke="#dc2626" strokeWidth="3" vectorEffect="non-scaling-stroke" />
-    </svg>
-  </>;
+  return <span className="sr-only">Erledigt</span>;
 }
 
 const MAX_MONTH_EVENT_LANES = 3;
@@ -964,6 +959,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                             bar.end - bar.start > 1 ? 'is-multiday' : '',
                             bar.continuesBefore ? 'is-continued-before' : '',
                             bar.continuesAfter ? 'is-continued-after' : '',
+                            bar.event.completed ? 'is-completed' : '',
                           ].filter(Boolean).join(' ')}
                           style={{
                             ...getEventCardStyle(bar.event),

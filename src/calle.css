@@ -1056,7 +1056,7 @@
 .cal-modal .event-modal-head h2 { margin: 0; color: var(--cal-text); font-size: 19px; font-weight: 700; line-height: 1.25; letter-spacing: -.01em; }
 .cal-modal .event-modal-panel .event-modal-close { display: grid; width: 36px; height: 36px; min-height: 36px; flex: none; place-items: center; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--cal-muted); cursor: pointer; transition: background .15s ease, color .15s ease; }
 .cal-modal .event-modal-panel .event-modal-close:hover { background: var(--cal-field); color: var(--cal-text); }
-.cal-modal .event-modal-form { display: grid; gap: 16px; padding: 4px clamp(18px, 3vw, 24px) clamp(18px, 3vw, 24px); overflow-y: auto; overscroll-behavior: contain; }
+.cal-modal .event-modal-form { display: grid; align-content: start; gap: 16px; padding: 4px clamp(18px, 3vw, 24px) clamp(18px, 3vw, 24px); overflow-y: auto; overscroll-behavior: contain; }
 .cal-modal .event-modal-form label { line-height: 1.35; }
 .cal-modal .event-conflict { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid color-mix(in srgb, #d97706 30%, var(--cal-border)); border-radius: 12px; background: color-mix(in srgb, #f59e0b 8%, var(--cal-surface)); color: var(--cal-text); font-size: 12.5px; line-height: 1.5; }
 .cal-modal .event-conflict > svg { flex: none; margin-top: 1px; color: #b45309; }
@@ -1117,7 +1117,7 @@
 .cal-modal .event-modal-panel .event-modal-delete:hover,
 .cal-modal .event-modal-panel .event-modal-delete.is-confirming { background: color-mix(in srgb, #dc2626 9%, var(--cal-surface)); }
 .cal-modal .event-modal-actions > div:last-child { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.cal-modal .event-view-content { display: grid; min-width: 0; gap: 14px; padding: 4px clamp(18px, 3vw, 24px) clamp(18px, 3vw, 24px); overflow-y: auto; }
+.cal-modal .event-view-content { display: grid; min-width: 0; align-content: start; gap: 14px; padding: 4px clamp(18px, 3vw, 24px) clamp(18px, 3vw, 24px); overflow-y: auto; }
 .cal-modal .event-view-summary { display: grid; gap: 6px; min-width: 0; }
 .cal-modal .event-view-summary h3 { margin: 0; color: var(--cal-text); font-size: 20px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
 .cal-modal .event-view-when { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--cal-muted); font-size: 13px; }
@@ -1206,6 +1206,8 @@
 .calendar-month-event strong, .calendar-month-event small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-month-event strong { font-size: 10px; font-weight: 750; }
 .calendar-month-event small { font-size: 9px; opacity: .9; }
+.calendar-month-event.is-completed,
+.desktop-calendar .is-completed { opacity: .6; text-decoration: line-through; }
 .calendar-month-event.is-continued-before { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .calendar-month-event.is-continued-after { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .calendar-month-event.is-completed strong,
@@ -4082,11 +4084,16 @@ input:-webkit-autofill:focus {
   .mcal-filters {
     display: flex;
     flex: 1;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 8px 16px;
     min-width: 0;
     padding: 2px 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
   }
+  .mcal-filters::-webkit-scrollbar { display: none; }
   .mcal-filters button {
     display: inline-flex;
     flex: none;

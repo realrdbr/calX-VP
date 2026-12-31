@@ -312,7 +312,7 @@
   width: 22px;
   height: 22px;
   place-items: center;
-  border: 1px solid var(--shell-border);
+  border: 0;
   border-radius: 50%;
   background: var(--shell-surface);
   color: var(--accent);
@@ -465,12 +465,11 @@
   .app-shell > .dock-wrap > .dock > .dock-admin-slot .dock-admin-btn.is-current > svg,
   .app-shell > .dock-wrap > .dock > .dock-admin-slot .dock-admin-btn.on > svg { color: var(--muted); }
   .dock.has-admin .dock-admin-exit {
-    position: static; z-index: auto; width: 22px; min-width: 22px; height: auto; flex: none;
-    padding: 0; border: 1px solid var(--line); border-radius: 50%;
+    position: static; z-index: auto; width: 22px; min-width: 22px; height: 22px; align-self: center; flex: none;
+    padding: 0; border: 0; border-radius: 50%;
     background: var(--field); color: var(--muted); box-shadow: none; cursor: pointer;
   }
   .dock.has-admin .dock-admin-exit:hover {
-    border-color: color-mix(in srgb, var(--muted) 40%, var(--line));
     background: color-mix(in srgb, var(--muted) 12%, var(--surface)); color: var(--text);
     transform: none;
   }
