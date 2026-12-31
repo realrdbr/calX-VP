@@ -2060,7 +2060,6 @@ export default function NotesPage() {
         <div className="notes-scroll">
           <div className="notes-container">
             <div className="notes-mobile-bar">{headActions}</div>
-            <p className="notes-intro">Schreibt gemeinsam in Echtzeit. Teile Dokumente per Link, Benutzername oder mit deinem Kurs.</p>
 
             {banner && <NotesBanner banner={banner} onClose={() => setBanner(null)} />}
 

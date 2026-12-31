@@ -8,6 +8,7 @@ import LoginLockNotice from '../components/LoginLockNotice';
 import CalleLogo from '../components/CalleLogo';
 import LegalLinks from '../components/LegalLinks';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+import { APP_VERSION } from '../lib/version';
 import type { UserFeatures } from '../types';
 
 export default function Home() {
@@ -330,6 +331,7 @@ export default function Home() {
 
       <footer className="site-footer">
         <LegalLinks />
+        <span className="site-version">{APP_VERSION}</span>
       </footer>
     </div>
   );

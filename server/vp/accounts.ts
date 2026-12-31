@@ -6,6 +6,7 @@ import mysql from 'mysql2/promise';
 import argon2 from 'argon2';
 import { notificationAppliesAtFromEventKey } from './notifications.ts';
 import type { SavedPlanFilter } from './types.ts';
+import { generateNtfyPassword } from '../ntfyPassword.ts';
 import { parseUserFeatureOverrides, resolveUserFeatures } from '../userFeatures.ts';
 import type { UserFeatureOverrides, UserFeatures } from '../userFeatures.ts';
 
@@ -159,6 +160,30 @@ function asBytes(value: unknown): Uint8Array | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validatePlanSubjectColors(value: unknown): Record<string, string> {
+  if (value === undefined || value === null) return {};
+  if (!isRecord(value)) throw new ValueError('Die Farben des Presets sind ungültig.');
+  const entries = Object.entries(value);
+  if (entries.length > 128) throw new ValueError('Zu viele Farben im Preset.');
+  const colors: Record<string, string> = {};
+  for (const [key, color] of entries) {
+    if (!key.startsWith('subject:') || key.length > 160 || typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) {
+      throw new ValueError('Die Farben des Presets sind ungültig.');
+    }
+    colors[key] = color.toLowerCase();
+  }
+  return colors;
+}
+
+function readPlanSubjectColors(raw: unknown): Record<string, string> {
+  if (typeof raw !== 'string' || !raw) return {};
+  try {
+    return validatePlanSubjectColors(JSON.parse(raw));
+  } catch {
+    return {};
+  }
 }
 
 function safeCompare(left: Uint8Array, right: Uint8Array): boolean {
@@ -550,7 +575,8 @@ export class AccountStore {
       );
       CREATE TABLE IF NOT EXISTS user_selected_classes(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,class_name TEXT NOT NULL,PRIMARY KEY(user_id,class_name));
       CREATE TABLE IF NOT EXISTS user_subject_selections(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,class_name TEXT NOT NULL,subject_key TEXT NOT NULL,PRIMARY KEY(user_id,class_name,subject_key));
-      CREATE TABLE IF NOT EXISTS user_named_plan_filters(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 32),class_name TEXT NOT NULL,subject_keys_json TEXT NOT NULL,PRIMARY KEY(user_id,name));
+      CREATE TABLE IF NOT EXISTS user_named_plan_filters(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 32),class_name TEXT NOT NULL,subject_keys_json TEXT NOT NULL,subject_colors_json TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(user_id,name));
+      CREATE TABLE IF NOT EXISTS user_standard_plan_colors(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,class_name TEXT NOT NULL,colors_json TEXT NOT NULL,PRIMARY KEY(user_id,class_name));
       CREATE TABLE IF NOT EXISTS user_selected_teachers(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,teacher_name TEXT NOT NULL,PRIMARY KEY(user_id,teacher_name));
       CREATE TABLE IF NOT EXISTS user_notification_settings(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,settings_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,csrf_token TEXT NOT NULL,expires_at TEXT NOT NULL,created_at TEXT NOT NULL);
@@ -585,6 +611,7 @@ export class AccountStore {
       this.addSqliteColumn(db, 'vp_only_users', 'must_change_pin', 'INTEGER NOT NULL DEFAULT 1');
       this.addSqliteColumn(db, 'vp_only_users', 'info_acknowledged', 'INTEGER NOT NULL DEFAULT 0');
       this.addSqliteColumn(db, 'vp_only_users', 'display_preferences', "TEXT NOT NULL DEFAULT '{}'");
+      this.addSqliteColumn(db, 'user_named_plan_filters', 'subject_colors_json', "TEXT NOT NULL DEFAULT '{}'");
       const missingAppliesAt = db.prepare("SELECT user_id,event_key FROM notification_deliveries WHERE applies_at IS NULL AND deleted_at IS NULL").all();
       const updateAppliesAt = db.prepare("UPDATE notification_deliveries SET applies_at=? WHERE user_id=? AND event_key=? AND applies_at IS NULL");
       for (const row of missingAppliesAt) {
@@ -618,7 +645,8 @@ export class AccountStore {
       `CREATE TABLE IF NOT EXISTS user_features(username VARCHAR(64) PRIMARY KEY,features LONGTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS vp_user_selected_classes(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,class_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS vp_user_subject_selections(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,subject_key VARCHAR(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,PRIMARY KEY(user_id,class_name,subject_key),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-      `CREATE TABLE IF NOT EXISTS vp_user_named_plan_filters(user_id BIGINT NOT NULL,name VARCHAR(32) NOT NULL,class_name VARCHAR(64) NOT NULL,subject_keys_json LONGTEXT NOT NULL,PRIMARY KEY(user_id,name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_user_named_plan_filters(user_id BIGINT NOT NULL,name VARCHAR(32) NOT NULL,class_name VARCHAR(64) NOT NULL,subject_keys_json LONGTEXT NOT NULL,subject_colors_json LONGTEXT NULL,PRIMARY KEY(user_id,name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      `CREATE TABLE IF NOT EXISTS vp_user_standard_plan_colors(user_id BIGINT NOT NULL,class_name VARCHAR(64) NOT NULL,colors_json LONGTEXT NOT NULL,PRIMARY KEY(user_id,class_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS vp_user_teacher_selections(user_id BIGINT NOT NULL,teacher_name VARCHAR(64) NOT NULL,PRIMARY KEY(user_id,teacher_name),FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS vp_user_notification_settings(user_id BIGINT PRIMARY KEY,settings_json LONGTEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES vp_users(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
       `CREATE TABLE IF NOT EXISTS app_sessions(token_hash CHAR(64) PRIMARY KEY,username VARCHAR(64) NOT NULL,csrf_token VARCHAR(255) NOT NULL,expires_at DATETIME(3) NOT NULL,created_at DATETIME(3) NOT NULL,INDEX idx_app_sessions_user(username),INDEX idx_app_sessions_expiry(expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -633,7 +661,7 @@ export class AccountStore {
     // vp_only_users and vp_only_sessions stay as they are because their username columns are
     // linked by a foreign key; the session query compares them with an explicit COLLATE.
     const collationRows = await connection.query(
-      "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('app_sessions','vp_user_selected_classes','vp_user_subject_selections','vp_user_named_plan_filters','vp_user_teacher_selections','vp_user_notification_settings','vp_login_attempts','vp_notification_deliveries','user_event_completions') AND TABLE_COLLATION<>'utf8mb4_unicode_ci'",
+      "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('app_sessions','vp_user_selected_classes','vp_user_subject_selections','vp_user_named_plan_filters','vp_user_standard_plan_colors','vp_user_teacher_selections','vp_user_notification_settings','vp_login_attempts','vp_notification_deliveries','user_event_completions') AND TABLE_COLLATION<>'utf8mb4_unicode_ci'",
     );
     if (collationRows.rows.length) {
       await connection.query('SET FOREIGN_KEY_CHECKS=0');
@@ -667,6 +695,7 @@ export class AccountStore {
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN must_change_pin TINYINT(1) NOT NULL DEFAULT 1"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN info_acknowledged TINYINT(1) NOT NULL DEFAULT 0"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_only_users ADD COLUMN display_preferences LONGTEXT NOT NULL DEFAULT '{}'"));
+    await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_user_named_plan_filters ADD COLUMN subject_colors_json LONGTEXT NULL"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_notification_deliveries ADD COLUMN applies_at VARCHAR(40) DEFAULT NULL"));
     await ignoreMysqlDuplicateColumn(connection.query("ALTER TABLE vp_notification_deliveries ADD COLUMN deleted_at VARCHAR(40) DEFAULT NULL"));
     const missingAppliesAt = await connection.query("SELECT user_id,event_key FROM vp_notification_deliveries WHERE applies_at IS NULL AND deleted_at IS NULL");
@@ -1213,7 +1242,7 @@ export class AccountStore {
         if (calendarRow && calendarRow.status !== 'BLOCKED' && (calendarPin ? verifySharedPin(pin, calendarPin) : pin.length === 0)) {
           const calendarUsername = asString(calendarRow.username);
           const resolvedClass = asString(calendarRow.class_name || process.env.VP_DEFAULT_CLASS || '11').trim() || '11';
-          const ntfyPassword = randomBytes(24).toString('base64url');
+          const ntfyPassword = generateNtfyPassword();
           await db.query(`INSERT INTO vp_users(username,pin_hash,class_name,active,ntfy_topic,ntfy_username,ntfy_password_encrypted,created_at)
             VALUES(?,'',?,1,?,?,?,?) ON DUPLICATE KEY UPDATE username=VALUES(username)`, [
             calendarUsername,
@@ -1309,7 +1338,7 @@ export class AccountStore {
           const calendarUsername = asString(shared.username);
           const existingProfile = await db.query('SELECT id FROM vp_users WHERE LOWER(username)=LOWER(?)', [calendarUsername]);
           if (!existingProfile.rows.length) {
-            const ntfyPassword = randomBytes(24).toString('base64url');
+            const ntfyPassword = generateNtfyPassword();
             const className = asString(shared.class_name || process.env.VP_DEFAULT_CLASS || '11').trim() || '11';
             await db.query(`INSERT INTO vp_users(username,pin_hash,class_name,active,ntfy_topic,ntfy_username,ntfy_password_encrypted,created_at)
               VALUES(?,'',?,1,?,?,?,?) ON DUPLICATE KEY UPDATE username=VALUES(username)`, [
@@ -1454,7 +1483,7 @@ export class AccountStore {
   async getSavedPlanFilters(userId: number): Promise<SavedPlanFilter[]> {
     return this.withConnection(async db => {
       const rows = (await db.query(
-        `SELECT name,class_name,subject_keys_json FROM ${this.backend.kind === 'sqlite' ? 'user_named_plan_filters' : 'vp_user_named_plan_filters'} WHERE user_id=? ORDER BY name`,
+        `SELECT name,class_name,subject_keys_json,subject_colors_json FROM ${this.backend.kind === 'sqlite' ? 'user_named_plan_filters' : 'vp_user_named_plan_filters'} WHERE user_id=? ORDER BY name`,
         [userId],
       )).rows;
       const filters: SavedPlanFilter[] = [];
@@ -1471,7 +1500,13 @@ export class AccountStore {
           || subjectKeys.some(value => typeof value !== 'string' || !value.startsWith('subject:') || value.length > 160)) {
           throw new Error('Gespeicherte VP-Filterdaten sind ungültig.');
         }
-        filters.push({ name, class_name: className, subject_keys: [...new Set(subjectKeys)] as string[] });
+        const subjectColors = readPlanSubjectColors(row.subject_colors_json);
+        filters.push({
+          name,
+          class_name: className,
+          subject_keys: [...new Set(subjectKeys)] as string[],
+          ...(Object.keys(subjectColors).length ? { subject_colors: subjectColors } : {}),
+        });
       }
       return filters;
     });
@@ -1486,12 +1521,42 @@ export class AccountStore {
       || subjectKeys.some(value => typeof value !== 'string' || !value.startsWith('subject:') || value.length > 160)) {
       throw new ValueError('Der gespeicherte Filter ist ungültig.');
     }
+    const subjectColors = validatePlanSubjectColors(filter.subject_colors);
     await this.withConnection(async db => {
       const table = this.backend.kind === 'sqlite' ? 'user_named_plan_filters' : 'vp_user_named_plan_filters';
       const sql = this.backend.kind === 'sqlite'
-        ? `INSERT INTO ${table}(user_id,name,class_name,subject_keys_json) VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET class_name=excluded.class_name,subject_keys_json=excluded.subject_keys_json`
-        : `INSERT INTO ${table}(user_id,name,class_name,subject_keys_json) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE class_name=VALUES(class_name),subject_keys_json=VALUES(subject_keys_json)`;
-      await db.query(sql, [userId, name, className, JSON.stringify(subjectKeys)]);
+        ? `INSERT INTO ${table}(user_id,name,class_name,subject_keys_json,subject_colors_json) VALUES(?,?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET class_name=excluded.class_name,subject_keys_json=excluded.subject_keys_json,subject_colors_json=excluded.subject_colors_json`
+        : `INSERT INTO ${table}(user_id,name,class_name,subject_keys_json,subject_colors_json) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE class_name=VALUES(class_name),subject_keys_json=VALUES(subject_keys_json),subject_colors_json=VALUES(subject_colors_json)`;
+      await db.query(sql, [userId, name, className, JSON.stringify(subjectKeys), JSON.stringify(subjectColors)]);
+    });
+  }
+
+  async getStandardPlanColors(userId: number, className: string): Promise<Record<string, string>> {
+    const normalizedClass = className.trim();
+    if (!normalizedClass || normalizedClass.length > 64) return {};
+    return this.withConnection(async db => {
+      const rows = (await db.query(
+        `SELECT colors_json FROM ${this.backend.kind === 'sqlite' ? 'user_standard_plan_colors' : 'vp_user_standard_plan_colors'} WHERE user_id=? AND class_name=?`,
+        [userId, normalizedClass],
+      )).rows;
+      return readPlanSubjectColors(rows[0]?.colors_json);
+    });
+  }
+
+  async saveStandardPlanColors(userId: number, className: string, colors: Record<string, string>): Promise<void> {
+    const normalizedClass = className.trim();
+    if (!normalizedClass || normalizedClass.length > 64) throw new ValueError('Die Klasse ist ungültig.');
+    const validated = validatePlanSubjectColors(colors);
+    await this.withConnection(async db => {
+      const table = this.backend.kind === 'sqlite' ? 'user_standard_plan_colors' : 'vp_user_standard_plan_colors';
+      if (!Object.keys(validated).length) {
+        await db.query(`DELETE FROM ${table} WHERE user_id=? AND class_name=?`, [userId, normalizedClass]);
+        return;
+      }
+      const sql = this.backend.kind === 'sqlite'
+        ? `INSERT INTO ${table}(user_id,class_name,colors_json) VALUES(?,?,?) ON CONFLICT(user_id,class_name) DO UPDATE SET colors_json=excluded.colors_json`
+        : `INSERT INTO ${table}(user_id,class_name,colors_json) VALUES(?,?,?) ON DUPLICATE KEY UPDATE colors_json=VALUES(colors_json)`;
+      await db.query(sql, [userId, normalizedClass, JSON.stringify(validated)]);
     });
   }
 

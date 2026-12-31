@@ -637,18 +637,15 @@
 .opt-dots input[type="color"]::-webkit-color-swatch-wrapper,
 .opt-color::-webkit-color-swatch-wrapper,
 .opt-color-row input[type="color"]::-webkit-color-swatch-wrapper,
-.opt-cat-add input[type="color"]::-webkit-color-swatch-wrapper,
-.opt-chip-color::-webkit-color-swatch-wrapper { padding: 0; }
+.opt-cat-add input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 .opt-dots input[type="color"]::-webkit-color-swatch,
 .opt-color::-webkit-color-swatch,
 .opt-color-row input[type="color"]::-webkit-color-swatch,
-.opt-cat-add input[type="color"]::-webkit-color-swatch,
-.opt-chip-color::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.opt-cat-add input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 50%; }
 .opt-dots input[type="color"]::-moz-color-swatch,
 .opt-color::-moz-color-swatch,
 .opt-color-row input[type="color"]::-moz-color-swatch,
-.opt-cat-add input[type="color"]::-moz-color-swatch,
-.opt-chip-color::-moz-color-swatch { border: 0; border-radius: 50%; }
+.opt-cat-add input[type="color"]::-moz-color-swatch { border: 0; border-radius: 50%; }
 .opt-page .calle-set-foot { margin: 6px 0 0; padding: 0; border: 0; }
 .opt-err { margin: 0 0 12px; color: #d93a54; font-size: 14px; }
 .opt-empty { padding: 22px 16px; color: var(--cal-muted); font-size: 14px; text-align: center; }
@@ -707,24 +704,8 @@
 }
 .opt-chip b { display: block; font-size: 14px; overflow-wrap: anywhere; }
 .opt-chip small { color: var(--cal-muted); font-size: 12px; }
-.opt-chip.on { padding-right: 34px; border-color: var(--cal-pink); color: var(--cal-pink); }
+.opt-chip.on { border-color: var(--cal-pink); color: var(--cal-pink); }
 .opt-chip.on small { color: inherit; }
-.opt-chip-color {
-  position: absolute;
-  top: 7px;
-  right: 7px;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  overflow: hidden;
-  border: 2px solid var(--cal-surface);
-  border-radius: 50%;
-  background: none;
-  appearance: none;
-  -webkit-appearance: none;
-  cursor: pointer;
-}
-.opt-reset-link { display: block; margin: 0 0 14px; color: var(--cal-pink); font-size: 14px; font-weight: 700; }
 .opt-color-row {
   display: flex;
   min-height: 58px;
@@ -876,12 +857,29 @@
     top: 0;
     z-index: 5;
   }
+  .opt-desk-title {
+    display: flex;
+    min-width: 0;
+    flex: 0 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    margin-right: auto;
+  }
   .opt-desk-header h1 {
-    margin: 0 auto 0 0;
+    margin: 0;
     font-size: 24px;
     font-weight: 700;
     letter-spacing: -.03em;
     line-height: 1.1;
+  }
+  .opt-desk-version {
+    color: var(--cal-muted);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: .03em;
+    opacity: .8;
   }
   .opt-desk-header button, .opt-desk-header .opt-desk-avatar, .opt-desk-header .opt-desk-who { flex: none; }
   .opt-desk-avatar {
@@ -1034,43 +1032,8 @@
     white-space: nowrap;
   }
   .opt-desk-tile.on { border-color: var(--cal-pink); background: color-mix(in srgb, var(--cal-pink) 14%, transparent); }
-  .opt-desk-tile.on .opt-desk-tile-btn { padding-right: 36px; }
   .opt-desk-tile.on b { color: var(--cal-pink); }
   .opt-desk-tile.on small { color: color-mix(in srgb, var(--cal-pink) 65%, var(--cal-text)); }
-  .opt-desk-tile-color {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: none;
-    appearance: none;
-    -webkit-appearance: none;
-    cursor: pointer;
-  }
-  .opt-desk-tile-color::-webkit-color-swatch-wrapper { padding: 0; }
-  .opt-desk-tile-color::-webkit-color-swatch { border: 2px solid var(--cal-surface); border-radius: 50%; }
-  .opt-desk-tile-color::-moz-color-swatch { border: 2px solid var(--cal-surface); border-radius: 50%; }
-  .opt-desk-tile-reset {
-    position: absolute;
-    right: 8px;
-    bottom: 5px;
-    display: grid;
-    width: 20px;
-    height: 20px;
-    place-items: center;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: none;
-    color: var(--cal-muted);
-    cursor: pointer;
-  }
-  .opt-desk-tile-reset:hover { color: var(--cal-pink); }
-  .opt-desk-tile-reset svg { width: 12px; height: 12px; }
   .opt-desk-empty { margin: 0; color: var(--cal-muted); font-size: 13px; }
 
   .opt-desk-cats { display: grid; }

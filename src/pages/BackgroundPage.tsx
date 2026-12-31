@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useParams } from 'react-router-dom';
+import { Upload } from 'lucide-react';
 import { getApiUrl } from '../lib/api';
 import './converter.css';
 
@@ -178,7 +179,7 @@ export default function BackgroundPage() {
               aria-hidden="true"
             />
             <button type="button" className="converter-drop-btn" onClick={() => fileInputRef.current?.click()} disabled={busy}>
-              <span className="converter-drop-icon" aria-hidden="true">🖼</span>
+              <span className="converter-drop-icon" aria-hidden="true"><Upload size={24} /></span>
               <span className="converter-drop-copy">
                 <strong>Bild auswählen</strong>
                 <small>PNG, JPG, WebP · maximal 10 MB</small>

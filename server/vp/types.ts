@@ -52,6 +52,7 @@ export interface SavedPlanFilter {
   name: string;
   class_name: string;
   subject_keys: readonly string[];
+  subject_colors?: Record<string, string>;
 }
 
 export interface NotifySettings {

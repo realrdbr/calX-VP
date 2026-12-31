@@ -4,6 +4,7 @@ import { permitsPinSetupRequest, requiresPersonalPin } from './server/pinPolicy'
 import legalDefaults from './public/legal-defaults.json';
 import privacySections from './public/privacy.json';
 import { setVisibleEventCompletion } from "./server/eventCompletion";
+import { generateNtfyPassword } from './server/ntfyPassword';
 import { isAccountReactPageRoute, isSharedVpBootstrapRoute, isVpReactPageRequest, isVpReactPageRoute, normalizeNtfyRoute, normalizeUsernameRoute, prefixRootRelativeUrls } from './server/usernameRoute';
 import { attachLocalProxyUpgrades, createLocalServiceProxy } from './server/localServiceProxy';
 import { registerNotesPadNonOwnerSocket } from './server/notesPadConnections';
@@ -1621,7 +1622,7 @@ async function startServer() {
     if (isVpOnly) {
       if (!pin) return res.status(400).json({ error: 'VP-only-Nutzer brauchen eine vierstellige Start-PIN.' });
       const ntfyUsername = `u_${crypto.randomBytes(12).toString('hex')}`;
-      const ntfyPassword = crypto.randomBytes(32).toString('base64url');
+      const ntfyPassword = generateNtfyPassword();
       const ntfyTopic = `vpmobil-${crypto.randomBytes(32).toString('base64url').replace(/[_-]/g, 'a')}`;
       try {
         await provisionNtfyReader(ntfyTopic, ntfyUsername, ntfyPassword);

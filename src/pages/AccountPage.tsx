@@ -15,6 +15,7 @@ import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import { notifyCourseColorsChange, notifyOverviewRefresh } from '../lib/overviewRefresh';
 import { clearStoredSession, saveStoredSession } from '../lib/auth';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+import { APP_VERSION } from '../lib/version';
 import { getAccountHomePath, isFeatureEnabled } from '../lib/userFeatures';
 import { Course, User, UserPreferences } from '../types';
 
@@ -499,7 +500,12 @@ export default function AccountPage() {
       <>
       <div className="calle-settings-page" data-theme={themeMode === 'dark' ? 'dark' : 'light'} style={{ '--cal-bg': 'var(--shell-bg)', '--cal-surface': 'var(--shell-surface)', '--cal-field': 'var(--shell-field)', '--cal-border': 'var(--shell-border)', '--cal-text': 'var(--shell-text)', '--cal-muted': 'var(--shell-muted)', '--cal-pink': accentColor, '--cal-edge': accentColor } as CSSProperties}>
         <div className="calle-settings-wrap">
-          <header className="page-header cal-page-header"><h1>Optionen</h1></header>
+          <header className="page-header cal-page-header">
+            <div className="settings-options-heading">
+              <h1>Optionen</h1>
+              <small className="settings-options-version">{APP_VERSION}</small>
+            </div>
+          </header>
           <SettingsProfileCard
             username={username}
             className={accountClassName}

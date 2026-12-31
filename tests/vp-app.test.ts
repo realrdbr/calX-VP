@@ -358,6 +358,77 @@ test('React preset updates only refresh the selected subjects of the active pres
   });
 });
 
+test('class-bound presets: Standard uses the account class and class switches auto-pick a unique preset or Alle', async () => {
+  const presets: Array<{ name: string; class_name: string; subject_keys: string[] }> = [];
+  const deps = dependencies();
+  deps.store.getSavedPlanFilters = async () => presets;
+  deps.data.availableClasses = () => ['5', '10a', '10b'];
+  deps.data.subjectOptions = () => [
+    { key: 'subject:MA', label: 'Mathe' },
+    { key: 'subject:5', label: 'Fach 5' },
+  ];
+  await withDependencies(deps, async (baseUrl) => {
+    const post = (body: URLSearchParams, cookie = 'calle_session=valid-session') => fetch(`${baseUrl}/api/react/filter-preset`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    const standard = await post(new URLSearchParams({
+      csrf_token: 'csrf-token', intent: 'standard', class_name: '5',
+    }));
+    assert.equal(standard.status, 200);
+    const standardPayload = await standard.json() as { selectedClass?: string; activePresetName?: string | null };
+    assert.equal(standardPayload.selectedClass, '10a');
+    assert.equal(standardPayload.activePresetName, null);
+
+    const noPreset = await post(new URLSearchParams({
+      csrf_token: 'csrf-token', intent: 'class', class_name: '5',
+    }));
+    assert.equal(noPreset.status, 200);
+    const noPresetPayload = await noPreset.json() as { selectedClass?: string; activePresetName?: string | null; filtersActive?: boolean };
+    assert.equal(noPresetPayload.selectedClass, '5');
+    assert.equal(noPresetPayload.activePresetName, '__all__');
+    assert.equal(noPresetPayload.filtersActive, false);
+    assert.match(noPreset.headers.get('set-cookie') ?? '', /selected_plan_preset_student=__all__/);
+
+    presets.push({ name: 'Mathe5', class_name: '5', subject_keys: ['subject:MA'] });
+    const keepAll = await post(
+      new URLSearchParams({ csrf_token: 'csrf-token', intent: 'class', class_name: '5' }),
+      'calle_session=valid-session; selected_plan_preset_student=__all__',
+    );
+    assert.equal(keepAll.status, 200);
+    const keepAllPayload = await keepAll.json() as { selectedClass?: string; activePresetName?: string | null; filtersActive?: boolean };
+    assert.equal(keepAllPayload.selectedClass, '5');
+    assert.equal(keepAllPayload.activePresetName, '__all__');
+    assert.equal(keepAllPayload.filtersActive, false);
+
+    const unique = await post(new URLSearchParams({
+      csrf_token: 'csrf-token', intent: 'class', class_name: '5',
+    }));
+    assert.equal(unique.status, 200);
+    const uniquePayload = await unique.json() as {
+      selectedClass?: string;
+      activePresetName?: string | null;
+      selectedSubjects?: string[];
+      filtersActive?: boolean;
+    };
+    assert.equal(uniquePayload.selectedClass, '5');
+    assert.equal(uniquePayload.activePresetName, 'Mathe5');
+    assert.deepEqual(uniquePayload.selectedSubjects, ['Mathe']);
+    assert.equal(uniquePayload.filtersActive, true);
+    assert.match(unique.headers.get('set-cookie') ?? '', /selected_plan_preset_student=Mathe5/);
+
+    presets.push({ name: 'Deutsch5', class_name: '5', subject_keys: ['subject:5'] });
+    const multiple = await post(new URLSearchParams({
+      csrf_token: 'csrf-token', intent: 'class', class_name: '5',
+    }));
+    assert.equal(multiple.status, 200);
+    const multiplePayload = await multiple.json() as { activePresetName?: string | null; filtersActive?: boolean };
+    assert.equal(multiplePayload.activePresetName, '__all__');
+    assert.equal(multiplePayload.filtersActive, false);
+  });
+});
+
 test('React plan, teacher and room APIs expose adjacent school weeks for navigation', async () => {
   const deps = dependencies();
   deps.data.schoolWeek = async date => date;

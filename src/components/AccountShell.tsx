@@ -3,6 +3,7 @@ import { Link, Navigate, Outlet, useLocation, useNavigate, useOutletContext, use
 import CalleIcon from './CalleIcon';
 import CalleLogo from './CalleLogo';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+import { APP_VERSION } from '../lib/version';
 import { clearStoredSession } from '../lib/auth';
 import { normalizeCourseColors } from '../lib/courseColor';
 import { COURSE_COLORS_CHANGE_EVENT } from '../lib/overviewRefresh';
@@ -52,6 +53,8 @@ function isThemeMode(value: unknown): value is ThemeMode {
   return value === 'system' || value === 'light' || value === 'dark';
 }
 
+const RAIL_AUTO_COLLAPSE_QUERY = '(max-width: 1399px)';
+
 export default function AccountShell() {
   const { username = '' } = useParams<{ username: string }>();
   const location = useLocation();
@@ -88,7 +91,9 @@ export default function AccountShell() {
     const saved = localStorage.getItem(`calle-theme:${username}`);
     return isThemeMode(saved) ? saved : 'system';
   });
-  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia(RAIL_AUTO_COLLAPSE_QUERY).matches
+  );
 
   const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
 
@@ -99,10 +104,11 @@ export default function AccountShell() {
   const accountSettingsRoute = location.pathname.startsWith(settingsUrl);
   const notesRoute = location.pathname === `/${encodedUsername}/notes` || location.pathname.startsWith(`/${encodedUsername}/notes/`);
   const converterRoute = location.pathname === `/${encodedUsername}/converter` || location.pathname.startsWith(`/${encodedUsername}/converter/`);
-  const backgroundRoute = /^\/${encodedUsername}\/(background|background-remover|hintergrund)(?:\/|$)/.test(location.pathname);
+  const backgroundRoute = ['background', 'background-remover', 'hintergrund'].some(route =>
+    location.pathname === `/${encodedUsername}/${route}` || location.pathname.startsWith(`/${encodedUsername}/${route}/`));
   const vpRoute = useMemo(() => location.pathname.startsWith(`/${encodedUsername}/vp`), [encodedUsername, location.pathname]);
   const notificationRoute = location.pathname.startsWith(notificationsUrl);
-  const calActive = !vpRoute && !notesRoute && !converterRoute && !location.pathname.startsWith(settingsUrl) && !location.pathname.startsWith(`/${encodedUsername}/admin`);
+  const calActive = !vpRoute && !notesRoute && !converterRoute && !backgroundRoute && !location.pathname.startsWith(settingsUrl) && !location.pathname.startsWith(`/${encodedUsername}/admin`);
   const vpActive = vpRoute && !notificationRoute;
   const ntfyActive = notificationRoute;
   const setActive = location.pathname.startsWith(settingsUrl) || location.pathname.startsWith(`/${encodedUsername}/admin`);
@@ -171,6 +177,14 @@ export default function AccountShell() {
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const update = () => setSystemPrefersDark(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia(RAIL_AUTO_COLLAPSE_QUERY);
+    const update = () => setRailCollapsed(media.matches);
+    update();
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, []);
@@ -457,7 +471,10 @@ export default function AccountShell() {
       {/* MOBILE HEADER */}
       <header className="mobile-top mobile-only">
         <Link to={homeUrl} aria-label="calle Startseite"><CalleLogo className="logo" /></Link>
-        <span className="mobile-page-title">{accessLoaded ? mobilePageTitle : ''}</span>
+        <div className="mobile-page-heading">
+          <span className="mobile-page-title">{accessLoaded ? mobilePageTitle : ''}</span>
+          {accessLoaded && accountSettingsRoute && <small className="mobile-page-version">{APP_VERSION}</small>}
+        </div>
       </header>
 
       {/* MAIN CONTENT */}
@@ -471,7 +488,7 @@ export default function AccountShell() {
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
-      {accessLoaded && !notesRoute && !converterRoute && !backgroundRoute && (calendarFeatureEnabled || vpFeatureEnabled) && (
+      {accessLoaded && !notesRoute && (calendarFeatureEnabled || vpFeatureEnabled) && (
         <aside className={`rail desktop-only ${railCollapsed ? 'collapsed' : ''}`} onClick={() => { if (railCollapsed) setRailCollapsed(false); }}>
           <div className="rail-head">
             <span className="rail-title">Zusammenfassung</span>
