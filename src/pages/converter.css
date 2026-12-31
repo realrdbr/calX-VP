@@ -714,10 +714,21 @@
 
   .converter-drop-copy {
     flex: 1 1 calc(100% - 62px);
+    min-height: 81px;
+    justify-content: center;
   }
 
   .converter-drop-copy strong {
-    font-size: 15.5px;
+    display: flex;
+    align-items: center;
+    min-height: 42px;
+    font-size: 15px;
+  }
+
+  .converter-drop-copy small {
+    display: flex;
+    align-items: center;
+    min-height: 35px;
   }
 
   .converter-drop-action {

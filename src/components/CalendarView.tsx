@@ -8,7 +8,7 @@ import { AppEvent, Course, COURSES, User, EventCategory } from '../types';
 import EventModal from './EventModal';
 import SettingsModal from './SettingsModal';
 import AdminModal from './AdminModal';
-import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { useAccountShell } from './AccountShell';
 import InfoModal from './InfoModal';
 import PageLegalFooter from './PageLegalFooter';
@@ -412,12 +412,12 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   }, [rawEvents, editingEvent]);
 
   const navigatePrev = () => {
-    if (view === 'month') setCurrentDate(subMonths(currentDate, 1));
-    else setCurrentDate(subWeeks(currentDate, 1));
+    if (compactDisplay || view === 'week') setCurrentDate(subWeeks(currentDate, 1));
+    else setCurrentDate(subMonths(currentDate, 1));
   };
   const navigateNext = () => {
-    if (view === 'month') setCurrentDate(addMonths(currentDate, 1));
-    else setCurrentDate(addWeeks(currentDate, 1));
+    if (compactDisplay || view === 'week') setCurrentDate(addWeeks(currentDate, 1));
+    else setCurrentDate(addMonths(currentDate, 1));
   };
   const navigateToday = () => {
     setCurrentDate(new Date());
@@ -519,7 +519,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
 
   const getEventCardStyle = (event: AppEvent) => {
     const baseStyle = getEventTypeStyle(event.type, event.courseId);
-    if (!isEventPast(event)) return baseStyle;
+    if (event.completed || !isEventPast(event)) return baseStyle;
     return {
       ...baseStyle,
       opacity: isDark ? 0.62 : 0.58
@@ -779,8 +779,23 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                             style={{ backgroundColor: typeStyle.backgroundColor, color: typeStyle.color }}
                             onClick={e => openEditEventModal(event, e)}
                           >
-                            <b>{event.title}</b>
-                            <small>{info}</small>
+                            {event.completed ? (
+                              <>
+                                <span className="mcal-evt-copy">
+                                  <b>{event.title}</b>
+                                  <small>{info}</small>
+                                </span>
+                                <span className="mcal-evt-done">
+                                  <Check size={13} strokeWidth={3} aria-hidden="true" />
+                                  Erledigt
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <b>{event.title}</b>
+                                <small>{info}</small>
+                              </>
+                            )}
                           </button>
                         );
                       })}
@@ -834,7 +849,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                   ))}
                   {allDayBars.map(({ event, start, end, lane }) => (
                     <div key={event.id} onClick={ev => openEditEventModal(event, ev)}
-                      className={`relative z-[1] min-w-0 overflow-hidden rounded-sm border border-black/10 px-1.5 py-1 text-xs cursor-pointer flex flex-col justify-center leading-tight mx-1${event.completed ? ' is-completed' : ''}`}
+                      className={`calendar-event-card relative z-[1] min-w-0 overflow-hidden rounded-sm border border-black/10 px-1.5 py-1 text-xs cursor-pointer flex flex-col justify-center leading-tight mx-1${event.completed ? ' is-completed' : ''}`}
                       style={{ ...getEventCardStyle(event), gridColumn: `${start + 2} / ${end + 2}`, gridRow: 1,
                         alignSelf: 'start', marginTop: lane * 44 + 4, height: 40 }}
                       title={`${event.title} (${getEventCourseName(event)})`}>
@@ -865,7 +880,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                       return <div key={day.toISOString()} className="relative min-w-0">
                         {segments.map(({ event, segment, start, end, lane, laneCount }) => (
                           <div key={event.id} onClick={ev => openEditEventModal(event, ev)}
-                            className={`absolute pointer-events-auto min-w-0 overflow-hidden rounded-sm px-1.5 text-xs cursor-pointer flex flex-col leading-tight border border-black/10${event.completed ? ' is-completed' : ''}`}
+                            className={`calendar-event-card absolute pointer-events-auto min-w-0 overflow-hidden rounded-sm px-1.5 text-xs cursor-pointer flex flex-col leading-tight border border-black/10${event.completed ? ' is-completed' : ''}`}
                             style={{ ...getEventCardStyle(event), top: start, height: end - start,
                               left: `calc(${lane * 100 / laneCount}% + 2px)`, width: `calc(${100 / laneCount}% - 4px)` }}
                             title={`${event.title} (${getEventCourseName(event)}) - ${segment.label}`}>
@@ -940,6 +955,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
                           key={bar.event.id}
                           className={[
                             'calendar-month-event',
+                            bar.event.completed ? 'is-completed' : '',
                             bar.end - bar.start > 1 ? 'is-multiday' : '',
                             bar.continuesBefore ? 'is-continued-before' : '',
                             bar.continuesAfter ? 'is-continued-after' : '',

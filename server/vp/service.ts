@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { generateNtfyPassword } from "../ntfyPassword";
 import { request, statusError } from "./diagnostics";
 import type { NtfyFetch, NtfyResponse } from "./types";
 
@@ -132,7 +133,7 @@ export class NtfyService {
 
   async createReader(): Promise<[string, string, string]> {
     const username = `u_${randomBytes(12).toString("hex")}`;
-    const password = randomToken();
+    const password = generateNtfyPassword();
     const topic = `vpmobil-${randomToken().replaceAll("_", "a").replaceAll("-", "b")}`;
     if (this.provisionerUrl) {
       await this.provision("ensure", { topic, username, password });

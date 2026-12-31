@@ -98,6 +98,41 @@ export interface LoginLockError extends Error {
   remaining_seconds: number;
 }
 
+function serializePlanFilter(filter: SavedPlanFilter) {
+  const subjectColors = filter.subject_colors && Object.keys(filter.subject_colors).length ? filter.subject_colors : null;
+  return {
+    name: filter.name,
+    class_name: filter.class_name,
+    subject_keys: [...filter.subject_keys],
+    ...(subjectColors ? { subject_colors: { ...subjectColors } } : {}),
+  };
+}
+
+function serializePlanFilters(filters: readonly SavedPlanFilter[]) {
+  return filters.map(serializePlanFilter);
+}
+
+function normalizePresetSubjectColors(raw: unknown, allowedKeys: ReadonlySet<string>): Record<string, string> | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > 128) return null;
+  const colors: Record<string, string> = {};
+  for (const [key, color] of entries) {
+    if (!allowedKeys.has(key) || typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) return null;
+    colors[key] = color.toLowerCase();
+  }
+  return colors;
+}
+
+function parsePresetSubjectColorsField(raw: string, allowedKeys: ReadonlySet<string>): Record<string, string> | null | undefined {
+  if (raw === '') return undefined;
+  try {
+    return normalizePresetSubjectColors(JSON.parse(raw), allowedKeys);
+  } catch {
+    return null;
+  }
+}
+
 export interface VPStore {
   isAdmin?(username: string): boolean | Promise<boolean>;
   getSession(token: string): VPSession | null | Promise<VPSession | null>;
@@ -125,6 +160,8 @@ export interface VPStore {
   getSavedPlanFilters(userId: number): Promise<SavedPlanFilter[]>;
   savePlanFilter(userId: number, filter: SavedPlanFilter): void | Promise<void>;
   deletePlanFilter(userId: number, name: string): void | Promise<void>;
+  getStandardPlanColors?(userId: number, className: string): Promise<Record<string, string>>;
+  saveStandardPlanColors?(userId: number, className: string, colors: Record<string, string>): void | Promise<void>;
   replaceCalendarCourseIds(username: string, courseIds: Set<string>): void | Promise<void>;
   saveSubscriptionPreferences(
     userId: number,
@@ -1497,6 +1534,9 @@ export function createVpApp(dependencies: VPDependencies): Express {
       const infoAcknowledged = session ? await store.infoAcknowledged(session.user.username) : true;
       const availableClasses = data.availableClasses(pageData.weekPlans);
       const version = data.getWeekVersion(pageData.weekPlans);
+      const standardColors = session && selectedClass && store.getStandardPlanColors
+        ? await store.getStandardPlanColors(session.user.id, selectedClass)
+        : {};
       jsonResponse(response, {
         selectedDate: formatWeek(selectedDate),
         ...await adjacentWeeks(data, selectedDate),
@@ -1504,7 +1544,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
         selectedClass,
         selectedSubjects,
         selectedSubjectKeys,
-        savedFilters: savedFilters.map(filter => ({ name: filter.name, class_name: filter.class_name, subject_keys: [...filter.subject_keys] })),
+        savedFilters: serializePlanFilters(savedFilters),
+        standardColors,
         activePresetName: activePreset?.name ?? (allCoursesPreset ? ALL_PLAN_PRESET_NAME : null),
         availableClasses,
         subjectOptions: selectedClass ? data.subjectOptions(catalogPlans, selectedClass) : [],
@@ -2506,6 +2547,7 @@ export function createVpApp(dependencies: VPDependencies): Express {
       '/api/react/onboarding-done': '/onboarding-done',
       '/api/react/plan-filters': '/plan-filters',
       '/api/react/filter-preset': '/filter-preset',
+      '/api/react/preset-colors': '/filter-preset',
       '/api/react/subscriptions': '/abos',
       '/api/react/subscriptions/test': '/abos/test',
     } as Record<string, string>)[requestedPath] : requestedPath;
@@ -2744,13 +2786,18 @@ export function createVpApp(dependencies: VPDependencies): Express {
           jsonResponse(response, { error: 'Die Klasse passt nicht zum aktiven Filter-Preset.' }, 400);
           return;
         }
-        await store.savePlanFilter(session.user.id, { name: preset.name, class_name: className, subject_keys: subjectKeys });
+        await store.savePlanFilter(session.user.id, {
+          name: preset.name,
+          class_name: className,
+          subject_keys: subjectKeys,
+          ...(preset.subject_colors && Object.keys(preset.subject_colors).length ? { subject_colors: preset.subject_colors } : {}),
+        });
         const updated = await store.getSavedPlanFilters(session.user.id);
         jsonResponse(response, {
           ok: true,
           activePresetName: preset.name,
           selectedSubjects,
-          savedFilters: updated.map(filter => ({ name: filter.name, class_name: filter.class_name, subject_keys: [...filter.subject_keys] })),
+          savedFilters: serializePlanFilters(updated),
         }, 200, [makeCookie(presetCookie, preset.name), ...classCookies]);
         return;
       }
@@ -2784,7 +2831,17 @@ export function createVpApp(dependencies: VPDependencies): Express {
         : makeCookie(presetCookie, value);
       const classCookie = `selected_class_${userKey}`;
       const subjectCookieFor = (name: string) => `selected_subjects_${name.replace(/[^\p{L}\p{N}_-]/gu, '')}`;
-      const serializeFilters = (filters: readonly SavedPlanFilter[]) => filters.map(filter => ({ name: filter.name, class_name: filter.class_name, subject_keys: [...filter.subject_keys] }));
+      const standardColorsFor = async (targetClass: string | null) => session && targetClass && store.getStandardPlanColors
+        ? await store.getStandardPlanColors(session.user.id, targetClass)
+        : {};
+      const subjectSelectionForClass = async (targetClass: string): Promise<string[]> => {
+        const optionsByKey = new Map(data.subjectOptions(catalog, targetClass).map(option => [option.key, option.label]));
+        const [stored, hasStored] = await store.getSubjectSelections(session!.user.id, session!.user.class_name);
+        let keys: Set<string>;
+        if (hasStored) keys = new Set([...(stored[targetClass] ?? [])].filter(key => optionsByKey.has(key)));
+        else keys = new Set([...(await store.getCalendarCourseIds(session!.user.username))].map(key => data.subjectKey(key)).filter(key => optionsByKey.has(key)));
+        return [...keys].flatMap(key => optionsByKey.has(key) ? [optionsByKey.get(key)!] : []);
+      };
       if (intent === 'save') {
         if (!presetName || presetName.length > 32) {
           jsonResponse(response, { error: 'Der Preset-Name muss zwischen 1 und 32 Zeichen lang sein.' }, 400);
@@ -2807,7 +2864,13 @@ export function createVpApp(dependencies: VPDependencies): Express {
         const saved = await store.getSavedPlanFilters(session.user.id);
         const existing = saved.find(filter => filter.name.toLocaleLowerCase('de') === presetName.toLocaleLowerCase('de'));
         const finalName = existing?.name ?? presetName;
-        await store.savePlanFilter(session.user.id, { name: finalName, class_name: className, subject_keys: subjectKeys });
+        const parsedColors = parsePresetSubjectColorsField(first(dataForm, 'subject_colors'), allowedKeys);
+        if (parsedColors === null) {
+          jsonResponse(response, { error: 'Die Farben des Presets sind ungültig.' }, 400);
+          return;
+        }
+        const subjectColors = parsedColors ?? existing?.subject_colors ?? {};
+        await store.savePlanFilter(session.user.id, { name: finalName, class_name: className, subject_keys: subjectKeys, subject_colors: subjectColors });
         const updated = await store.getSavedPlanFilters(session.user.id);
         const optionsByKey = new Map(data.subjectOptions(catalog, className).map(option => [option.key, option.label]));
         const selectedSubjects = subjectKeys.flatMap(key => optionsByKey.has(key) ? [optionsByKey.get(key)!] : []);
@@ -2816,7 +2879,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
           activePresetName: finalName,
           selectedClass: className,
           selectedSubjects,
-          savedFilters: serializeFilters(updated),
+          savedFilters: serializePlanFilters(updated),
+          standardColors: await standardColorsFor(className),
           filtersActive: true,
         }, 200, [
           activePresetSetCookie(finalName),
@@ -2857,8 +2921,14 @@ export function createVpApp(dependencies: VPDependencies): Express {
           jsonResponse(response, { error: 'Ein Preset mit diesem Namen existiert schon.' }, 409);
           return;
         }
+        const parsedColors = parsePresetSubjectColorsField(first(dataForm, 'subject_colors'), allowedKeys);
+        if (parsedColors === null) {
+          jsonResponse(response, { error: 'Die Farben des Presets sind ungültig.' }, 400);
+          return;
+        }
+        const subjectColors = parsedColors ?? existing.subject_colors ?? {};
         if (existing.name !== presetName) await store.deletePlanFilter(session.user.id, existing.name);
-        await store.savePlanFilter(session.user.id, { name: presetName, class_name: className, subject_keys: subjectKeys });
+        await store.savePlanFilter(session.user.id, { name: presetName, class_name: className, subject_keys: subjectKeys, subject_colors: subjectColors });
         const updated = await store.getSavedPlanFilters(session.user.id);
         const optionsByKey = new Map(data.subjectOptions(catalog, className).map(option => [option.key, option.label]));
         const selectedSubjects = subjectKeys.flatMap(key => optionsByKey.has(key) ? [optionsByKey.get(key)!] : []);
@@ -2875,11 +2945,12 @@ export function createVpApp(dependencies: VPDependencies): Express {
         }
         jsonResponse(response, {
           ok: true,
-          savedFilters: serializeFilters(updated),
+          savedFilters: serializePlanFilters(updated),
           ...(isActivePreset ? {
             activePresetName: presetName,
             selectedClass: className,
             selectedSubjects,
+            standardColors: await standardColorsFor(className),
             filtersActive: true,
           } : {}),
         }, 200, headersOut);
@@ -2907,9 +2978,55 @@ export function createVpApp(dependencies: VPDependencies): Express {
         jsonResponse(response, {
           ok: true,
           activePresetName: deletedActivePreset || currentPresetCookie === ADMIN_STANDARD_PLAN_PRESET_NAME ? null : currentPresetCookie ?? null,
-          savedFilters: serializeFilters(updated),
+          savedFilters: serializePlanFilters(updated),
           filtersActive: true,
         }, 200, cookiesToSet);
+        return;
+      }
+      if (intent === 'class') {
+        if (!className || className.length > 64 || !availableClasses.has(className)) {
+          jsonResponse(response, { error: 'Die ausgewählte Klasse ist im aktuellen Stundenplan nicht verfügbar.' }, 400);
+          return;
+        }
+        const saved = await store.getSavedPlanFilters(session.user.id);
+        const currentPresetValue = parseCookies(request.headers.cookie)[activePresetCookie] ?? '';
+        const keepAll = adminMode || currentPresetValue === ALL_PLAN_PRESET_NAME;
+        const optionsByKey = new Map(data.subjectOptions(catalog, className).map(option => [option.key, option.label]));
+        const classPresets = saved.filter(filter => filter.class_name === className);
+        const uniquePreset = !keepAll && classPresets.length === 1 ? classPresets[0] : null;
+        if (uniquePreset && uniquePreset.subject_keys.every(key => optionsByKey.has(key))) {
+          const selectedSubjects = uniquePreset.subject_keys.map(key => optionsByKey.get(key)!);
+          jsonResponse(response, {
+            ok: true,
+            activePresetName: uniquePreset.name,
+            selectedClass: className,
+            selectedSubjects,
+            savedFilters: serializePlanFilters(saved),
+            standardColors: await standardColorsFor(className),
+            filtersActive: true,
+          }, 200, [
+            activePresetSetCookie(uniquePreset.name),
+            makeCookie(classCookie, className),
+            makeCookie('selected_class', className),
+            makeCookie(subjectCookieFor(className), joinCookieList(selectedSubjects)),
+          ]);
+          return;
+        }
+        const selectedSubjects = await subjectSelectionForClass(className);
+        jsonResponse(response, {
+          ok: true,
+          activePresetName: ALL_PLAN_PRESET_NAME,
+          selectedClass: className,
+          selectedSubjects,
+          savedFilters: serializePlanFilters(saved),
+          standardColors: await standardColorsFor(className),
+          filtersActive: false,
+        }, 200, [
+          activePresetSetCookie(ALL_PLAN_PRESET_NAME),
+          makeCookie(classCookie, className),
+          makeCookie('selected_class', className),
+          makeCookie(subjectCookieFor(className), joinCookieList(selectedSubjects)),
+        ]);
         return;
       }
       if (intent === 'apply') {
@@ -2931,7 +3048,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
             activePresetName: ALL_PLAN_PRESET_NAME,
             selectedClass: targetClass,
             selectedSubjects,
-            savedFilters: serializeFilters(await store.getSavedPlanFilters(session.user.id)),
+            savedFilters: serializePlanFilters(await store.getSavedPlanFilters(session.user.id)),
+            standardColors: await standardColorsFor(targetClass),
             filtersActive: false,
           }, 200, [
             activePresetSetCookie(ALL_PLAN_PRESET_NAME),
@@ -2962,7 +3080,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
           activePresetName: saved.name,
           selectedClass: saved.class_name,
           selectedSubjects,
-          savedFilters: serializeFilters(await store.getSavedPlanFilters(session.user.id)),
+          savedFilters: serializePlanFilters(await store.getSavedPlanFilters(session.user.id)),
+          standardColors: await standardColorsFor(saved.class_name),
           filtersActive: true,
         }, 200, [
           activePresetSetCookie(saved.name),
@@ -2973,8 +3092,10 @@ export function createVpApp(dependencies: VPDependencies): Express {
         return;
       }
       if (intent === 'standard') {
-        let targetClass = className || session.user.class_name;
-        if (!availableClasses.has(targetClass)) targetClass = data.availableClasses(catalog)[0] ?? session.user.class_name;
+        const accountClass = session.user.class_name;
+        const targetClass = availableClasses.has(accountClass)
+          ? accountClass
+          : resolveInitialClass(accountClass, data.availableClasses(catalog)) ?? data.availableClasses(catalog)[0] ?? accountClass;
         const optionsByKey = new Map(data.subjectOptions(catalog, targetClass).map(option => [option.key, option.label]));
         const [stored, hasStored] = await store.getSubjectSelections(session.user.id, session.user.class_name);
         let keys: Set<string>;
@@ -2986,7 +3107,8 @@ export function createVpApp(dependencies: VPDependencies): Express {
           activePresetName: null,
           selectedClass: targetClass,
           selectedSubjects,
-          savedFilters: serializeFilters(await store.getSavedPlanFilters(session.user.id)),
+          savedFilters: serializePlanFilters(await store.getSavedPlanFilters(session.user.id)),
+          standardColors: await standardColorsFor(targetClass),
           filtersActive: true,
         }, 200, [
           adminMode
@@ -2999,6 +3121,63 @@ export function createVpApp(dependencies: VPDependencies): Express {
         return;
       }
       jsonResponse(response, { error: 'Ungültige Filteraktion.' }, 400);
+      return;
+    }
+    if (reactApi && requestedPath === '/api/react/preset-colors') {
+      const presetName = first(dataForm, 'preset_name').trim();
+      const className = first(dataForm, 'class_name').trim();
+      const rawColors = first(dataForm, 'colors');
+      const catalog = await data.getSubjectCatalogPlansForPage?.() ?? await data.getSubjectCatalogPlans();
+      const availableClasses = new Set(data.availableClasses(catalog));
+      if (!rawColors || rawColors.length > 20_000) {
+        jsonResponse(response, { error: 'Die Farben des Presets sind ungültig.' }, 400);
+        return;
+      }
+      if (presetName) {
+        if (presetName.length > 32) {
+          jsonResponse(response, { error: 'Das Preset ist ungültig.' }, 400);
+          return;
+        }
+        const saved = await store.getSavedPlanFilters(session.user.id);
+        const existing = saved.find(filter => filter.name.toLocaleLowerCase('de') === presetName.toLocaleLowerCase('de'));
+        if (!existing) {
+          jsonResponse(response, { error: 'Das Filter-Preset wurde nicht gefunden.' }, 404);
+          return;
+        }
+        const allowedKeys = new Set(data.subjectOptions(catalog, existing.class_name).map(option => option.key));
+        const colors = parsePresetSubjectColorsField(rawColors, allowedKeys);
+        if (!colors) {
+          jsonResponse(response, { error: 'Die Farben des Presets sind ungültig.' }, 400);
+          return;
+        }
+        await store.savePlanFilter(session.user.id, {
+          name: existing.name,
+          class_name: existing.class_name,
+          subject_keys: existing.subject_keys,
+          subject_colors: colors,
+        });
+        jsonResponse(response, {
+          ok: true,
+          savedFilters: serializePlanFilters(await store.getSavedPlanFilters(session.user.id)),
+        });
+        return;
+      }
+      if (!availableClasses.has(className)) {
+        jsonResponse(response, { error: 'Die ausgewählte Klasse ist im aktuellen Stundenplan nicht verfügbar.' }, 400);
+        return;
+      }
+      const allowedKeys = new Set(data.subjectOptions(catalog, className).map(option => option.key));
+      const colors = parsePresetSubjectColorsField(rawColors, allowedKeys);
+      if (!colors) {
+        jsonResponse(response, { error: 'Die Farben des Presets sind ungültig.' }, 400);
+        return;
+      }
+      if (!store.saveStandardPlanColors) {
+        jsonResponse(response, { error: 'Farben können derzeit nicht gespeichert werden.' }, 503);
+        return;
+      }
+      await store.saveStandardPlanColors(session.user.id, className, colors);
+      jsonResponse(response, { ok: true, standardColors: colors });
       return;
     }
     if (pathname === '/filter-preset') {

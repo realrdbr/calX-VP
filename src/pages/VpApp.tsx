@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSPr
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { addDays, addWeeks, format, getISOWeek, getISOWeekYear, startOfISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, DoorOpen, Pencil, Plus, RefreshCw, Settings, Trash2, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, DoorOpen, Pencil, Plus, RefreshCw, RotateCcw, Settings, Trash2, X } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
 import FreeRoomsPicker from '../components/FreeRoomsPicker';
@@ -12,7 +12,7 @@ import FeatureTour from '../components/FeatureTour';
 import LegalLinks from '../components/LegalLinks';
 import PageLegalFooter from '../components/PageLegalFooter';
 import { useAccountShell } from '../components/AccountShell';
-import { courseColorInk, findCourseColor } from '../lib/courseColor';
+import { courseColorInk } from '../lib/courseColor';
 import { defaultClientFeatures, isFeatureEnabled, normalizeUserFeatures } from '../lib/userFeatures';
 import type { UserFeatures } from '../types';
 import { notifyOverviewRefresh } from '../lib/overviewRefresh';
@@ -80,6 +80,7 @@ interface PlanFilterPreset {
   name: string;
   class_name: string;
   subject_keys: string[];
+  subject_colors?: Record<string, string>;
 }
 
 interface PlanPayload extends JsonRecord {
@@ -91,6 +92,7 @@ interface PlanPayload extends JsonRecord {
   selectedClass: string | null;
   selectedSubjects: string[];
   savedFilters?: PlanFilterPreset[];
+  standardColors?: Record<string, string>;
   activePresetName?: string | null;
   selectedSubjectKeys?: string[];
   availableClasses: string[];
@@ -431,6 +433,17 @@ function lessonCourseColorCandidates(item: VpPlanItem | undefined, lesson: VpLes
   return [course?.kürzel, lesson.fach, lesson.fachmeta, course?.fach];
 }
 
+function findPresetSubjectColor(subjectColors: Record<string, string> | undefined, item: VpPlanItem | undefined, lesson: VpLesson): string | undefined {
+  if (!subjectColors) return undefined;
+  for (const raw of lessonCourseColorCandidates(item, lesson)) {
+    const candidate = normalizeFilterText(raw);
+    if (!candidate) continue;
+    const color = subjectColors[`subject:${candidate}`];
+    if (color) return color;
+  }
+  return undefined;
+}
+
 function lessonSubjectClass(cancelled: boolean, changed: boolean, color: string | undefined): string | undefined {
   const classes = [cancelled ? 'is-cancelled' : changed ? 'is-changed' : '', color ? 'course-color-mark' : ''].filter(Boolean);
   return classes.length ? classes.join(' ') : undefined;
@@ -590,6 +603,7 @@ function ScheduleTable({
   mode,
   selectedSubjects = [],
   filtersActive = true,
+  subjectColors,
   blockMode = false,
   showTimes = false,
   teacherLessons,
@@ -603,6 +617,7 @@ function ScheduleTable({
   mode: 'class' | 'teacher' | 'room';
   selectedSubjects?: readonly string[];
   filtersActive?: boolean;
+  subjectColors?: Record<string, string>;
   blockMode?: boolean;
   showTimes?: boolean;
   teacherLessons?: Record<string, Record<string, VpLesson[]>>;
@@ -611,7 +626,6 @@ function ScheduleTable({
   defaultDay?: string;
   schoolDayEnd?: string;
 }) {
-  const { courseColors } = useAccountShell();
   const days = dateKeys(plans);
   const todayKey = format(new Date(), 'yyyy-MM-dd');
   const daysKey = days.join('|');
@@ -848,7 +862,7 @@ function ScheduleTable({
                       const status = lessonStatus(lesson);
                       const cancelled = status === 'Ausfall';
                       const subject = lessonDisplaySubject(item, lesson);
-                      const courseColor = findCourseColor(courseColors, lessonCourseColorCandidates(item, lesson));
+                      const courseColor = findPresetSubjectColor(subjectColors, item, lesson);
                       const { teacherText, teacherCancelled } = mode === 'teacher'
                         ? { teacherText: '', teacherCancelled: false }
                         : getLessonTeacher(item, lesson, cancelled);
@@ -986,7 +1000,7 @@ function ScheduleTable({
                         const status = lessonStatus(lesson);
                         const cancelled = status === 'Ausfall';
                         const subject = lessonDisplaySubject(item, lesson);
-                        const courseColor = findCourseColor(courseColors, lessonCourseColorCandidates(item, lesson));
+                        const courseColor = findPresetSubjectColor(subjectColors, item, lesson);
                         const { teacherText, teacherCancelled } = mode === 'teacher'
                           ? { teacherText: '', teacherCancelled: false }
                           : getLessonTeacher(item, lesson, cancelled);
@@ -1076,7 +1090,7 @@ function ScheduleTable({
                         const status = lessonStatus(lesson);
                         const cancelled = status === 'Ausfall';
                         const subject = lessonDisplaySubject(entry.item, lesson);
-                        const courseColor = findCourseColor(courseColors, lessonCourseColorCandidates(entry.item, lesson));
+                        const courseColor = findPresetSubjectColor(subjectColors, entry.item, lesson);
                         const { teacherText, teacherCancelled } = mode === 'teacher'
                           ? { teacherText: '', teacherCancelled: false }
                           : getLessonTeacher(entry.item, lesson, cancelled);
@@ -1759,6 +1773,9 @@ export default function VpApp() {
       ? result.selectedSubjects.filter((value): value is string => typeof value === 'string')
       : null;
     const savedFilters = Array.isArray(result.savedFilters) ? result.savedFilters as PlanFilterPreset[] : null;
+    const standardColors = result.standardColors && typeof result.standardColors === 'object' && !Array.isArray(result.standardColors)
+      ? result.standardColors as Record<string, string>
+      : null;
     const activePresetName = typeof result.activePresetName === 'string' ? result.activePresetName : null;
     setPayload(current => {
       if (!current || payloadPage !== 'plan') return current;
@@ -1766,11 +1783,35 @@ export default function VpApp() {
       if (targetClass) next.selectedClass = targetClass;
       if (selectedSubjects) next.selectedSubjects = selectedSubjects;
       if (savedFilters) next.savedFilters = savedFilters;
+      if (standardColors) next.standardColors = standardColors;
       if (typeof result.filtersActive === 'boolean') next.filtersActive = result.filtersActive;
       if (Object.hasOwn(result, 'activePresetName')) next.activePresetName = activePresetName;
       return next;
     });
     return { targetClass, activePresetName };
+  };
+
+  const changePlanClass = async (className: string) => {
+    if (!session) return;
+    setPageError('');
+    try {
+      const result = await postApi('filter-preset', new URLSearchParams({
+        csrf_token: session.csrfToken,
+        intent: 'class',
+        class_name: className,
+      }));
+      invalidatePlanPayloadCache();
+      applyPresetResult(result, className);
+      const params = new URLSearchParams(location.search);
+      params.delete('fach');
+      params.delete('fach_clear');
+      params.delete('block');
+      params.set('woche', formatWeek(weekDate));
+      params.set('klasse', className);
+      navigate(`${pagePath}?${params.toString()}`);
+    } catch (reason) {
+      setPageError(reason instanceof Error ? reason.message : 'Die Klasse konnte nicht gewechselt werden.');
+    }
   };
 
   const selectPlanPreset = async (name: string | null) => {
@@ -1808,7 +1849,7 @@ export default function VpApp() {
     }
   };
 
-  const createPlanPreset = async (rawName: string, requestedClass: string, subjectLabels: string[]) => {
+  const createPlanPreset = async (rawName: string, requestedClass: string, subjectLabels: string[], subjectColors: Record<string, string> = {}) => {
     if (!session || !planData?.selectedClass) throw new Error('Keine Klasse ausgewählt.');
     const name = rawName.trim();
     if (!name || name.length > 32) throw new Error('Der Preset-Name muss zwischen 1 und 32 Zeichen lang sein.');
@@ -1821,6 +1862,7 @@ export default function VpApp() {
       intent: 'save',
       preset_name: name,
       class_name: className,
+      subject_colors: JSON.stringify(subjectColors),
     });
     options
       .filter(option => subjectLabels.includes(option.label))
@@ -1836,7 +1878,7 @@ export default function VpApp() {
     }
   };
 
-  const updatePlanPreset = async (name: string, originalName: string, requestedClass: string, subjectLabels: string[]) => {
+  const updatePlanPreset = async (name: string, originalName: string, requestedClass: string, subjectLabels: string[], subjectColors: Record<string, string> = {}) => {
     if (!session || !planData?.selectedClass) throw new Error('Keine Klasse ausgewählt.');
     const previousClass = planData.selectedClass;
     const className = requestedClass.trim() || previousClass;
@@ -1848,6 +1890,7 @@ export default function VpApp() {
       preset_name: name,
       original_name: originalName,
       class_name: className,
+      subject_colors: JSON.stringify(subjectColors),
     });
     options
       .filter(option => subjectLabels.includes(option.label))
@@ -1870,6 +1913,28 @@ export default function VpApp() {
 
   const savePlanStandard = (subjectLabels: string[]) => {
     persistPlanFilters(subjectLabels, true);
+  };
+
+  const savePlanPresetColors = async (presetName: string | null, className: string, colors: Record<string, string>) => {
+    if (!session) throw new Error('Du bist nicht angemeldet.');
+    const body = new URLSearchParams({
+      csrf_token: session.csrfToken,
+      class_name: className,
+      colors: JSON.stringify(colors),
+    });
+    if (presetName) body.set('preset_name', presetName);
+    const result = await postApi('preset-colors', body);
+    if (presetName) {
+      const savedFilters = Array.isArray(result.savedFilters) ? result.savedFilters as PlanFilterPreset[] : null;
+      if (savedFilters) {
+        setPayload(current => current && payloadPage === 'plan' ? { ...current, savedFilters } : current);
+      }
+    } else if (result.standardColors && typeof result.standardColors === 'object' && !Array.isArray(result.standardColors)) {
+      const standardColors = result.standardColors as Record<string, string>;
+      setPayload(current => current && payloadPage === 'plan' ? { ...current, standardColors } : current);
+    }
+    invalidatePlanPayloadCache();
+    notifyOverviewRefresh();
   };
 
   const deletePlanPreset = async (name: string) => {
@@ -2127,21 +2192,14 @@ export default function VpApp() {
             showLessonTimes={showLessonTimes}
             onWeek={changeWeek}
             onQuery={(values) => navigateWithQuery(values)}
-            onClassChange={(className) => {
-              const params = new URLSearchParams(location.search);
-              params.delete('fach');
-              params.delete('fach_clear');
-              params.delete('block');
-              params.set('woche', formatWeek(weekDate));
-              params.set('klasse', className);
-              navigate(`${pagePath}?${params.toString()}`);
-            }}
+            onClassChange={(className) => { void changePlanClass(className); }}
             onFilter={persistPlanFilters}
             onPresetSelect={selectPlanPreset}
             onPresetCreate={createPlanPreset}
             onPresetUpdate={updatePlanPreset}
             onPresetDelete={deletePlanPreset}
             onStandardSave={savePlanStandard}
+            onPresetColorsSave={savePlanPresetColors}
           />
         )}
         {pagePayload && page === 'teacher' && teacherData && (
@@ -2232,6 +2290,7 @@ function PlanView({
   onPresetUpdate,
   onPresetDelete,
   onStandardSave,
+  onPresetColorsSave,
 }: {
   data: PlanPayload;
   pickerClass?: string | null;
@@ -2243,11 +2302,13 @@ function PlanView({
   onClassChange: (className: string) => void;
   onFilter: (values: string[]) => void;
   onPresetSelect: (name: string | null) => void | Promise<void>;
-  onPresetCreate: (name: string, className: string, subjects: string[]) => Promise<void>;
-  onPresetUpdate: (name: string, originalName: string, className: string, subjects: string[]) => Promise<void>;
+  onPresetCreate: (name: string, className: string, subjects: string[], colors?: Record<string, string>) => Promise<void>;
+  onPresetUpdate: (name: string, originalName: string, className: string, subjects: string[], colors?: Record<string, string>) => Promise<void>;
   onPresetDelete: (name: string) => void | Promise<void>;
   onStandardSave: (subjects: string[]) => void;
+  onPresetColorsSave: (presetName: string | null, className: string, colors: Record<string, string>) => Promise<void>;
 }) {
+  const { accentColor, className: accountClassName } = useAccountShell();
   const ALL_PRESET = '__all__';
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [desktopView, setDesktopView] = useState<'week' | 'day'>('week');
@@ -2259,12 +2320,16 @@ function PlanView({
   const [presetDraftName, setPresetDraftName] = useState('');
   const [presetDraftClass, setPresetDraftClass] = useState('');
   const [presetDraftSubjects, setPresetDraftSubjects] = useState<string[]>([]);
+  const [presetDraftColors, setPresetDraftColors] = useState<Record<string, string>>({});
   const [presetError, setPresetError] = useState('');
   const [presetBusy, setPresetBusy] = useState(false);
+  const [pendingStandardEdit, setPendingStandardEdit] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<PlanFilterPreset | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const presetMenuRef = useRef<HTMLDivElement>(null);
   const renamePromiseRef = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
+  const colorSaveTimerRef = useRef<number | null>(null);
+  const pendingColorSaveRef = useRef<{ name: string | null; className: string; colors: Record<string, string> } | null>(null);
 
   const savedPresets = Array.isArray(data.savedFilters) ? data.savedFilters : [];
   const allPresetActive = data.activePresetName === ALL_PRESET;
@@ -2275,6 +2340,9 @@ function PlanView({
   const activePresetLabel = allPresetActive ? 'Alle'
     : activePresetFilter ? `${activePresetFilter.name} · ${activePresetFilter.class_name}`
       : 'Standard';
+  const activeSubjectColors = allPresetActive || !activePresetFilter
+    ? data.standardColors ?? {}
+    : activePresetFilter.subject_colors ?? {};
   const subjectOptionsForClass = (className: string) => {
     const byClass = data.subjectOptionsByClass?.[className];
     if (byClass) return byClass;
@@ -2312,11 +2380,51 @@ function PlanView({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [deleteTarget, deleteBusy]);
 
+  useEffect(() => () => {
+    if (colorSaveTimerRef.current !== null) window.clearTimeout(colorSaveTimerRef.current);
+  }, []);
+
+  const cancelPendingColorSave = () => {
+    if (colorSaveTimerRef.current !== null) {
+      window.clearTimeout(colorSaveTimerRef.current);
+      colorSaveTimerRef.current = null;
+    }
+    pendingColorSaveRef.current = null;
+  };
+
+  const flushPendingColorSave = async (): Promise<boolean> => {
+    const pending = pendingColorSaveRef.current;
+    cancelPendingColorSave();
+    if (!pending) return true;
+    try {
+      await onPresetColorsSave(pending.name, pending.className, pending.colors);
+      return true;
+    } catch (reason) {
+      setPresetError(reason instanceof Error ? reason.message : 'Die Farben konnten nicht gespeichert werden.');
+      return false;
+    }
+  };
+
+  const schedulePresetColorSave = (name: string | null, className: string, colors: Record<string, string>) => {
+    if (colorSaveTimerRef.current !== null) window.clearTimeout(colorSaveTimerRef.current);
+    pendingColorSaveRef.current = { name, className, colors };
+    colorSaveTimerRef.current = window.setTimeout(() => {
+      colorSaveTimerRef.current = null;
+      const pending = pendingColorSaveRef.current;
+      pendingColorSaveRef.current = null;
+      if (!pending) return;
+      void onPresetColorsSave(pending.name, pending.className, pending.colors).catch(reason => {
+        setPresetError(reason instanceof Error ? reason.message : 'Die Farben konnten nicht gespeichert werden.');
+      });
+    }, 300);
+  };
+
   const closePresetEditor = async () => {
     if (presetEditor?.mode === 'edit') {
       const saved = await savePresetRename();
       if (!saved) return;
     }
+    if (!(await flushPendingColorSave())) return;
     setPresetEditor(null);
     setPresetError('');
   };
@@ -2331,19 +2439,46 @@ function PlanView({
   const openStandardEditor = () => {
     setPresetMenuOpen(false);
     setDeleteTarget(null);
+    cancelPendingColorSave();
     setPresetDraftName('Standard');
     setPresetDraftClass(data.selectedClass ?? '');
     setPresetDraftSubjects(data.selectedSubjects);
+    const optionKeys = new Set(data.subjectOptions.map(option => option.key));
+    setPresetDraftColors(Object.fromEntries(
+      Object.entries(data.standardColors ?? {}).filter(([key]) => optionKeys.has(key)),
+    ));
     setPresetError('');
     setPresetEditor({ mode: 'standard' });
+  };
+  useEffect(() => {
+    if (!pendingStandardEdit) return;
+    if (data.selectedClass === accountClassName && !data.activePresetName) {
+      setPendingStandardEdit(false);
+      openStandardEditor();
+    }
+  }, [pendingStandardEdit, data.selectedClass, data.activePresetName, accountClassName]); // eslint-disable-line react-hooks/exhaustive-deps
+  const requestStandardEditor = () => {
+    setPresetMenuOpen(false);
+    if (accountClassName && data.selectedClass !== accountClassName) {
+      setPendingStandardEdit(true);
+      void Promise.resolve(onPresetSelect(null));
+      return;
+    }
+    openStandardEditor();
   };
   const openPresetEditor = (filter: PlanFilterPreset) => {
     setPresetMenuOpen(false);
     setDeleteTarget(null);
-    const labels = new Map(subjectOptionsForClass(filter.class_name).map(option => [option.key, option.label]));
+    cancelPendingColorSave();
+    const options = subjectOptionsForClass(filter.class_name);
+    const labels = new Map(options.map(option => [option.key, option.label]));
+    const optionKeys = new Set(options.map(option => option.key));
     setPresetDraftName(filter.name);
     setPresetDraftClass(filter.class_name);
     setPresetDraftSubjects(filter.subject_keys.flatMap(key => labels.has(key) ? [labels.get(key)!] : []));
+    setPresetDraftColors(Object.fromEntries(
+      Object.entries(filter.subject_colors ?? {}).filter(([key]) => optionKeys.has(key)),
+    ));
     setPresetError('');
     setPresetEditor({ mode: 'edit', name: filter.name, originalName: filter.name, className: filter.class_name });
   };
@@ -2361,10 +2496,12 @@ function PlanView({
     }
     setPresetBusy(true);
     try {
-      await onPresetCreate(suggested, targetClass, []);
+      cancelPendingColorSave();
+      await onPresetCreate(suggested, targetClass, [], {});
       setPresetDraftName(suggested);
       setPresetDraftClass(targetClass);
       setPresetDraftSubjects([]);
+      setPresetDraftColors({});
       setPresetEditor({ mode: 'edit', name: suggested, originalName: suggested, className: targetClass });
     } catch (reason) {
       setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht erstellt werden.');
@@ -2382,10 +2519,25 @@ function PlanView({
     if (presetEditor.mode === 'standard') {
       onStandardSave(next);
     } else if (presetEditor.mode === 'edit') {
-      void onPresetUpdate(presetEditor.name, presetEditor.originalName, presetDraftClass || presetEditor.className, next).catch(reason => {
+      cancelPendingColorSave();
+      void onPresetUpdate(presetEditor.name, presetEditor.originalName, presetDraftClass || presetEditor.className, next, presetDraftColors).catch(reason => {
         setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gespeichert werden.');
       });
     }
+  };
+  const changeDraftSubjectColor = (key: string, color: string) => {
+    if (!presetEditor) return;
+    const next = { ...presetDraftColors };
+    if (color) next[key] = color.toLowerCase();
+    else delete next[key];
+    setPresetDraftColors(next);
+    setPresetError('');
+    const presetName = presetEditor.mode === 'edit' ? presetEditor.name : null;
+    const className = presetEditor.mode === 'edit'
+      ? presetDraftClass || presetEditor.className || ''
+      : presetDraftClass || data.selectedClass || '';
+    if (!className) return;
+    schedulePresetColorSave(presetName, className, next);
   };
   const changeDraftClass = async (nextClass: string) => {
     if (!presetEditor || presetEditor.mode !== 'edit' || !nextClass || nextClass === presetDraftClass) return;
@@ -2398,15 +2550,20 @@ function PlanView({
     const nextLabels = newOptions
       .filter(option => selectedKeys.has(option.key) || presetDraftSubjects.includes(option.label))
       .map(option => option.label);
+    const nextColorKeys = new Set(newOptions.map(option => option.key));
+    const nextColors = Object.fromEntries(Object.entries(presetDraftColors).filter(([key]) => nextColorKeys.has(key)));
+    cancelPendingColorSave();
     setPresetDraftClass(nextClass);
     setPresetDraftSubjects(nextLabels);
+    setPresetDraftColors(nextColors);
     setPresetError('');
     try {
-      await onPresetUpdate(currentName, currentName, nextClass, nextLabels);
+      await onPresetUpdate(currentName, currentName, nextClass, nextLabels, nextColors);
       setPresetEditor(current => current && current.mode === 'edit' ? { ...current, className: nextClass } : current);
     } catch (reason) {
       setPresetDraftClass(presetDraftClass);
       setPresetDraftSubjects(presetDraftSubjects);
+      setPresetDraftColors(presetDraftColors);
       setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gespeichert werden.');
     }
   };
@@ -2417,7 +2574,11 @@ function PlanView({
       setPresetError('Bitte gib einen Namen für das Preset ein.');
       return Promise.resolve(false);
     }
-    const className = presetDraftClass.trim() || presetEditor.className || data.selectedClass || '';
+    const className = presetDraftClass.trim() || presetEditor.className || '';
+    if (!className) {
+      setPresetError('Bitte wähle eine Klasse für das Preset.');
+      return Promise.resolve(false);
+    }
     const originalName = presetEditor.originalName;
     if (name === presetEditor.name && className === presetEditor.className) return Promise.resolve(true);
     if (name.toLocaleLowerCase('de') === 'standard' || name === ALL_PRESET) {
@@ -2430,7 +2591,8 @@ function PlanView({
     setPresetError('');
     const promise = (async () => {
       try {
-        await onPresetUpdate(name, originalName, className, presetDraftSubjects);
+        if (!(await flushPendingColorSave())) return false;
+        await onPresetUpdate(name, originalName, className, presetDraftSubjects, presetDraftColors);
         setPresetEditor({ mode: 'edit', name, originalName: name, className });
         setPresetDraftName(name);
         setPresetDraftClass(className);
@@ -2519,7 +2681,9 @@ function PlanView({
                       onClick={() => choosePreset(null)}
                     >
                       <span className="vp-preset-name">Standard</span>
-                      {data.selectedClass && <small className="vp-preset-class">Klasse {data.selectedClass}</small>}
+                      {(accountClassName || data.selectedClass) && (
+                        <small className="vp-preset-class">Klasse {accountClassName || data.selectedClass}</small>
+                      )}
                     </button>
                     <span className="vp-preset-actions">
                       <button
@@ -2527,40 +2691,43 @@ function PlanView({
                         className="vp-preset-icon-btn"
                         aria-label="Fächer für Standard einstellen"
                         title="Fächer für Standard einstellen"
-                        onClick={openStandardEditor}
+                        onClick={requestStandardEditor}
                       ><Pencil aria-hidden="true" /></button>
                     </span>
                   </div>
-                  {savedPresets.map(filter => (
-                    <div className="vp-preset-menu-row" key={filter.name}>
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={activePreset === filter.name}
-                        className={`vp-preset-menu-main${activePreset === filter.name ? ' is-active' : ''}`}
-                        onClick={() => choosePreset(filter.name)}
-                      >
-                        <span className="vp-preset-name">{filter.name}</span>
-                        <small className="vp-preset-class">Klasse {filter.class_name}</small>
-                      </button>
-                      <span className="vp-preset-actions">
+                  {savedPresets.map(filter => {
+                    const inactiveForClass = filter.class_name !== data.selectedClass;
+                    return (
+                      <div className={`vp-preset-menu-row${inactiveForClass ? ' is-inactive' : ''}`} key={filter.name}>
                         <button
                           type="button"
-                          className="vp-preset-icon-btn"
-                          aria-label={`Fächer für ${filter.name} einstellen`}
-                          title="Fächer einstellen"
-                          onClick={() => openPresetEditor(filter)}
-                        ><Pencil aria-hidden="true" /></button>
-                        <button
-                          type="button"
-                          className="vp-preset-icon-btn is-danger"
-                          aria-label={`${filter.name} löschen`}
-                          title="Preset löschen"
-                          onClick={() => requestDeletePreset(filter)}
-                        ><Trash2 aria-hidden="true" /></button>
-                      </span>
-                    </div>
-                  ))}
+                          role="menuitemradio"
+                          aria-checked={activePreset === filter.name}
+                          className={`vp-preset-menu-main${activePreset === filter.name ? ' is-active' : ''}${inactiveForClass ? ' is-inactive' : ''}`}
+                          onClick={() => choosePreset(filter.name)}
+                        >
+                          <span className="vp-preset-name">{filter.name}</span>
+                          <small className="vp-preset-class">Klasse {filter.class_name}</small>
+                        </button>
+                        <span className="vp-preset-actions">
+                          <button
+                            type="button"
+                            className="vp-preset-icon-btn"
+                            aria-label={`Fächer für ${filter.name} einstellen`}
+                            title="Fächer einstellen"
+                            onClick={() => openPresetEditor(filter)}
+                          ><Pencil aria-hidden="true" /></button>
+                          <button
+                            type="button"
+                            className="vp-preset-icon-btn is-danger"
+                            aria-label={`${filter.name} löschen`}
+                            title="Preset löschen"
+                            onClick={() => requestDeletePreset(filter)}
+                          ><Trash2 aria-hidden="true" /></button>
+                        </span>
+                      </div>
+                    );
+                  })}
                   <button
                     type="button"
                     role="menuitem"
@@ -2589,6 +2756,7 @@ function PlanView({
             mode="class"
             selectedSubjects={data.selectedSubjects}
             filtersActive={data.filtersActive}
+            subjectColors={activeSubjectColors}
             blockMode={blockMode}
             showTimes={showLessonTimes}
             desktopView={desktopView}
@@ -2635,8 +2803,15 @@ function PlanView({
             onClick={event => event.stopPropagation()}
           >
             <div className="vp-preset-sheet-top">
+              <button
+                type="button"
+                className="vp-preset-back"
+                aria-label="Zurück"
+                title="Zurück"
+                onClick={() => void closePresetEditor()}
+              ><ChevronLeft aria-hidden="true" /></button>
               <h1>{presetEditor.mode === 'standard' ? 'Standard' : 'Preset bearbeiten'}</h1>
-              <button type="button" onClick={() => void closePresetEditor()}>Fertig</button>
+              <button type="button" className="vp-preset-done" disabled={presetBusy} onClick={() => void closePresetEditor()}>Fertig</button>
             </div>
             {presetEditor.mode !== 'standard' && (
               <>
@@ -2675,21 +2850,50 @@ function PlanView({
               </>
             )}
             {presetError && <p className="vp-preset-dialog-error" role="alert">{presetError}</p>}
+            <p className="vp-preset-color-hint">
+              {presetEditor.mode === 'standard'
+                ? 'Farben gelten nur für das Standard-Preset. Ohne eigene Farbe wird das Fach nicht hervorgehoben.'
+                : 'Farben gelten nur für dieses Preset. Ohne eigene Farbe wird das Fach nicht hervorgehoben.'}
+            </p>
             <div className="vp-preset-chips">
               {editorSubjectOptions.map(option => {
                 const [courseName, teacherName] = subjectLabelParts(option.label);
                 const on = presetDraftSubjects.includes(option.label);
+                const customColor = presetDraftColors[option.key];
                 return (
-                  <button
+                  <div
                     key={option.key}
-                    type="button"
-                    className={`vp-preset-chip${on ? ' is-on' : ''}`}
-                    aria-pressed={on}
-                    onClick={() => toggleDraftSubject(option.label)}
+                    className={`vp-preset-chip-wrap${on ? ' is-on' : ''}`}
                   >
-                    <b>{courseName}</b>
-                    {teacherName && <small>{teacherName}</small>}
-                  </button>
+                    <button
+                      type="button"
+                      className={`vp-preset-chip${on ? ' is-on' : ''}`}
+                      aria-pressed={on}
+                      onClick={() => toggleDraftSubject(option.label)}
+                    >
+                      <b>{courseName}</b>
+                      {teacherName && <small>{teacherName}</small>}
+                    </button>
+                    {on && (
+                      <input
+                        type="color"
+                        className="vp-preset-chip-color"
+                        value={customColor || accentColor || '#d94f7a'}
+                        onChange={event => changeDraftSubjectColor(option.key, event.target.value)}
+                        aria-label={`Farbe für ${courseName} im Plan`}
+                        title={`Farbe für ${courseName} im Plan`}
+                      />
+                    )}
+                    {on && customColor && (
+                      <button
+                        type="button"
+                        className="vp-preset-chip-reset"
+                        onClick={() => changeDraftSubjectColor(option.key, '')}
+                        aria-label={`Farbe für ${courseName} auf Akzentfarbe zurücksetzen`}
+                        title="Akzentfarbe (Standard)"
+                      ><RotateCcw aria-hidden="true" /></button>
+                    )}
+                  </div>
                 );
               })}
             </div>

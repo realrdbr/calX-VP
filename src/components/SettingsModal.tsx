@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES, type UserFeatures } from '../types';
 import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
-import { X, Trash2, Plus, Search, RotateCcw, Sparkles } from 'lucide-react';
+import { X, Trash2, Plus, Search, Sparkles } from 'lucide-react';
 import { CALENDAR_ENABLED, VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
+import { APP_VERSION } from '../lib/version';
 import LegalLinks from './LegalLinks';
 import CalleIcon from './CalleIcon';
 import ExtrasMenu from './ExtrasMenu';
@@ -86,10 +87,6 @@ export default function SettingsModal({
   const [categoryColors, setCategoryColors] = useState<Record<string, string>>(() =>
     preferences.categoryColors ? { ...preferences.categoryColors } : {}
   );
-  const [courseColors, setCourseColors] = useState<Record<string, string>>(() =>
-    preferences.courseColors ? { ...preferences.courseColors } : {}
-  );
-
   const [oldPin, setOldPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const [pinModalOpen, setPinModalOpen] = useState(forcePinChange);
@@ -136,8 +133,7 @@ export default function SettingsModal({
     : themeMode === 'dark';
 
   const cleanCourseColors: Record<string, string> = {};
-  for (const courseId of Object.keys(courseColors)) {
-    const color: unknown = courseColors[courseId];
+  for (const [courseId, color] of Object.entries(preferences.courseColors ?? {})) {
     if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) cleanCourseColors[courseId] = color;
   }
 
@@ -154,7 +150,7 @@ export default function SettingsModal({
     vpBlockMode,
     vpShowTimes,
     forcePinChange: forcePinChange ? true : false,
-  }), [darkMode, themeMode, accentColor, colorKlausur, colorHausaufgabe, colorSonstiges, colorFerien, categoryColors, courseColors, vpBlockMode, vpShowTimes, forcePinChange]);
+  }), [darkMode, themeMode, accentColor, colorKlausur, colorHausaufgabe, colorSonstiges, colorFerien, categoryColors, preferences.courseColors, vpBlockMode, vpShowTimes, forcePinChange]);
 
   const prefsSnapshot = JSON.stringify(buildPreferences());
   const coursesSnapshot = Array.from(selectedCourses).sort().join(',');
@@ -256,21 +252,6 @@ export default function SettingsModal({
     if (catId === 'FERIEN') setColorFerien(color);
   };
 
-  const handleCourseColorChange = (courseId: string, color: string) => {
-    setCourseColors(prev => ({ ...prev, [courseId]: color }));
-  };
-
-  const resetCourseColor = (courseId: string) => {
-    setCourseColors(prev => {
-      const next = { ...prev };
-      delete next[courseId];
-      if (courseId === 'CHO') delete next.Chor;
-      return next;
-    });
-  };
-
-  const resetAllCourseColors = () => setCourseColors({});
-
   const resetCategoryColor = (catId: string) => {
     setCategoryColors(prev => {
       const next = { ...prev };
@@ -350,7 +331,6 @@ export default function SettingsModal({
   const visibleGks = gks.filter(matchesCourseQuery);
   const visibleAgs = ags.filter(matchesCourseQuery);
   const hasVisibleCourses = visibleLks.length + visibleGks.length + visibleAgs.length > 0;
-  const customCourseColorCount = Object.keys(cleanCourseColors).length;
   const classLabel = className?.trim() ? `Klasse ${className.trim()}` : 'Konto';
   const themeIndex = Math.max(0, THEME_MODES.indexOf(themeMode));
 
@@ -362,8 +342,6 @@ export default function SettingsModal({
         <div className="opt-chips">
           {courses.map(course => {
             const isSelected = selectedCourses.has(course.id);
-            const customColor = courseColors[course.id];
-            const currentColor = customColor || accentColor;
             return (
               <div key={course.id} className="opt-chip-wrap">
                 <button
@@ -376,16 +354,6 @@ export default function SettingsModal({
                   <b>{course.name}</b>
                   <small>{course.teacher}</small>
                 </button>
-                {isSelected && (
-                  <input
-                    type="color"
-                    value={currentColor}
-                    onChange={e => handleCourseColorChange(course.id, e.target.value)}
-                    className="opt-chip-color"
-                    title={`Farbe für ${course.name} wählen`}
-                    aria-label={`Farbe für ${course.name} wählen`}
-                  />
-                )}
               </div>
             );
           })}
@@ -402,8 +370,6 @@ export default function SettingsModal({
         <div className="opt-desk-tiles">
           {courses.map(course => {
             const isSelected = selectedCourses.has(course.id);
-            const customColor = courseColors[course.id];
-            const currentColor = customColor || accentColor;
             return (
               <div key={course.id} className={`opt-desk-tile${isSelected ? ' on' : ''}`}>
                 <button
@@ -416,27 +382,6 @@ export default function SettingsModal({
                   <b>{course.name}</b>
                   <small>{course.teacher}</small>
                 </button>
-                {isSelected && (
-                  <input
-                    type="color"
-                    value={currentColor}
-                    onChange={e => handleCourseColorChange(course.id, e.target.value)}
-                    className="opt-desk-tile-color"
-                    title={`Farbe für ${course.name} wählen`}
-                    aria-label={`Farbe für ${course.name} wählen`}
-                  />
-                )}
-                {isSelected && customColor && (
-                  <button
-                    type="button"
-                    className="opt-desk-tile-reset"
-                    onClick={() => resetCourseColor(course.id)}
-                    title="Standardfarbe"
-                    aria-label={`Farbe für ${course.name} zurücksetzen`}
-                  >
-                    <RotateCcw aria-hidden="true" />
-                  </button>
-                )}
               </div>
             );
           })}
@@ -567,7 +512,10 @@ export default function SettingsModal({
       <div className="opt-desktop">
         <div className="opt-desk-main">
           <header className="opt-desk-header page-header">
-            <h1>Optionen</h1>
+            <div className="opt-desk-title">
+              <h1>Optionen</h1>
+              <span className="opt-desk-version">{APP_VERSION}</span>
+            </div>
             <span className="opt-desk-avatar" aria-hidden="true"><CalleIcon name="user" /></span>
             <div className="opt-desk-who">
               <b>{username}</b>
@@ -590,11 +538,6 @@ export default function SettingsModal({
                 <header className="opt-desk-card-head">
                   <h2>Meine Kurse</h2>
                   <small aria-live="polite">{selectedCourses.size} gewählt</small>
-                  {customCourseColorCount > 0 && (
-                    <button type="button" className="opt-desk-link" onClick={resetAllCourseColors}>
-                      Farben zurücksetzen
-                    </button>
-                  )}
                   <label className="opt-desk-search">
                     <Search aria-hidden="true" />
                     <input
@@ -813,11 +756,6 @@ export default function SettingsModal({
               </label>
               {selectedCourses.size === 0 && (
                 <p className="opt-err" role="status">Bitte wähle Kurse aus.</p>
-              )}
-              {customCourseColorCount > 0 && (
-                <button type="button" className="opt-reset-link" onClick={resetAllCourseColors}>
-                  Alle Kursfarben zurücksetzen
-                </button>
               )}
               {hasVisibleCourses ? (
                 <div className="opt-course-groups">
