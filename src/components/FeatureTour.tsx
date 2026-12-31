@@ -134,7 +134,9 @@ function buildNavSteps(variant: FeatureTourVariant, username: string): StepWithN
       id: 'vp-day',
       text: 'Wähle einen Tag.',
       target: () => firstRendered('.vp-mobile-tab:not(.is-active)')
-        ?? firstRendered('.vp-mobile-tab'),
+        ?? firstRendered('.vp-mobile-tab')
+        ?? firstRendered('.vp-plan-day-btn:not(.is-active)')
+        ?? renderedMatching('.vp-view-toggle button', element => normalizedText(element) === 'tag'),
     },
     {
       id: 'vp-rooms-cta',
@@ -350,7 +352,7 @@ export default function FeatureTour({ variant, username = '', mode, onStart, onD
         targetElementRef.current = null;
         setTargetFound(false);
         setTargetRect(null);
-      } else if (now - startedAt > 9000) {
+      } else if (now - startedAt > 2500) {
         completeStep(stepIndex);
         return;
       }

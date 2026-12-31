@@ -1183,6 +1183,7 @@ export default function VpApp() {
   const location = useLocation();
   const navigate = useNavigate();
   const { themeMode, vpBlockMode, vpShowTimes } = useAccountShell();
+  const activeTour = useFeatureTourState();
   const { username: routeUsername } = useParams();
   const APP_PATH = vpBasePath(location.pathname);
   const API_PATH = `${APP_PATH}/api/react`;
@@ -1557,7 +1558,10 @@ export default function VpApp() {
     };
     let idleId: number | null = null;
     let timeoutId: number | null = null;
-    if (typeof idleWindow.requestIdleCallback === 'function') {
+    const tourActive = activeTour?.variant === 'vp' && activeTour.username === username;
+    if (tourActive) {
+      warm();
+    } else if (typeof idleWindow.requestIdleCallback === 'function') {
       idleId = idleWindow.requestIdleCallback(warm, { timeout: 400 });
     } else {
       timeoutId = window.setTimeout(warm, 150);
@@ -1566,7 +1570,7 @@ export default function VpApp() {
       if (idleId !== null) idleWindow.cancelIdleCallback?.(idleId);
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     };
-  }, [API_PATH, page, session, rememberCachedPayload]);
+  }, [API_PATH, activeTour?.username, activeTour?.variant, page, session, rememberCachedPayload]);
 
   useEffect(() => {
     if (!session || page === 'login' || page === 'pin' || page === 'subscriptions') return;
@@ -1986,7 +1990,6 @@ export default function VpApp() {
   const [vpOnboardingDismissed, setVpOnboardingDismissed] = useState(false);
   const [vpOnboardingStarted, setVpOnboardingStarted] = useState(false);
   const [vpTourPromptDismissed, setVpTourPromptDismissed] = useState(false);
-  const activeTour = useFeatureTourState();
   const onboardingPlan = payloadPage === 'plan' && payload && typeof payload === 'object'
     ? payload as unknown as PlanPayload : null;
   const vpOnboardingMissingSubjects = Boolean(

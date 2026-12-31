@@ -553,6 +553,9 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     return days.length ? [{ event, start: days[0], end: days[days.length - 1] + 1 }] : [];
   }));
   const allDayHeight = Math.max(48, ...allDayBars.map(bar => (bar.lane + 1) * 44 + 8));
+  const showTodayButton = view === 'month'
+    ? !isSameMonth(currentDate, new Date())
+    : !isSameWeek(currentDate, new Date(), { weekStartsOn: 1 });
 
   const monthWeekLayouts = view === 'month'
     ? Array.from({ length: Math.ceil(calendarDays.length / 7) }, (_, weekIndex) => {
@@ -613,9 +616,15 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
             </button>
             <button type="button" onClick={navigateNext} aria-label="Weiter" className="cal-month-arrow"><ChevronRight /></button>
           </div>
-          {(view === 'month' ? !isSameMonth(currentDate, new Date()) : !isSameWeek(currentDate, new Date(), { weekStartsOn: 1 })) && (
-            <button type="button" className="cal-today-button" onClick={navigateToday}>Heute</button>
-          )}
+          <button
+            type="button"
+            className="cal-today-button"
+            onClick={navigateToday}
+            disabled={!showTodayButton}
+            aria-hidden={!showTodayButton}
+            tabIndex={showTodayButton ? undefined : -1}
+            style={{ visibility: showTodayButton ? 'visible' : 'hidden' }}
+          >Heute</button>
 
           <div className="cal-view-switch hidden md:flex" role="group" aria-label="Kalenderansicht">
             <button type="button" className={view === 'week' ? 'is-active' : ''} aria-pressed={view === 'week'} onClick={() => setView('week')}>Woche</button>

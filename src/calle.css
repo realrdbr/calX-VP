@@ -821,7 +821,10 @@
 }
 .cal-toolbar .cal-month-arrow:hover { color: var(--cal-pink); }
 .cal-toolbar .cal-month-label {
+  flex: 0 0 172px;
+  width: 172px;
   min-height: 40px;
+  box-sizing: border-box;
   padding: 0 16px;
   border: 0;
   border-radius: 999px;
