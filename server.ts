@@ -53,6 +53,7 @@ import {
   dbGetCompletedEventIds,
   dbGetPrivateCalendar,
   dbCreatePrivateCategory,
+  dbUpdatePrivateCategoryColor,
   dbDeletePrivateCategory,
   dbCreatePrivateEvent,
   dbUpdatePrivateEvent,
@@ -1898,6 +1899,18 @@ async function startServer() {
       if (error.message === 'CATEGORY_DUPLICATE') return res.status(409).json({ error: 'Diese Kategorie existiert bereits.' });
       throw error;
     }
+  });
+
+  app.put('/api/private-categories/:id', requireCalendarWriteAuth, async (req, res) => {
+    const username = (req as any).authenticatedUser;
+    const color = String(req.body?.color || '').trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
+      return res.status(400).json({ error: 'Farbe ist ungültig.' });
+    }
+    const updated = await dbUpdatePrivateCategoryColor(username, req.params.id as string, color.toLowerCase());
+    if (!updated) return res.status(404).json({ error: 'Private Kategorie nicht gefunden.' });
+    broadcastCalendarChange(username);
+    res.json(updated);
   });
 
   app.delete('/api/private-categories/:id', requireCalendarWriteAuth, async (req, res) => {

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { UserPreferences, Course, EventCategory, COURSES as DEFAULT_COURSES, type UserFeatures } from '../types';
-import { createPrivateCategory, deletePrivateCategory } from '../lib/api';
+import { createPrivateCategory, deletePrivateCategory, updatePrivateCategoryColor } from '../lib/api';
 import { X, Trash2, Plus, Search, Sparkles } from 'lucide-react';
 import { CALENDAR_ENABLED, VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import { APP_VERSION } from '../lib/version';
 import LegalLinks from './LegalLinks';
 import CalleIcon from './CalleIcon';
+import ColorPicker from './ColorPicker';
 import ExtrasMenu from './ExtrasMenu';
 
 interface Props {
@@ -316,6 +317,28 @@ export default function SettingsModal({
     }
   };
 
+  const handlePrivateCategoryColorChange = async (categoryId: string, color: string) => {
+    const previousColor = privateCategories.find(category => category.id === categoryId)?.color;
+    setCategoryError('');
+    setPrivateCategories(current => current.map(category => category.id === categoryId ? { ...category, color } : category));
+    try {
+      await updatePrivateCategoryColor(categoryId, color);
+    } catch (error: any) {
+      if (previousColor) {
+        setPrivateCategories(current => current.map(category => (
+          category.id === categoryId && category.color === color ? { ...category, color: previousColor } : category
+        )));
+      }
+      setCategoryError(error.message || 'Farbe konnte nicht gespeichert werden.');
+      return;
+    }
+    try {
+      await onCategoriesChanged?.();
+    } catch {
+      // Die neue Farbe ist bereits gespeichert; ein fehlgeschlagener Reload ändert daran nichts.
+    }
+  };
+
   const handleDeletePrivateCategory = async (category: EventCategory) => {
     if (!window.confirm(`Kategorie „${category.name}“ und alle zugehörigen privaten Termine löschen?`)) return;
     setCategoryError('');
@@ -491,15 +514,13 @@ export default function SettingsModal({
                   aria-label={`Akzentfarbe ${hex}`}
                 />
               ))}
-              <label className="opt-color-custom" title="Eigene Farbe">
-                <input
-                  type="color"
-                  value={accentColor}
-                  onChange={e => setAccentColor(e.target.value)}
-                  className="opt-color"
-                  aria-label="Eigene Akzentfarbe"
-                />
-              </label>
+              <ColorPicker
+                value={accentColor}
+                onChange={setAccentColor}
+                className="opt-color-custom"
+                label="Eigene Akzentfarbe"
+                title="Eigene Farbe"
+              />
             </div>
           </div>
         </div>
@@ -593,12 +614,11 @@ export default function SettingsModal({
                                 Standard
                               </button>
                             )}
-                            <input
-                              type="color"
+                            <ColorPicker
                               value={currentColor}
-                              onChange={e => handleCategoryColorChange(cat.id, e.target.value)}
+                              onChange={color => handleCategoryColorChange(cat.id, color)}
                               title={`Farbe für ${cat.name}`}
-                              aria-label={`Farbe für ${cat.name}`}
+                              label={`Farbe für ${cat.name}`}
                             />
                           </div>
                         </div>
@@ -619,10 +639,17 @@ export default function SettingsModal({
                     <div className="opt-desk-cats">
                       {privateCategories.map(cat => (
                         <div key={cat.id} className="opt-desk-cat-item">
-                          <i style={{ backgroundColor: cat.color }} aria-hidden="true" />
+                          <ColorPicker
+                            value={cat.color}
+                            onChange={color => void handlePrivateCategoryColorChange(cat.id, color)}
+                            className="opt-private-color"
+                            label={`Farbe für ${cat.name}`}
+                            title={`Farbe für ${cat.name}`}
+                          />
                           <span>{cat.name}</span>
                           <button
                             type="button"
+                            className="opt-cat-del"
                             onClick={() => void handleDeletePrivateCategory(cat)}
                             aria-label={`${cat.name} löschen`}
                             title={`${cat.name} löschen`}
@@ -649,12 +676,11 @@ export default function SettingsModal({
                       }}
                       aria-label="Name der neuen Kategorie"
                     />
-                    <input
-                      type="color"
+                    <ColorPicker
                       value={categoryColor}
-                      onChange={e => setCategoryColor(e.target.value)}
+                      onChange={setCategoryColor}
                       title="Farbe wählen"
-                      aria-label="Farbe der neuen Kategorie"
+                      label="Farbe der neuen Kategorie"
                     />
                     <button
                       type="button"
@@ -720,15 +746,13 @@ export default function SettingsModal({
                       aria-label={`Akzentfarbe ${hex}`}
                     />
                   ))}
-                  <label className="opt-color-custom" title="Eigene Farbe">
-                    <input
-                      type="color"
-                      value={accentColor}
-                      onChange={e => setAccentColor(e.target.value)}
-                      className="opt-color"
-                      aria-label="Eigene Akzentfarbe"
-                    />
-                  </label>
+                  <ColorPicker
+                    value={accentColor}
+                    onChange={setAccentColor}
+                    className="opt-color-custom"
+                    label="Eigene Akzentfarbe"
+                    title="Eigene Farbe"
+                  />
                 </div>
               </section>
 
@@ -785,16 +809,15 @@ export default function SettingsModal({
                 {categories.map(cat => {
                   const currentColor = categoryColors[cat.id] || cat.color || '#3d60c7';
                   return (
-                    <label className="opt-color-row" key={cat.id}>
-                      {cat.name}
-                      <input
-                        type="color"
+                    <div className="opt-color-row" key={cat.id}>
+                      <span>{cat.name}</span>
+                      <ColorPicker
                         value={currentColor}
-                        onChange={e => handleCategoryColorChange(cat.id, e.target.value)}
+                        onChange={color => handleCategoryColorChange(cat.id, color)}
                         title={`Farbe für ${cat.name}`}
-                        aria-label={`Farbe für ${cat.name}`}
+                        label={`Farbe für ${cat.name}`}
                       />
-                    </label>
+                    </div>
                   );
                 })}
               </div>
@@ -811,7 +834,13 @@ export default function SettingsModal({
                 <div className="opt-group">
                   {privateCategories.map(cat => (
                     <div className="opt-row" key={cat.id}>
-                      <span className="opt-cat-dot" style={{ backgroundColor: cat.color }} aria-hidden="true" />
+                      <ColorPicker
+                        value={cat.color}
+                        onChange={color => void handlePrivateCategoryColorChange(cat.id, color)}
+                        className="opt-private-color"
+                        label={`Farbe für ${cat.name}`}
+                        title={`Farbe für ${cat.name}`}
+                      />
                       <span className="opt-cat-name">{cat.name}</span>
                       <button
                         type="button"
@@ -841,12 +870,11 @@ export default function SettingsModal({
                   }}
                   aria-label="Name der neuen Kategorie"
                 />
-                <input
-                  type="color"
+                <ColorPicker
                   value={categoryColor}
-                  onChange={e => setCategoryColor(e.target.value)}
+                  onChange={setCategoryColor}
                   title="Farbe wählen"
-                  aria-label="Farbe der neuen Kategorie"
+                  label="Farbe der neuen Kategorie"
                 />
                 <button
                   type="button"

@@ -9,6 +9,7 @@ import LegalLinks from '../components/LegalLinks';
 import PageLegalFooter from '../components/PageLegalFooter';
 import SettingsProfileCard from '../components/SettingsProfileCard';
 import SettingsAccordion from '../components/SettingsAccordion';
+import ColorPicker from '../components/ColorPicker';
 import { useAccountShell } from '../components/AccountShell';
 import { acknowledgeInfo, checkUser, clearCalendarDataCaches, fetchCurrentSession, getApiUrl, hasActiveSession, invalidateCurrentSessionCache, loginUser, markOnboardingDone, saveUserSettings } from '../lib/api';
 import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
@@ -637,7 +638,7 @@ export default function AccountPage() {
                           <button key={color} type="button" className={`calle-swatch${accentColor.toLowerCase() === color ? ' is-on' : ''}`} style={{ backgroundColor: color }} onClick={() => saveAccent(color)} aria-label={`Akzentfarbe ${color}`} />
                         ))}
                       </div>
-                      <input type="color" className="calle-color-input" value={accentColor} onChange={event => saveAccent(event.target.value)} title="Eigene Farbe" aria-label="Eigene Akzentfarbe" />
+                      <ColorPicker className="calle-color-input" value={accentColor} onChange={saveAccent} title="Eigene Farbe" label="Eigene Akzentfarbe" />
                     </div>
                   </label>
                 </SettingsAccordion>

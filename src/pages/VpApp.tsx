@@ -5,6 +5,7 @@ import { de } from 'date-fns/locale';
 import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, DoorOpen, Pencil, Plus, RefreshCw, RotateCcw, Settings, Trash2, X } from 'lucide-react';
 import CalleIcon from '../components/CalleIcon';
 import CalleLogo from '../components/CalleLogo';
+import ColorPicker from '../components/ColorPicker';
 import FreeRoomsPicker from '../components/FreeRoomsPicker';
 import InfoModal from '../components/InfoModal';
 import Onboarding from '../components/Onboarding';
@@ -2905,12 +2906,11 @@ function PlanView({
                       {teacherName && <small>{teacherName}</small>}
                     </button>
                     {on && (
-                      <input
-                        type="color"
+                      <ColorPicker
                         className="vp-preset-chip-color"
                         value={customColor || accentColor || '#d94f7a'}
-                        onChange={event => changeDraftSubjectColor(option.key, event.target.value)}
-                        aria-label={`Farbe für ${courseName} im Plan`}
+                        onChange={color => changeDraftSubjectColor(option.key, color)}
+                        label={`Farbe für ${courseName} im Plan`}
                         title={`Farbe für ${courseName} im Plan`}
                       />
                     )}

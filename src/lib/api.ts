@@ -657,6 +657,16 @@ export async function createPrivateCategory(name: string, color: string) {
   return data;
 }
 
+export async function updatePrivateCategoryColor(id: string, color: string) {
+  const res = await fetch(`${getApiUrl()}/api/private-categories/${encodeURIComponent(id)}`, {
+    method: 'PUT', headers: getHeaders(), body: JSON.stringify({ color })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Farbe konnte nicht gespeichert werden.');
+  invalidateCalendarCategoriesCache();
+  return data;
+}
+
 export async function deletePrivateCategory(id: string) {
   const res = await fetch(`${getApiUrl()}/api/private-categories/${encodeURIComponent(id)}`, {
     method: 'DELETE', headers: getHeaders()

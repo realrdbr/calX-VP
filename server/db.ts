@@ -1460,6 +1460,17 @@ export async function dbCreatePrivateCategory(username: string, category: any) {
   });
 }
 
+export async function dbUpdatePrivateCategoryColor(username: string, categoryId: string, color: string) {
+  return withPrivateMutation(username, async () => {
+    const data = await dbLoadPrivateCalendar(username);
+    const category = data.categories.find(c => c.id === categoryId);
+    if (!category) return null;
+    category.color = color;
+    await dbStorePrivateCalendar(username, data);
+    return category;
+  });
+}
+
 export async function dbDeletePrivateCategory(username: string, categoryId: string): Promise<boolean> {
   return withPrivateMutation(username, async () => {
     const data = await dbLoadPrivateCalendar(username);

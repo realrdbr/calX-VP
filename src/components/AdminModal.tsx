@@ -40,6 +40,7 @@ import {
   ShieldAlert,
   ChevronDown,
 } from 'lucide-react';
+import ColorPicker from './ColorPicker';
 import PageLegalFooter from './PageLegalFooter';
 
 interface Props {
@@ -1154,12 +1155,11 @@ export default function AdminModal({
                     className="calle-admin-cat-add"
                     onSubmit={event => { event.preventDefault(); handleAddCategory(); }}
                   >
-                    <input
-                      type="color"
+                    <ColorPicker
                       className="calle-admin-color"
                       value={newCatColor}
-                      onChange={e => setNewCatColor(e.target.value)}
-                      aria-label="Farbe der neuen Kategorie"
+                      onChange={setNewCatColor}
+                      label="Farbe der neuen Kategorie"
                       title="Farbe wählen"
                     />
                     <input
@@ -1185,12 +1185,11 @@ export default function AdminModal({
                       </div>
                     ) : categories.map(c => (
                       <div className="calle-admin-cat-row" key={c.id}>
-                        <input
-                          type="color"
+                        <ColorPicker
                           value={c.color}
-                          onChange={e => handleUpdateCategory(c.id, c.name, e.target.value, !!c.locked)}
+                          onChange={color => handleUpdateCategory(c.id, c.name, color, !!c.locked)}
                           className="calle-admin-cat-color"
-                          aria-label={`Farbe von ${c.name}`}
+                          label={`Farbe von ${c.name}`}
                           title="Farbe ändern"
                         />
                         <input
