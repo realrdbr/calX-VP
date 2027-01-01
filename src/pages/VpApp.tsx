@@ -15,7 +15,7 @@ import { useAccountShell } from '../components/AccountShell';
 import { courseColorInk } from '../lib/courseColor';
 import { defaultClientFeatures, isFeatureEnabled, normalizeUserFeatures } from '../lib/userFeatures';
 import type { UserFeatures } from '../types';
-import { notifyOverviewRefresh } from '../lib/overviewRefresh';
+import { notifyOverviewRefresh, notifyVpSubjectColorsChange } from '../lib/overviewRefresh';
 import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import { useSwipeNavigation, type SwipeDirection, type SwipeNavigationResult } from '../lib/useSwipeNavigation';
 import './vp-app.css';
@@ -1928,16 +1928,25 @@ export default function VpApp() {
     });
     if (presetName) body.set('preset_name', presetName);
     const result = await postApi('preset-colors', body);
+    let patch: Partial<JsonRecord> | null = null;
     if (presetName) {
       const savedFilters = Array.isArray(result.savedFilters) ? result.savedFilters as PlanFilterPreset[] : null;
-      if (savedFilters) {
-        setPayload(current => current && payloadPage === 'plan' ? { ...current, savedFilters } : current);
-      }
+      if (savedFilters) patch = { savedFilters };
     } else if (result.standardColors && typeof result.standardColors === 'object' && !Array.isArray(result.standardColors)) {
-      const standardColors = result.standardColors as Record<string, string>;
-      setPayload(current => current && payloadPage === 'plan' ? { ...current, standardColors } : current);
+      patch = { standardColors: result.standardColors as Record<string, string> };
     }
+    const username = session.user.username.toLocaleLowerCase();
+    const activeKey = activePayloadKey.current;
+    const currentPayload = payloadRef.current;
     invalidatePlanPayloadCache();
+    if (patch) {
+      setPayload(current => current && payloadPage === 'plan' ? { ...current, ...patch } : current);
+      if (activeKey && currentPayload && payloadPage === 'plan' && activeKey.startsWith(`${username}|plan|`)) {
+        const next = { ...currentPayload, ...patch };
+        payloadRef.current = next;
+        rememberCachedPayload(username, 'plan', activeKey, next);
+      }
+    }
     notifyOverviewRefresh();
   };
 
@@ -2331,8 +2340,8 @@ function PlanView({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const presetMenuRef = useRef<HTMLDivElement>(null);
   const renamePromiseRef = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
-  const colorSaveTimerRef = useRef<number | null>(null);
   const pendingColorSaveRef = useRef<{ name: string | null; className: string; colors: Record<string, string> } | null>(null);
+  const colorSaveChainRef = useRef<Promise<boolean> | null>(null);
 
   const savedPresets = Array.isArray(data.savedFilters) ? data.savedFilters : [];
   const allPresetActive = data.activePresetName === ALL_PRESET;
@@ -2346,6 +2355,15 @@ function PlanView({
   const activeSubjectColors = allPresetActive || !activePresetFilter
     ? data.standardColors ?? {}
     : activePresetFilter.subject_colors ?? {};
+  const previewingDraftColors = presetEditor?.mode === 'standard'
+    ? !allPresetActive && !activePresetFilter
+    : presetEditor?.mode === 'edit'
+      ? Boolean(activePresetFilter && (activePresetFilter.name === presetEditor.originalName || activePresetFilter.name === presetEditor.name))
+      : false;
+  const summarySubjectColors = previewingDraftColors ? presetDraftColors : activeSubjectColors;
+  useEffect(() => {
+    notifyVpSubjectColorsChange(summarySubjectColors);
+  }, [summarySubjectColors]);
   const subjectOptionsForClass = (className: string) => {
     const byClass = data.subjectOptionsByClass?.[className];
     if (byClass) return byClass;
@@ -2383,43 +2401,50 @@ function PlanView({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [deleteTarget, deleteBusy]);
 
-  useEffect(() => () => {
-    if (colorSaveTimerRef.current !== null) window.clearTimeout(colorSaveTimerRef.current);
-  }, []);
+  const runColorSaveQueue = (): Promise<boolean> => {
+    if (colorSaveChainRef.current) return colorSaveChainRef.current;
+    const run = (async () => {
+      let hadError = false;
+      while (pendingColorSaveRef.current) {
+        const pending = pendingColorSaveRef.current;
+        pendingColorSaveRef.current = null;
+        try {
+          await onPresetColorsSave(pending.name, pending.className, pending.colors);
+          if (hadError) {
+            hadError = false;
+            setPresetError('');
+          }
+        } catch (reason) {
+          hadError = true;
+          setPresetError(reason instanceof Error ? reason.message : 'Die Farben konnten nicht gespeichert werden.');
+          if (!pendingColorSaveRef.current) {
+            pendingColorSaveRef.current = pending;
+            return false;
+          }
+          // A newer color change arrived while this request failed. Try it next.
+        }
+      }
+      return true;
+    })();
+    colorSaveChainRef.current = run;
+    void run.then(() => {
+      if (colorSaveChainRef.current === run) colorSaveChainRef.current = null;
+    });
+    return run;
+  };
 
-  const cancelPendingColorSave = () => {
-    if (colorSaveTimerRef.current !== null) {
-      window.clearTimeout(colorSaveTimerRef.current);
-      colorSaveTimerRef.current = null;
-    }
-    pendingColorSaveRef.current = null;
+  const savePresetColors = (name: string | null, className: string, colors: Record<string, string>) => {
+    pendingColorSaveRef.current = { name, className, colors };
+    void runColorSaveQueue();
   };
 
   const flushPendingColorSave = async (): Promise<boolean> => {
-    const pending = pendingColorSaveRef.current;
-    cancelPendingColorSave();
-    if (!pending) return true;
-    try {
-      await onPresetColorsSave(pending.name, pending.className, pending.colors);
-      return true;
-    } catch (reason) {
-      setPresetError(reason instanceof Error ? reason.message : 'Die Farben konnten nicht gespeichert werden.');
-      return false;
+    while (colorSaveChainRef.current) {
+      const ok = await colorSaveChainRef.current;
+      if (!ok) return false;
     }
-  };
-
-  const schedulePresetColorSave = (name: string | null, className: string, colors: Record<string, string>) => {
-    if (colorSaveTimerRef.current !== null) window.clearTimeout(colorSaveTimerRef.current);
-    pendingColorSaveRef.current = { name, className, colors };
-    colorSaveTimerRef.current = window.setTimeout(() => {
-      colorSaveTimerRef.current = null;
-      const pending = pendingColorSaveRef.current;
-      pendingColorSaveRef.current = null;
-      if (!pending) return;
-      void onPresetColorsSave(pending.name, pending.className, pending.colors).catch(reason => {
-        setPresetError(reason instanceof Error ? reason.message : 'Die Farben konnten nicht gespeichert werden.');
-      });
-    }, 300);
+    if (pendingColorSaveRef.current) return runColorSaveQueue();
+    return true;
   };
 
   const closePresetEditor = async () => {
@@ -2442,7 +2467,6 @@ function PlanView({
   const openStandardEditor = () => {
     setPresetMenuOpen(false);
     setDeleteTarget(null);
-    cancelPendingColorSave();
     setPresetDraftName('Standard');
     setPresetDraftClass(data.selectedClass ?? '');
     setPresetDraftSubjects(data.selectedSubjects);
@@ -2472,7 +2496,6 @@ function PlanView({
   const openPresetEditor = (filter: PlanFilterPreset) => {
     setPresetMenuOpen(false);
     setDeleteTarget(null);
-    cancelPendingColorSave();
     const options = subjectOptionsForClass(filter.class_name);
     const labels = new Map(options.map(option => [option.key, option.label]));
     const optionKeys = new Set(options.map(option => option.key));
@@ -2499,7 +2522,6 @@ function PlanView({
     }
     setPresetBusy(true);
     try {
-      cancelPendingColorSave();
       await onPresetCreate(suggested, targetClass, [], {});
       setPresetDraftName(suggested);
       setPresetDraftClass(targetClass);
@@ -2522,8 +2544,12 @@ function PlanView({
     if (presetEditor.mode === 'standard') {
       onStandardSave(next);
     } else if (presetEditor.mode === 'edit') {
-      cancelPendingColorSave();
-      void onPresetUpdate(presetEditor.name, presetEditor.originalName, presetDraftClass || presetEditor.className, next, presetDraftColors).catch(reason => {
+      const editor = presetEditor;
+      const className = presetDraftClass || editor.className;
+      void (async () => {
+        if (!(await flushPendingColorSave())) return;
+        await onPresetUpdate(editor.name, editor.originalName, className, next, presetDraftColors);
+      })().catch(reason => {
         setPresetError(reason instanceof Error ? reason.message : 'Das Preset konnte nicht gespeichert werden.');
       });
     }
@@ -2540,12 +2566,13 @@ function PlanView({
       ? presetDraftClass || presetEditor.className || ''
       : presetDraftClass || data.selectedClass || '';
     if (!className) return;
-    schedulePresetColorSave(presetName, className, next);
+    savePresetColors(presetName, className, next);
   };
   const changeDraftClass = async (nextClass: string) => {
     if (!presetEditor || presetEditor.mode !== 'edit' || !nextClass || nextClass === presetDraftClass) return;
     const saved = await savePresetRename();
     if (!saved) return;
+    if (!(await flushPendingColorSave())) return;
     const currentName = presetDraftName.trim() || presetEditor.name;
     const oldOptions = subjectOptionsForClass(presetDraftClass || presetEditor.className);
     const selectedKeys = new Set(oldOptions.filter(option => presetDraftSubjects.includes(option.label)).map(option => option.key));
@@ -2555,7 +2582,6 @@ function PlanView({
       .map(option => option.label);
     const nextColorKeys = new Set(newOptions.map(option => option.key));
     const nextColors = Object.fromEntries(Object.entries(presetDraftColors).filter(([key]) => nextColorKeys.has(key)));
-    cancelPendingColorSave();
     setPresetDraftClass(nextClass);
     setPresetDraftSubjects(nextLabels);
     setPresetDraftColors(nextColors);
@@ -2621,6 +2647,7 @@ function PlanView({
     setDeleteBusy(true);
     setPresetError('');
     try {
+      if (!(await flushPendingColorSave())) return;
       await Promise.resolve(onPresetDelete(deleteTarget.name));
       setDeleteTarget(null);
     } catch (reason) {

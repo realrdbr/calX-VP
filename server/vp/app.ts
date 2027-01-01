@@ -2282,6 +2282,10 @@ export function createVpApp(dependencies: VPDependencies): Express {
     response: Response,
     dataForm: FormData,
   ): Promise<void> => {
+    if (!isSameOriginLoginRequest(request, env)) {
+      errorResponse(response, 403, 'Ungültige Herkunft der Anfrage.');
+      return;
+    }
     const stages = dataForm.stage ?? [];
     const stage = stages.includes('restart') ? 'restart' : first(dataForm, 'stage');
     const username = first(dataForm, 'username').trim();

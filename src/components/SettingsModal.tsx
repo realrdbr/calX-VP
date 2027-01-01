@@ -21,6 +21,7 @@ interface Props {
   initialCourses?: string[];
   allCourses?: Course[];
   categories?: EventCategory[];
+  categoriesLoading?: boolean;
   defaultTab?: 'vp' | 'allgemein' | 'design' | 'kurse';
   forcePinChange?: boolean;
   vpOnly?: boolean;
@@ -30,6 +31,13 @@ interface Props {
   className?: string;
   onCategoriesChanged?: () => Promise<void> | void;
 }
+
+const DEFAULT_CATEGORIES: EventCategory[] = [
+  { id: 'KLAUSUR', name: 'Klausuren', color: '#e65176' },
+  { id: 'HAUSAUFGABE', name: 'Hausaufgaben', color: '#59b3cb' },
+  { id: 'SONSTIGES', name: 'Sonstiges', color: '#3d60c7' },
+  { id: 'FERIEN', name: 'Freie Tage / Ferien', color: '#f1c40f' }
+];
 
 const ACCENT_PRESETS = ['#f42b6a', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6'];
 const THEME_MODES = ['system', 'light', 'dark'] as const;
@@ -47,12 +55,8 @@ export default function SettingsModal({
   hasPin,
   initialCourses = [],
   allCourses = DEFAULT_COURSES,
-  categories = [
-    { id: 'KLAUSUR', name: 'Klausuren', color: '#e65176' },
-    { id: 'HAUSAUFGABE', name: 'Hausaufgaben', color: '#59b3cb' },
-    { id: 'SONSTIGES', name: 'Sonstiges', color: '#3d60c7' },
-    { id: 'FERIEN', name: 'Freie Tage / Ferien', color: '#f1c40f' }
-  ],
+  categoriesLoading = false,
+  categories = DEFAULT_CATEGORIES,
   forcePinChange = false,
   vpOnly = false,
   features,
@@ -62,6 +66,10 @@ export default function SettingsModal({
   onCategoriesChanged
 }: Props) {
   const [privateCategories, setPrivateCategories] = useState(() => categories.filter(category => category.isPrivate));
+
+  useEffect(() => {
+    setPrivateCategories(categories.filter(category => category.isPrivate));
+  }, [categories]);
   const [categoryName, setCategoryName] = useState('');
   const [categoryColor, setCategoryColor] = useState('#64748b');
   const [categoryError, setCategoryError] = useState('');
@@ -603,7 +611,9 @@ export default function SettingsModal({
                     <span className="opt-desk-count">{privateCategories.length}/5</span>
                   </div>
                   {categoryError && <p className="opt-desk-error" role="alert">{categoryError}</p>}
-                  {privateCategories.length === 0 ? (
+                  {categoriesLoading ? (
+                    <p className="opt-desk-empty">Kategorien werden geladen …</p>
+                  ) : privateCategories.length === 0 ? (
                     <p className="opt-desk-empty">Noch keine eigenen Kategorien.</p>
                   ) : (
                     <div className="opt-desk-cats">
@@ -794,6 +804,9 @@ export default function SettingsModal({
                 <span className="opt-count-pill">{privateCategories.length}/5</span>
               </div>
               {categoryError && <p className="opt-err" role="alert">{categoryError}</p>}
+              {categoriesLoading && privateCategories.length === 0 && (
+                <p className="opt-empty">Kategorien werden geladen …</p>
+              )}
               {privateCategories.length > 0 && (
                 <div className="opt-group">
                   {privateCategories.map(cat => (

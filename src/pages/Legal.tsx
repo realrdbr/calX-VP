@@ -6,6 +6,7 @@ import { ArrowLeft, ExternalLink } from 'lucide-react';
 import CalleLogo from '../components/CalleLogo';
 import LegalLinks from '../components/LegalLinks';
 import { getApiUrl } from '../lib/api';
+import { readUiPreferencesCookie } from '../lib/uiPreferences';
 
 interface LegalContact {
   controller: string;
@@ -20,6 +21,8 @@ function isThemeValue(value: string | null): value is 'light' | 'dark' | 'system
 }
 
 function readStoredTheme(): 'light' | 'dark' | 'system' {
+  const prefs = readUiPreferencesCookie();
+  if (prefs) return prefs.themeMode;
   try {
     const direct = localStorage.getItem('calle-theme');
     if (isThemeValue(direct)) return direct;
@@ -36,6 +39,8 @@ function readStoredTheme(): 'light' | 'dark' | 'system' {
 }
 
 function readStoredAccent(): string | null {
+  const prefs = readUiPreferencesCookie();
+  if (prefs) return prefs.accentColor;
   try {
     const direct = localStorage.getItem('calle-accent');
     if (direct && /^#[0-9a-f]{3,8}$/i.test(direct)) return direct;

@@ -4,6 +4,7 @@ import { LogOut, Shield } from 'lucide-react';
 import CalleIcon from './CalleIcon';
 import type { UserFeatures } from '../types';
 import { isFeatureEnabled } from '../lib/userFeatures';
+import { prefetchRouteForPath } from '../lib/routePrefetch';
 
 export default function BottomDock({
   username,
@@ -186,6 +187,7 @@ export default function BottomDock({
             data-dock-page={tab.label === 'Mitteilungen' ? 'subscriptions' : undefined}
             onPointerEnter={event => {
               if (tab.disabled) return;
+              prefetchRouteForPath(tab.path);
               if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current);
               hoverOpenTimer.current = null;
               if (event.pointerType !== 'mouse') return;
@@ -193,7 +195,7 @@ export default function BottomDock({
                 hoverOpenTimer.current = window.setTimeout(() => setExpandedMenu('plan'), 230);
               } else setExpandedMenu(tab.label === 'Optionen' && canUseSettingsMenu ? 'settings' : null);
             }}
-            onFocus={() => { if (!tab.disabled) setExpandedMenu(tab.label === 'Plan' ? 'plan' : tab.label === 'Optionen' && canUseSettingsMenu ? 'settings' : null); }}
+            onFocus={() => { if (!tab.disabled) { prefetchRouteForPath(tab.path); setExpandedMenu(tab.label === 'Plan' ? 'plan' : tab.label === 'Optionen' && canUseSettingsMenu ? 'settings' : null); } }}
             onClick={event => {
               if (tab.disabled) { event.preventDefault(); return; }
               if (suppressClick.current) { event.preventDefault(); return; }

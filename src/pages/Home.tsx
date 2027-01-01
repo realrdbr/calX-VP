@@ -67,7 +67,7 @@ export default function Home() {
     let disposed = false;
     let checking = false;
     const detectLogin = async () => {
-      if (checking || disposed) return;
+      if (checking || disposed || document.visibilityState !== 'visible') return;
       checking = true;
       try {
         const session = await fetchCurrentSession() as { user?: { username?: string; status?: string; vpOnly?: boolean; features?: UserFeatures } } | null;
@@ -89,7 +89,7 @@ export default function Home() {
       } catch {} finally { checking = false; }
     };
     void detectLogin();
-    const timer = window.setInterval(detectLogin, 3000);
+    const timer = window.setInterval(detectLogin, 10_000);
     const onFocus = () => void detectLogin();
     const onVisibility = () => { if (document.visibilityState === 'visible') void detectLogin(); };
     window.addEventListener('focus', onFocus);

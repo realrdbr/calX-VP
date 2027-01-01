@@ -1,14 +1,15 @@
 import { weekEventSegment, weekEventIsAllDay, intervalLanes } from '../lib/weekEventSegment';
-import { useState, useEffect, useMemo, useRef, MouseEvent } from 'react';
+import { useState, useEffect, useMemo, useRef, MouseEvent, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addDays, addMonths, subMonths, addWeeks, subWeeks, startOfWeek, endOfWeek, isSameMonth, isSameWeek, getISOWeek } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { getApiUrl, fetchEvents, getCachedCalendarEvents, invalidateCalendarEventsCache, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
+import { getApiUrl, fetchEvents, getCachedCalendarEvents, invalidateCalendarEventsCache, invalidateCalendarCategoriesCache, setEventCompleted, createEvent, updateEvent, deleteEvent, fetchCourses, fetchCategories, saveUserSettings, fetchAdminMode, exitAdminMode } from '../lib/api';
 import { AppEvent, Course, COURSES, User, EventCategory } from '../types';
-import EventModal from './EventModal';
-import SettingsModal from './SettingsModal';
-import AdminModal from './AdminModal';
 import { Check, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+
+const EventModal = lazy(() => import('./EventModal'));
+const SettingsModal = lazy(() => import('./SettingsModal'));
+const AdminModal = lazy(() => import('./AdminModal'));
 import { useAccountShell } from './AccountShell';
 import InfoModal from './InfoModal';
 import PageLegalFooter from './PageLegalFooter';
@@ -48,6 +49,11 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(page === 'settings' || isInitialSetup || openSettings);
   const [isAdminOpen, setIsAdminOpen] = useState(page === 'admin');
+  const eventsLoadedRef = useRef(false);
+  const isSettingsOpenRef = useRef(isSettingsOpen);
+  const lastSettingsOpenRef = useRef(isSettingsOpen);
+  const categoriesRetryRef = useRef<number | null>(null);
+  const categoriesVersionRef = useRef(0);
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [selectedTime, setSelectedTime] = useState<string | undefined>(undefined);
   const [editingEvent, setEditingEvent] = useState<AppEvent | undefined>(undefined);
@@ -81,7 +87,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     }
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
-  }, []);
+  }, [page]);
 
   const { preferences } = user;
   const accountBaseUrl = `/${encodeURIComponent(user.username)}`;
@@ -164,23 +170,52 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
     accent: preferences.accentColor
   };
 
-  useEffect(() => {
-    loadEvents();
-    loadCourses();
-    checkAdmin();
-    loadCategories();
+  useEffect(() => () => {
+    if (categoriesRetryRef.current !== null) window.clearTimeout(categoriesRetryRef.current);
   }, []);
 
-  const loadCategories = async () => {
+  const loadCategories = async (force = false): Promise<void> => {
+    if (categoriesRetryRef.current !== null) {
+      window.clearTimeout(categoriesRetryRef.current);
+      categoriesRetryRef.current = null;
+    }
+    if (force) invalidateCalendarCategoriesCache();
+    const version = ++categoriesVersionRef.current;
     try {
       const list = await fetchCategories();
-      setCategories(list);
+      if (version !== categoriesVersionRef.current) return;
+      setCategories(Array.isArray(list) ? list : []);
+      setCategoriesResolved(true);
     } catch (e) {
       console.error(e);
-    } finally {
+      if (version !== categoriesVersionRef.current) return;
       setCategoriesResolved(true);
+      if (isSettingsOpenRef.current) {
+        categoriesRetryRef.current = window.setTimeout(() => {
+          categoriesRetryRef.current = null;
+          void loadCategories(true);
+        }, 1500);
+      }
     }
   };
+
+  useEffect(() => {
+    if (page !== 'settings' && !eventsLoadedRef.current) void loadEvents();
+  }, [page]);
+
+  useEffect(() => {
+    loadCourses();
+    checkAdmin();
+    void loadCategories();
+  }, []);
+
+  useEffect(() => {
+    isSettingsOpenRef.current = isSettingsOpen;
+    if (isSettingsOpen && !lastSettingsOpenRef.current) {
+      void loadCategories(true);
+    }
+    lastSettingsOpenRef.current = isSettingsOpen;
+  }, [isSettingsOpen]);
 
   const checkAdmin = () => {
     setIsAdmin(user.status === 'ADMIN' || user.isAdmin === true);
@@ -283,6 +318,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   };
 
   const loadEvents = async () => {
+    eventsLoadedRef.current = true;
     const version = ++eventLoadVersion.current;
     try {
       setLoading(true);
@@ -310,6 +346,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
       refreshing = true;
       try {
         invalidateCalendarEventsCache();
+        invalidateCalendarCategoriesCache();
         await Promise.all([loadEvents(), loadCategories()]);
       } finally {
         refreshing = false;
@@ -601,7 +638,8 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
   return (
     <div ref={calendarRootRef} className={`cal-app relative flex h-full min-h-0 max-h-full overflow-hidden ${theme.bgApp} ${theme.textMain}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Main Content */}
-      <div className={`${page === 'calendar' ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden' : 'hidden'}`}>
+      {page === 'calendar' && (
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         <header className="page-header cal-page-header">
           <h1>Kalender</h1>
         </header>
@@ -1005,6 +1043,7 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
           <PageLegalFooter themeMode={isDark ? 'dark' : 'light'} className="mobile-only" />
         </div>
       </div>
+      )}
 
       {calendarSwipe.state.phase !== 'idle' && calendarSwipe.peekStyle && (() => {
         const direction = calendarSwipe.state.direction;
@@ -1029,56 +1068,61 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
       }} />
 
       {isModalOpen && (
-        <EventModal
-          isOpen={isModalOpen}
-          onClose={() => {
-            setIsModalOpen(false);
-            setEditConflict(false);
-          }}
-          onSave={handleSaveEvent}
-          onDelete={editingEvent ? () => handleDeleteEvent(editingEvent.id) : undefined}
-          initialDate={selectedDate}
-          initialTime={selectedTime}
-          event={editingEvent}
-          completed={rawEvents.find(item => item.id === editingEvent?.id)?.completed || false}
-          onCompletionChange={editingEvent ? completed => handleCompletionChange(editingEvent.id, completed) : undefined}
-          userCourses={adminMode ? allCourses.map(course => course.id) : user.courses}
-          allCourses={allCourses}
-          categories={categories}
-          username={user.username}
-          preferences={{ ...preferences, darkMode: isDark }}
-          isReadOnly={isReadOnly}
-          canEdit={canEditSelectedEvent && !isReadOnly}
-          isAdmin={isAdmin}
-          conflict={editConflict}
-          onDismissConflict={() => setEditConflict(false)}
-          onSaveAsNew={editingEvent ? handleSaveEventAsNew : undefined}
-        />
+        <Suspense fallback={null}>
+          <EventModal
+            isOpen={isModalOpen}
+            onClose={() => {
+              setIsModalOpen(false);
+              setEditConflict(false);
+            }}
+            onSave={handleSaveEvent}
+            onDelete={editingEvent ? () => handleDeleteEvent(editingEvent.id) : undefined}
+            initialDate={selectedDate}
+            initialTime={selectedTime}
+            event={editingEvent}
+            completed={rawEvents.find(item => item.id === editingEvent?.id)?.completed || false}
+            onCompletionChange={editingEvent ? completed => handleCompletionChange(editingEvent.id, completed) : undefined}
+            userCourses={adminMode ? allCourses.map(course => course.id) : user.courses}
+            allCourses={allCourses}
+            categories={categories}
+            username={user.username}
+            preferences={{ ...preferences, darkMode: isDark }}
+            isReadOnly={isReadOnly}
+            canEdit={canEditSelectedEvent && !isReadOnly}
+            isAdmin={isAdmin}
+            conflict={editConflict}
+            onDismissConflict={() => setEditConflict(false)}
+            onSaveAsNew={editingEvent ? handleSaveEventAsNew : undefined}
+          />
+        </Suspense>
       )}
 
       {isSettingsOpen && (
-        <SettingsModal
-          isOpen={isSettingsOpen}
-          display="page"
-          onClose={() => navigate(`${accountBaseUrl}/calendar`)}
-          onLogout={onLogout}
-          onStartTour={onStartTour}
-          preferences={{ ...preferences, darkMode: isDark }}
-          hasPin={user.hasPin}
-          initialCourses={user.courses}
-          allCourses={allCourses}
-          categories={categories}
-          defaultTab={forcePinChange ? 'allgemein' : isInitialSetup ? 'kurse' : 'vp'}
-          forcePinChange={forcePinChange}
-          onSave={onUpdatePreferences}
-          onThemeModeChange={setThemeMode}
-          onAccentColorChange={setAccentColor}
-          username={user.username}
-          className={user.className}
-          vpOnly={vpOnly}
-          features={features}
-          onCategoriesChanged={async () => { await Promise.all([loadCategories(), loadEvents()]); }}
-        />
+        <Suspense fallback={<div className="calle-loading" role="status">calle lädt …</div>}>
+          <SettingsModal
+            isOpen={isSettingsOpen}
+            display="page"
+            onClose={() => navigate(`${accountBaseUrl}/calendar`)}
+            onLogout={onLogout}
+            onStartTour={onStartTour}
+            preferences={{ ...preferences, darkMode: isDark }}
+            hasPin={user.hasPin}
+            initialCourses={user.courses}
+            allCourses={allCourses}
+            categories={categories}
+            categoriesLoading={!categoriesResolved}
+            defaultTab={forcePinChange ? 'allgemein' : isInitialSetup ? 'kurse' : 'vp'}
+            forcePinChange={forcePinChange}
+            onSave={onUpdatePreferences}
+            onThemeModeChange={setThemeMode}
+            onAccentColorChange={setAccentColor}
+            username={user.username}
+            className={user.className}
+            vpOnly={vpOnly}
+            features={features}
+            onCategoriesChanged={async () => { invalidateCalendarCategoriesCache(); await Promise.all([loadCategories(), loadEvents()]); }}
+          />
+        </Suspense>
       )}
 
       {page === 'admin' && !isAdmin && (
@@ -1089,30 +1133,32 @@ export default function CalendarView({ user, onUpdatePreferences, page = 'calend
         </section>
       )}
       {isAdminOpen && isAdmin && (
-        <AdminModal
-          isOpen={isAdminOpen}
-          display="page"
-          isAdminMode={adminMode}
-          onClose={() => {
-            navigate(`${accountBaseUrl}/settings`);
-            loadCourses();
-            loadCategories();
-            void loadAdminMode();
-          }}
-          username={user.username}
-          preferences={{ ...preferences, darkMode: isDark }}
-          onAdminModeEnabled={(expiresAt) => {
-            setAdminMode(true);
-            setAdminModeExpiresAt(expiresAt);
-          }}
-          onAdminModeExit={async () => {
-            await exitAdminMode();
-            setAdminMode(false);
-            setAdminModeExpiresAt(null);
-            window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
-            navigate(`${accountBaseUrl}/settings`);
-          }}
-        />
+        <Suspense fallback={<div className="calle-loading" role="status">calle lädt …</div>}>
+          <AdminModal
+            isOpen={isAdminOpen}
+            display="page"
+            isAdminMode={adminMode}
+            onClose={() => {
+              navigate(`${accountBaseUrl}/settings`);
+              loadCourses();
+              loadCategories();
+              void loadAdminMode();
+            }}
+            username={user.username}
+            preferences={{ ...preferences, darkMode: isDark }}
+            onAdminModeEnabled={(expiresAt) => {
+              setAdminMode(true);
+              setAdminModeExpiresAt(expiresAt);
+            }}
+            onAdminModeExit={async () => {
+              await exitAdminMode();
+              setAdminMode(false);
+              setAdminModeExpiresAt(null);
+              window.dispatchEvent(new CustomEvent('calle-admin-mode-change', { detail: { active: false } }));
+              navigate(`${accountBaseUrl}/settings`);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

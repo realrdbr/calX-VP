@@ -3058,10 +3058,16 @@ input:-webkit-autofill:focus {
 .calle-admin-toast > button:hover { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
 .calle-admin-toast > button svg { width: 13px; height: 13px; }
 .calle-admin-toast.is-success {
-  border-color: color-mix(in srgb, #10b981 35%, var(--cal-border));
-  background: color-mix(in srgb, #10b981 9%, var(--cal-surface));
-  color: color-mix(in srgb, #047857 85%, var(--cal-text));
+  align-items: center;
+  padding: 10px 14px;
+  border-color: var(--cal-edge);
+  border-radius: 999px;
+  background: var(--cal-pink);
+  color: #fff;
+  box-shadow: 0 12px 26px -14px color-mix(in srgb, var(--cal-edge) 65%, transparent);
 }
+.calle-admin-toast.is-success > svg { margin-top: 0; }
+.calle-admin-toast.is-success > button:hover { background: color-mix(in srgb, #fff 20%, transparent); }
 .calle-admin-toast.is-error {
   border-color: color-mix(in srgb, #dc2626 35%, var(--cal-border));
   background: color-mix(in srgb, #dc2626 8%, var(--cal-surface));
@@ -3408,7 +3414,7 @@ input:-webkit-autofill:focus {
 }
 .calle-admin-features-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
   gap: 7px;
 }
 .calle-admin-feature-option {
@@ -3477,7 +3483,7 @@ input:-webkit-autofill:focus {
 .calle-admin-feature-option:has(.calle-admin-feature-checkbox:focus-visible) { border-color: var(--cal-pink); }
 .calle-admin-feature-text { display: grid; gap: 1px; min-width: 0; }
 .calle-admin-feature-label {
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   color: var(--cal-muted);
   font-size: 12px;
   font-weight: 700;

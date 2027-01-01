@@ -10,10 +10,11 @@ import PageLegalFooter from '../components/PageLegalFooter';
 import SettingsProfileCard from '../components/SettingsProfileCard';
 import SettingsAccordion from '../components/SettingsAccordion';
 import { useAccountShell } from '../components/AccountShell';
-import { acknowledgeInfo, checkUser, fetchCurrentSession, getApiUrl, hasActiveSession, invalidateCurrentSessionCache, loginUser, markOnboardingDone, saveUserSettings } from '../lib/api';
+import { acknowledgeInfo, checkUser, clearCalendarDataCaches, fetchCurrentSession, getApiUrl, hasActiveSession, invalidateCurrentSessionCache, loginUser, markOnboardingDone, saveUserSettings } from '../lib/api';
 import { startFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import { notifyCourseColorsChange, notifyOverviewRefresh } from '../lib/overviewRefresh';
 import { clearStoredSession, saveStoredSession } from '../lib/auth';
+import { applyUiPreferencesToDocument, clearUiPreferencesCookie } from '../lib/uiPreferences';
 import { VERTRETUNGSPLAN_ENABLED } from '../lib/externalLinks';
 import { APP_VERSION } from '../lib/version';
 import { getAccountHomePath, isFeatureEnabled } from '../lib/userFeatures';
@@ -217,7 +218,9 @@ export default function AccountPage() {
         checking = false;
       }
     };
-    const timer = window.setInterval(() => void checkSession(), 5000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void checkSession();
+    }, 60_000);
     window.addEventListener('focus', checkSession);
     return () => {
       active = false;
@@ -270,7 +273,10 @@ export default function AccountPage() {
       });
       if (!response.ok) throw new Error('Abmelden fehlgeschlagen. Bitte erneut versuchen.');
       invalidateCurrentSessionCache();
+      clearCalendarDataCaches();
       clearStoredSession(username);
+      clearUiPreferencesCookie();
+      applyUiPreferencesToDocument(null);
       navigate('/login', { replace: true });
     } catch (reason) {
       setPageError(reason instanceof Error ? reason.message : 'Abmelden fehlgeschlagen.');

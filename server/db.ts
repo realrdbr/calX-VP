@@ -109,7 +109,6 @@ export function hashPin(pin: string): string {
 
 export function verifyPin(inputPin: string, storedPin: string | undefined | null): boolean {
   if (!storedPin) return true; // No PIN required
-  if (storedPin === inputPin) return true; // Legacy plaintext PIN match
 
   if (storedPin.startsWith('scrypt$')) {
     const parts = storedPin.split('$');
@@ -119,15 +118,19 @@ export function verifyPin(inputPin: string, storedPin: string | undefined | null
     if (!saltHex || !hashHex) return false;
     const salt = Buffer.from(saltHex, 'hex');
     const expected = Buffer.from(hashHex, 'hex');
-    const actual = crypto.scryptSync(inputPin, salt, expected.length);
-    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    try {
+      const actual = crypto.scryptSync(inputPin, salt, expected.length);
+      return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    } catch {
+      return false;
+    }
   }
 
   if (storedPin.length === 64 && /^[0-9a-f]{64}$/i.test(storedPin)) {
     return safeEqualText(hashPinLegacy(inputPin), storedPin);
   }
 
-  return false;
+  return safeEqualText(storedPin, inputPin); // Legacy plaintext PIN match
 }
 
 const activeSessions = new Map<string, { username: string; expiresAt: number }>();
@@ -759,6 +762,50 @@ export async function dbGetUser(username: string) {
   };
 }
 
+// Read the active VP subject colors (preset or standard) for the daily overview.
+export async function dbGetVpSubjectColors(username: string, className: string, presetName = ''): Promise<Record<string, string>> {
+  const uname = username.trim().toLowerCase();
+  const targetClass = className.trim();
+  const preset = presetName.trim();
+  if (!uname || !targetClass || !isConnected || !pool) return {};
+  const parseColors = (raw: unknown): Record<string, string> => {
+    let parsed: unknown = raw;
+    if (typeof parsed === 'string') {
+      try { parsed = JSON.parse(parsed || '{}'); } catch { return {}; }
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, string> = {};
+    for (const [key, color] of Object.entries(parsed as Record<string, unknown>)) {
+      if (key.startsWith('subject:') && typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)) {
+        result[key] = color.toLowerCase();
+      }
+    }
+    return result;
+  };
+  try {
+    const [users]: any = await pool.query('SELECT id FROM vp_users WHERE LOWER(username) = LOWER(?)', [uname]);
+    const userId = Array.isArray(users) ? users[0]?.id : null;
+    if (userId == null) return {};
+    if (preset && preset !== '__all__' && preset !== '__admin_standard__') {
+      const [rows]: any = await pool.query(
+        `SELECT subject_colors_json FROM vp_user_named_plan_filters
+         WHERE user_id = ? AND LOWER(name) = LOWER(?) AND LOWER(class_name) = LOWER(?)`,
+        [userId, preset, targetClass],
+      );
+      const presetRow = Array.isArray(rows) ? rows[0] : null;
+      if (presetRow) return parseColors(presetRow.subject_colors_json);
+    }
+    const [rows]: any = await pool.query(
+      'SELECT colors_json FROM vp_user_standard_plan_colors WHERE user_id = ? AND LOWER(class_name) = LOWER(?)',
+      [userId, targetClass],
+    );
+    const standardRow = Array.isArray(rows) ? rows[0] : null;
+    return standardRow ? parseColors(standardRow.colors_json) : {};
+  } catch {
+    return {};
+  }
+}
+
 // Read the subject selection saved in the VP app for a user and class.
 export async function dbGetVpSubjectKeys(username: string, className: string): Promise<string[] | null> {
   const uname = username.trim().toLowerCase();
@@ -1004,6 +1051,9 @@ export async function dbSetVpOnlyInfoAcknowledged(username: string, acknowledged
 
 export async function dbSaveUser(username: string, data: { courses?: string[]; pin?: string | null; preferences?: any; status?: string; className?: string }) {
   const uname = username.toLowerCase();
+  if (data.courses !== undefined && (!Array.isArray(data.courses) || data.courses.length > 200 || data.courses.some(course => typeof course !== 'string' || !course.trim() || course.length > 64))) {
+    throw new Error('Ungültige Kursauswahl.');
+  }
   const existing = await dbGetUser(uname);
 
   const rawCourses = data.courses !== undefined ? data.courses : (existing ? existing.courses : []);

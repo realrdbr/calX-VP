@@ -7,7 +7,9 @@ import { APP_VERSION } from '../lib/version';
 import { clearStoredSession } from '../lib/auth';
 import { normalizeCourseColors } from '../lib/courseColor';
 import { COURSE_COLORS_CHANGE_EVENT } from '../lib/overviewRefresh';
-import { exitAdminMode, fetchAdminMode, fetchCurrentSession, invalidateCurrentSessionCache, markOnboardingDone } from '../lib/api';
+import { applyUiPreferencesToDocument, clearUiPreferencesCookie, readUiPreferencesForUser, writeUiPreferencesCookie } from '../lib/uiPreferences';
+import './account-shell.css';
+import { clearCalendarDataCaches, exitAdminMode, fetchAdminMode, fetchCurrentSession, invalidateCurrentSessionCache, markOnboardingDone } from '../lib/api';
 import { stopFeatureTour, useFeatureTourState } from '../lib/featureTour';
 import FeatureTour from './FeatureTour';
 import BottomDock from './BottomDock';
@@ -61,6 +63,7 @@ export default function AccountShell() {
   const activeTour = useFeatureTourState();
   const navigate = useNavigate();
   const encodedUsername = encodeURIComponent(username);
+  const cookieUiPrefs = useMemo(() => readUiPreferencesForUser(username), [username]);
   const [vpOnly, setVpOnly] = useState(false);
   const [features, setFeatures] = useState<UserFeatures>(() => defaultClientFeatures());
   const [className, setClassName] = useState('');
@@ -73,14 +76,16 @@ export default function AccountShell() {
   const planHoverTimer = useRef<number | null>(null);
   const setHoverTimer = useRef<number | null>(null);
   const [accessLoaded, setAccessLoaded] = useState(false);
+  const [accountVerified, setAccountVerified] = useState(false);
   const [csrfToken, setCsrfToken] = useState('');
-  const [vpBlockMode, setVpBlockMode] = useState(true);
-  const [vpShowTimes, setVpShowTimes] = useState(false);
+  const [vpBlockMode, setVpBlockMode] = useState(() => cookieUiPrefs?.vpBlockMode ?? true);
+  const [vpShowTimes, setVpShowTimes] = useState(() => cookieUiPrefs?.vpShowTimes ?? false);
   const [courseColors, setCourseColors] = useState<Record<string, string>>({});
   const [accountStatusError, setAccountStatusError] = useState('');
   const [logoutError, setLogoutError] = useState('');
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [accentColor, setAccentColor] = useState(() => {
+    if (cookieUiPrefs?.accentColor) return cookieUiPrefs.accentColor;
     const saved = localStorage.getItem(`calle-accent:${username}`);
     return saved && /^#[0-9a-f]{6}$/i.test(saved) ? saved : '#f42b6a';
   });
@@ -88,11 +93,15 @@ export default function AccountShell() {
     typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
   );
   const [themeMode, setThemeModeState] = useState<ThemeMode>(() => {
+    if (cookieUiPrefs?.themeMode) return cookieUiPrefs.themeMode;
     const saved = localStorage.getItem(`calle-theme:${username}`);
     return isThemeMode(saved) ? saved : 'system';
   });
   const [railCollapsed, setRailCollapsed] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia(RAIL_AUTO_COLLAPSE_QUERY).matches
+  );
+  const [desktopRail, setDesktopRail] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(min-width: 901px)').matches
   );
 
   const isDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
@@ -120,6 +129,7 @@ export default function AccountShell() {
   useEffect(() => {
     let active = true;
     setAccessLoaded(false);
+    setAccountVerified(false);
     setAccountStatusError('');
     const loadAccount = async () => {
       try {
@@ -132,6 +142,7 @@ export default function AccountShell() {
           setFeatures(normalizeUserFeatures(value.user?.features, defaultClientFeatures({ vpOnly: calendarVpOnly })));
           setClassName(typeof value.user?.className === 'string' ? value.user.className : '');
           setIsAdmin(value.user?.status === 'ADMIN' || value.user?.isAdmin === true);
+          setAccountVerified(true);
           setAccessLoaded(true);
           const savedTheme = value.user?.preferences?.themeMode;
           if (isThemeMode(savedTheme)) setThemeModeState(savedTheme);
@@ -164,6 +175,7 @@ export default function AccountShell() {
         if (typeof value.user?.displayPreferences?.vpBlockMode === 'boolean') setVpBlockMode(value.user.displayPreferences.vpBlockMode);
         if (typeof value.user?.displayPreferences?.vpShowTimes === 'boolean') setVpShowTimes(value.user.displayPreferences.vpShowTimes);
         setCourseColors(normalizeCourseColors(value.user?.courseColors));
+        setAccountVerified(true);
         setAccessLoaded(true);
         if (typeof value.csrfToken === 'string') setCsrfToken(value.csrfToken);
       } catch (reason) {
@@ -184,6 +196,14 @@ export default function AccountShell() {
   useEffect(() => {
     const media = window.matchMedia(RAIL_AUTO_COLLAPSE_QUERY);
     const update = () => setRailCollapsed(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 901px)');
+    const update = () => setDesktopRail(media.matches);
     update();
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
@@ -294,6 +314,18 @@ export default function AccountShell() {
     } catch { /* localStorage nicht verfügbar */ }
   }, [accentColor, themeMode, username]);
 
+  useEffect(() => {
+    const snapshot = {
+      username: username.toLocaleLowerCase(),
+      themeMode,
+      accentColor,
+      vpBlockMode,
+      vpShowTimes,
+    };
+    applyUiPreferencesToDocument(snapshot);
+    if (accessLoaded && accountVerified) writeUiPreferencesCookie(snapshot);
+  }, [accessLoaded, accountVerified, accentColor, themeMode, username, vpBlockMode, vpShowTimes]);
+
   const setVPDisplayPreferences = useCallback((blockMode: boolean, showTimes: boolean) => {
     setVpBlockMode(blockMode);
     setVpShowTimes(showTimes);
@@ -340,7 +372,7 @@ export default function AccountShell() {
     }
   }, [vpUrl]);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     if (logoutBusy) return;
     setLogoutBusy(true); setLogoutError('');
     try {
@@ -352,11 +384,20 @@ export default function AccountShell() {
         if (!response.ok) throw new Error('Abmelden fehlgeschlagen.');
       }
       invalidateCurrentSessionCache();
+      clearCalendarDataCaches();
       clearStoredSession(username);
+      clearUiPreferencesCookie();
+      applyUiPreferencesToDocument(null);
       navigate('/login', { replace: true });
     } catch (reason) { setLogoutError(reason instanceof Error ? reason.message : 'Abmelden fehlgeschlagen.'); }
     finally { setLogoutBusy(false); }
-  };
+  }, [calendarUrl, csrfToken, logoutBusy, navigate, username, vpUrl]);
+
+  const accountShellContext = useMemo<AccountShellContext>(() => ({
+    username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor,
+    csrfToken, vpBlockMode, vpShowTimes, courseColors, features, setVPDisplayPreferences, refreshSession,
+    shellLogout: logout,
+  }), [accessLoaded, accentColor, className, courseColors, csrfToken, features, logout, refreshSession, setThemeMode, setVPDisplayPreferences, themeMode, username, vpBlockMode, vpShowTimes, vpOnly]);
 
   if (routeBlocked) return <Navigate to={homeUrl} replace />;
 
@@ -481,14 +522,14 @@ export default function AccountShell() {
       <main className="app-main">
         {accountStatusError && <div style={{padding:'8px 16px',color:'#9d174d',fontSize:13,fontWeight:600}}>{accountStatusError}</div>}
         {accessLoaded ? (
-          <Outlet context={{ username, className, vpOnly, themeMode, setThemeMode, setAccentColor, accessLoaded, accentColor, csrfToken, vpBlockMode, vpShowTimes, courseColors, features, setVPDisplayPreferences, refreshSession, shellLogout: logout } satisfies AccountShellContext} />
+          <Outlet context={accountShellContext} />
         ) : (
           <div className="calle-loading" role="status">calle lädt …</div>
         )}
       </main>
 
       {/* RIGHT RAIL (Desktop) */}
-      {accessLoaded && !notesRoute && (calendarFeatureEnabled || vpFeatureEnabled) && (
+      {accessLoaded && !notesRoute && desktopRail && (calendarFeatureEnabled || vpFeatureEnabled) && (
         <aside className={`rail desktop-only ${railCollapsed ? 'collapsed' : ''}`} onClick={() => { if (railCollapsed) setRailCollapsed(false); }}>
           <div className="rail-head">
             <span className="rail-title">Zusammenfassung</span>

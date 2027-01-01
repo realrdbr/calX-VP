@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import * as React from 'react';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
+import { prefetchAccountPage, prefetchAccountShell, prefetchRouteForPath } from './lib/routePrefetch';
 const Legal = lazy(() => import('./pages/Legal'));
 const Home = lazy(() => import('./pages/Home'));
 const AccountPage = lazy(() => import('./pages/AccountPage'));
@@ -47,6 +48,42 @@ function VpRoute() {
 }
 
 export default function App() {
+  useEffect(() => {
+    const onIntent = (event: Event) => {
+      const target = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!(target instanceof HTMLAnchorElement)) return;
+      try {
+        const url = new URL(target.href, window.location.href);
+        if (url.origin === window.location.origin) prefetchRouteForPath(url.pathname);
+      } catch { /* ungültige URL ignorieren */ }
+    };
+    document.addEventListener('pointerover', onIntent, { passive: true });
+    document.addEventListener('focusin', onIntent);
+    document.addEventListener('touchstart', onIntent, { passive: true });
+
+    const path = window.location.pathname.toLowerCase();
+    let removeLoginWarmup: (() => void) | null = null;
+    if (path === '/' || path === '/login') {
+      const warmForLogin = () => {
+        removeLoginWarmup?.();
+        prefetchAccountShell();
+        prefetchAccountPage();
+      };
+      window.addEventListener('keydown', warmForLogin, { once: true });
+      window.addEventListener('pointerdown', warmForLogin, { once: true });
+      removeLoginWarmup = () => {
+        window.removeEventListener('keydown', warmForLogin);
+        window.removeEventListener('pointerdown', warmForLogin);
+        removeLoginWarmup = null;
+      };
+    }
+    return () => {
+      document.removeEventListener('pointerover', onIntent);
+      document.removeEventListener('focusin', onIntent);
+      document.removeEventListener('touchstart', onIntent);
+      removeLoginWarmup?.();
+    };
+  }, []);
   return (
     <BrowserRouter>
       <Suspense fallback={<div className="calle-loading is-page" role="status">calle lädt …</div>}>

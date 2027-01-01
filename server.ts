@@ -38,6 +38,7 @@ import {
   dbSetVpOnlyInfoAcknowledged,
   dbGetUsers,
   dbGetVpSubjectKeys,
+  dbGetVpSubjectColors,
   dbSaveUser,
   dbSetRequiredPin,
   dbAdminSetUserPin,
@@ -97,6 +98,8 @@ import {
 } from './server/vp/data';
 import { buildFreeRoomDetails, findClassLessonRoomsInPlan, roomCategorySetsFromEnv } from './server/vp/roomCategories';
 import { responseCompression } from './server/responseCompression';
+import { buildHtmlUiAttributes, readUiPreferencesFromCookieHeader, uiPreferencesAllowedForPath } from './src/lib/uiPreferences';
+import { precompressedStatic } from './server/precompressedStatic';
 import { lessonMatchesCourseIds, lessonMatchesSubjectKeys } from './server/vp/subjectFilter';
 import { monday } from './server/vp/date';
 import {
@@ -149,6 +152,41 @@ function safeEventUpdate(body: any) {
 function isOptionalCalendarDate(value: unknown): value is string | null | '' {
   return value === null || value === '' || validCalendarDate(value);
 }
+
+function normalizeCourseId(value: unknown): string {
+  const id = String(value ?? '').trim();
+  return id === 'Chor' || id === 'Cho' ? 'CHO' : id;
+}
+
+function canUseEventCourse(user: { courses?: unknown } | null | undefined, courseId: unknown): boolean {
+  const id = normalizeCourseId(courseId);
+  if (!id || id === 'ALLGEMEIN') return true;
+  if (!Array.isArray(user?.courses)) return false;
+  return user.courses.some(course => normalizeCourseId(course) === id);
+}
+
+function sanitizeAttachmentFilename(value: string): string {
+  const base = value.split(/[\\/]/).pop() ?? '';
+  const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 180);
+  return cleaned || 'file';
+}
+
+function sanitizeAttachmentMimeType(value: unknown): string {
+  if (typeof value !== 'string') return 'application/octet-stream';
+  const normalized = value.trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/.test(normalized)
+    ? normalized
+    : 'application/octet-stream';
+}
+
+const PRIVATE_ATTACHMENT_MIME_TYPES = new Set([
+  'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf',
+  'text/plain', 'text/csv', 'application/zip', 'application/msword',
+  'application/vnd.ms-excel', 'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+]);
 
 const adminElevations = new Map<string, { tokenHash: string; expiresAt: number }>();
 const adminPasswordAttempts = new Map<string, { count: number; lockUntil: number; lastFailedAt: number }>();
@@ -567,8 +605,12 @@ async function startServer() {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
 
-  app.use(express.json({ limit: '16mb' }));
-  app.use(express.urlencoded({ limit: '16mb', extended: true }));
+  const largeJsonBody = express.json({ limit: '16mb' });
+  app.use('/api/upload', largeJsonBody);
+  app.use('/api/background/remove', largeJsonBody);
+  app.use('/api/events', largeJsonBody);
+  app.use(express.json({ limit: '512kb' }));
+  app.use(express.urlencoded({ limit: '256kb', extended: true }));
   app.use('/uploads', uploadDownloads(uploadsDir));
   app.use('/icons', express.static(path.join(process.cwd(), 'icons')));
 
@@ -710,27 +752,31 @@ async function startServer() {
   // Authentication middleware
   const requireAuth = async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const authHeader = req.headers.authorization;
-    let token = '';
+    let headerToken = '';
     if (authHeader && authHeader.startsWith('Bearer ')) {
-      token = authHeader.substring(7);
+      headerToken = authHeader.substring(7).trim();
     } else if (req.headers['x-session-token']) {
-      token = req.headers['x-session-token'] as string;
+      headerToken = String(req.headers['x-session-token']).trim();
+    }
+    let username: string | null = null;
+    let hadCandidate = Boolean(headerToken);
+    if (headerToken) {
+      username = await getSessionUsername(headerToken);
     } else {
       for (const candidate of cookieTokens(req)) {
-        if (await getSessionUsername(candidate)) {
-          token = candidate;
+        hadCandidate = true;
+        const resolved = await getSessionUsername(candidate);
+        if (resolved) {
+          username = resolved;
           break;
         }
       }
     }
 
-    if (!token) {
-      return res.status(401).json({ error: 'Nicht authentifiziert (Session-Token fehlt).' });
-    }
-
-    const username = await getSessionUsername(token);
     if (!username) {
-      return res.status(401).json({ error: 'Ungültige oder abgelaufene Sitzung. Bitte erneut anmelden.' });
+      return res.status(401).json({
+        error: hadCandidate ? 'Ungültige oder abgelaufene Sitzung. Bitte erneut anmelden.' : 'Nicht authentifiziert (Session-Token fehlt).',
+      });
     }
     const routeUsername = (req as CalendarRequest).calendarPathUsername;
     if (routeUsername && username.toLowerCase() !== routeUsername.toLowerCase()) {
@@ -748,6 +794,7 @@ async function startServer() {
     if (needsPin && !setupAllowed) return res.status(403).json({ code: 'PIN_REQUIRED', error: 'Bitte lege zuerst deine persönliche PIN fest.' });
     (req as any).authenticatedUser = username;
     (req as any).authUserStatus = user?.status || 'ACTIVE';
+    (req as any).authUserRecord = user;
     next();
   };
 
@@ -807,8 +854,9 @@ async function startServer() {
       if (user.status === 'VP_ONLY' && !session.vpOnly) {
         return res.status(403).json({ error: 'Dieses Konto ist nur für den Vertretungsplan freigeschaltet.' });
       }
+      const isAdmin = user.status === 'ADMIN' || await dbIsAdmin(session.username);
       if (feature) {
-        const features = (await dbIsAdmin(session.username))
+        const features = isAdmin
           ? allFeaturesEnabled()
           : (user.features ?? resolveUserFeatures(null, { vpOnly: isVpOnly }));
         if (!features[feature] || (feature === 'calendar' && isVpOnly)) {
@@ -823,6 +871,8 @@ async function startServer() {
       }
       (req as any).authenticatedUser = session.username;
       (req as any).authUserStatus = user.status;
+      (req as any).authUserRecord = user;
+      (req as any).authUserIsAdmin = isAdmin;
       (req as any).notesVpOnly = isVpOnly;
       next();
     };
@@ -1087,12 +1137,13 @@ async function startServer() {
         return res.status(404).json({ error: 'Benutzer nicht gefunden' });
       }
 
-      const { preferences, courses, oldPin, newPin } = req.body;
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const { preferences, courses, oldPin, newPin } = body;
 
       let pinToSave: string | undefined = undefined;
       if (newPin !== undefined) {
         if (existing.pin && !existing.preferences?.forcePinChange) {
-          if (!oldPin || !verifyPin(oldPin, existing.pin)) {
+          if (typeof oldPin !== 'string' || !oldPin || !verifyPin(oldPin, existing.pin)) {
             return res.status(400).json({ error: 'Der aktuelle PIN ist falsch.' });
           }
         }
@@ -1102,10 +1153,19 @@ async function startServer() {
         pinToSave = newPin;
       }
 
+      let normalizedCourses: string[] | undefined;
+      if (courses !== undefined) {
+        if (!Array.isArray(courses) || courses.length > 200
+          || courses.some((value: unknown) => typeof value !== 'string' || !value.trim() || value.length > 64)) {
+          return res.status(400).json({ error: 'Ungültige Kursauswahl.' });
+        }
+        normalizedCourses = Array.from(new Set(courses.map((value: string) => value.trim())));
+      }
+
       const sanitizedPreferences = preferences && typeof preferences === 'object' && !Array.isArray(preferences)
         ? { ...preferences }
-        : preferences;
-      if (sanitizedPreferences && typeof sanitizedPreferences === 'object' && 'courseColors' in sanitizedPreferences) {
+        : undefined;
+      if (sanitizedPreferences && 'courseColors' in sanitizedPreferences) {
         const rawCourseColors = (sanitizedPreferences as { courseColors?: unknown }).courseColors;
         const courseColors = rawCourseColors && typeof rawCourseColors === 'object' && !Array.isArray(rawCourseColors)
           ? Object.fromEntries(Object.entries(rawCourseColors as Record<string, unknown>).filter(([courseId, color]) =>
@@ -1114,12 +1174,13 @@ async function startServer() {
         (sanitizedPreferences as Record<string, unknown>).courseColors = courseColors;
       }
       const updated = await dbSaveUser(username, {
-        preferences: { ...existing.preferences, ...sanitizedPreferences, forcePinChange: pinToSave ? false : !!existing.preferences?.forcePinChange },
-        courses,
+        preferences: { ...existing.preferences, ...(sanitizedPreferences ?? {}), forcePinChange: pinToSave ? false : !!existing.preferences?.forcePinChange },
+        courses: normalizedCourses,
         pin: pinToSave
       });
-      if (Object.prototype.hasOwnProperty.call(req.body || {}, 'infoAcknowledged')) {
-        await dbSetInfoAcknowledged(username, !!req.body.infoAcknowledged);
+      if (pinToSave) await deleteUserSessions(username);
+      if (Object.prototype.hasOwnProperty.call(body, 'infoAcknowledged')) {
+        await dbSetInfoAcknowledged(username, !!body.infoAcknowledged);
       }
 
       invalidateCalendarEventsResponseCache(username);
@@ -1191,11 +1252,12 @@ async function startServer() {
   app.get('/api/events', requireCalendarAuth, async (req, res) => {
     const username = String((req as any).authenticatedUser).toLowerCase();
     const now = Date.now();
-    const user = await dbGetUser(username);
+    const user = (req as any).authUserRecord ?? await dbGetUser(username);
     const modeToken = adminModeTokenFromCookie(req.headers.cookie);
+    const authIsAdmin = (req as any).authUserIsAdmin === true || user?.status === 'ADMIN';
     const adminModeActive = Boolean(
       modeToken
-      && await dbIsAdmin(username)
+      && (authIsAdmin || await dbIsAdmin(username))
       && verifyAdminModeToken(modeToken, username, process.env.APP_ENCRYPTION_KEY || '')
     );
     const showAllEvents = user?.status === 'ADMIN' || adminModeActive;
@@ -1264,14 +1326,15 @@ async function startServer() {
     if (!isPrivateType && !globalCategory) {
       return res.status(400).json({ error: 'Die gewählte Kategorie ist nicht verfügbar.' });
     }
-    const isAdmin = await dbIsAdmin(currentUser);
+    const requester = (req as any).authUserRecord ?? await dbGetUser(currentUser);
+    const isAdmin = (req as any).authUserIsAdmin === true || requester?.status === 'ADMIN' || await dbIsAdmin(currentUser);
     if (globalCategory?.locked && !isAdmin) {
       return res.status(403).json({ error: 'Fehler beim Speichern einer gesperrten Kategorie.' });
     }
 
     const courses = await dbGetCourses();
     if (!isPrivateType && courseId !== 'ALLGEMEIN' && (!courses.some(course => course.id === courseId)
-      || (!isAdmin && !(await dbGetUser(currentUser))?.courses.includes(courseId)))) {
+      || (!isAdmin && !canUseEventCourse(requester, courseId)))) {
       return res.status(403).json({ error: 'Für diesen Kurs besteht keine Berechtigung.' });
     }
 
@@ -1316,10 +1379,14 @@ async function startServer() {
     }
     const existing = await dbGetEventById(id);
     if (!existing) return res.status(404).json({ error: 'Event not found' });
+    const requester = (req as any).authUserRecord ?? await dbGetUser(currentUser);
+    const isAdmin = (req as any).authUserIsAdmin === true || requester?.status === 'ADMIN' || await dbIsAdmin(currentUser);
+    if (!isAdmin && !canUseEventCourse(requester, existing.courseId)) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
     if (expectedUpdatedAt && existing.updatedAt && expectedUpdatedAt !== existing.updatedAt) {
       return res.status(409).json({ error: 'Dieser Termin wurde inzwischen geändert. Bitte laden Sie die aktuelle Version.' });
     }
-    const isAdmin = await dbIsAdmin(currentUser);
     const globalCategories = await dbGetCategories();
     const existingCategory = globalCategories.find(category => category.id === existing.type);
     if (!existingCategory) {
@@ -1339,6 +1406,9 @@ async function startServer() {
       const courses = await dbGetCourses();
       if (!courses.some(course => course.id === update.courseId)) {
         return res.status(400).json({ error: 'Der ausgewählte Kurs existiert nicht.' });
+      }
+      if (!isAdmin && !canUseEventCourse(requester, update.courseId)) {
+        return res.status(403).json({ error: 'Für diesen Kurs besteht keine Berechtigung.' });
       }
     }
     const updated = await dbUpdateEvent(id, update, expectedUpdatedAt, currentUser);
@@ -1362,7 +1432,11 @@ async function startServer() {
     }
     const existing = await dbGetEventById(id);
     if (!existing) return res.status(404).json({ error: 'Event not found' });
-    const isAdmin = await dbIsAdmin(currentUser);
+    const requester = (req as any).authUserRecord ?? await dbGetUser(currentUser);
+    const isAdmin = (req as any).authUserIsAdmin === true || requester?.status === 'ADMIN' || await dbIsAdmin(currentUser);
+    if (!isAdmin && !canUseEventCourse(requester, existing.courseId)) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
     const category = (await dbGetCategories()).find(entry => entry.id === existing.type);
     if (category?.locked && !isAdmin) {
       return res.status(403).json({ error: 'Diese Kategorie ist gesperrt.' });
@@ -1448,25 +1522,37 @@ async function startServer() {
     res.json(admins);
   });
 
-  app.post('/api/admins', requireAuth, async (req, res) => {
-    const currentUser = (req as any).authenticatedUser;
-    if (!(await dbIsAdmin(currentUser))) {
-      return res.status(403).json({ error: 'Nur Admins dürfen neue Admins hinzufügen.' });
-    }
-    const { username } = req.body;
+  app.post('/api/admins', requireElevatedAdmin, async (req, res) => {
+    const { username } = req.body || {};
     if (!username || typeof username !== 'string') {
       return res.status(400).json({ error: 'Benutzername ist erforderlich.' });
     }
-    const updated = await dbAddAdmin(username);
+    const targetUsername = username.trim().toLowerCase();
+    if (!targetUsername) {
+      return res.status(400).json({ error: 'Benutzername ist erforderlich.' });
+    }
+    if (!(await dbGetUser(targetUsername))) {
+      return res.status(404).json({ error: 'Benutzer nicht gefunden.' });
+    }
+    const updated = await dbAddAdmin(targetUsername);
     res.json(updated);
   });
 
-  app.delete('/api/admins/:username', requireAuth, async (req, res) => {
-    const currentUser = (req as any).authenticatedUser;
-    if (!(await dbIsAdmin(currentUser))) {
-      return res.status(403).json({ error: 'Nur Admins dürfen Admins entfernen.' });
+  app.delete('/api/admins/:username', requireElevatedAdmin, async (req, res) => {
+    const currentUser = String((req as any).authenticatedUser || '').toLowerCase();
+    const targetUsername = String(req.params.username || '').trim().toLowerCase();
+    if (!targetUsername) {
+      return res.status(400).json({ error: 'Benutzername ist erforderlich.' });
     }
-    const targetUsername = (req.params.username as string || '').toLowerCase();
+    if (!(await dbIsAdmin(targetUsername))) {
+      return res.status(404).json({ error: 'Admin nicht gefunden.' });
+    }
+    if (targetUsername === currentUser) {
+      const remaining = (await dbGetAdmins()).filter(name => name.toLowerCase() !== targetUsername);
+      if (remaining.length === 0) {
+        return res.status(400).json({ error: 'Der letzte Admin kann nicht entfernt werden.' });
+      }
+    }
     const updated = await dbRemoveAdmin(targetUsername);
     res.json(updated);
   });
@@ -1474,8 +1560,11 @@ async function startServer() {
   // File Upload API Route (Saves files to disk instead of DB, max 10MB)
   app.post('/api/upload', createRateLimiter(5 * 60 * 1000, 60, (req) => `upload:${req.ip || req.socket.remoteAddress || 'unknown'}`), requireCalendarWriteAuth, async (req, res) => {
     try {
-      const { filename, mimeType, data, privateAttachment } = req.body;
-      if (!data) return res.status(400).json({ error: 'Data is required' });
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const { data, privateAttachment } = body;
+      if (typeof data !== 'string' || !data) return res.status(400).json({ error: 'Data is required' });
+      const filename = sanitizeAttachmentFilename(typeof body.filename === 'string' ? body.filename : '');
+      const mimeType = sanitizeAttachmentMimeType(body.mimeType);
 
       const matches = data.match(/^data:([^;]*);base64,([\s\S]*)$/);
       let buffer: Buffer;
@@ -1490,15 +1579,16 @@ async function startServer() {
         return res.status(400).json({ error: 'Datei ist zu groß (maximal 10MB erlaubt).' });
       }
 
-      const safeExt = path.extname(typeof filename === 'string' ? filename : '').toLowerCase() || '.bin';
+      const safeExt = path.extname(filename).toLowerCase() || '.bin';
       const allowedExts = new Set(['.bin', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.txt', '.csv', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip']);
       if (!allowedExts.has(safeExt)) return res.status(400).json({ error: 'Dieser Dateityp ist nicht erlaubt.' });
       if (privateAttachment) {
         const PRIVATE_MAX_BYTES = 2 * 1024 * 1024;
         if (buffer.length > PRIVATE_MAX_BYTES) return res.status(400).json({ error: 'Private Anhänge sind auf 2 MB begrenzt.' });
+        const safeMimeType = PRIVATE_ATTACHMENT_MIME_TYPES.has(mimeType) ? mimeType : 'application/octet-stream';
         return res.json({
-          id: uuidv4(), filename: filename || 'file', mimeType: mimeType || 'application/octet-stream',
-          data: `data:${mimeType || 'application/octet-stream'};base64,${buffer.toString('base64')}`
+          id: uuidv4(), filename, mimeType: safeMimeType,
+          data: `data:${safeMimeType};base64,${buffer.toString('base64')}`
         });
       }
       const uniqueName = `${uuidv4()}${safeExt}`;
@@ -1507,8 +1597,8 @@ async function startServer() {
 
       res.json({
         id: uuidv4(),
-        filename: filename || 'file',
-        mimeType: mimeType || 'application/octet-stream',
+        filename,
+        mimeType,
         url: `/uploads/${uniqueName}`
       });
     } catch (err: any) {
@@ -1785,7 +1875,11 @@ async function startServer() {
   app.get('/api/categories', requireCalendarAuth, async (req, res) => {
     const username = (req as any).authenticatedUser;
     const [categories, privateData] = await Promise.all([dbGetCategories(), dbGetPrivateCalendar(username)]);
-    res.json([...categories, ...privateData.categories]);
+    const privateCategories = (Array.isArray(privateData.categories) ? privateData.categories : [])
+      .map((category: any) => ({ ...category, isPrivate: true }));
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Cookie');
+    res.json([...categories, ...privateCategories]);
   });
 
   app.post('/api/private-categories', requireCalendarWriteAuth, async (req, res) => {
@@ -2004,8 +2098,12 @@ async function startServer() {
         }
         stunden = filtered;
       }
+      const presetCookieName = `selected_plan_preset_${username.toLocaleLowerCase().replace(/[^\p{L}\p{N}_-]/gu, '') || 'user'}`;
+      const activePresetName = requestCookieValue(req.headers.cookie, presetCookieName).trim();
+      const subjectColors = className ? await dbGetVpSubjectColors(username, className, activePresetName) : {};
       res.json({
         className,
+        subjectColors,
         plan: plan ? {
           zeitstempel: plan.zeitstempel ?? null,
           zeitplan: plan.zeitplan ?? null,
@@ -2020,6 +2118,10 @@ async function startServer() {
       console.error('VP-Tagesplan konnte nicht geladen werden:', err);
       res.status(502).json({ error: 'Der Stundenplan konnte nicht geladen werden.' });
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Not Found' });
   });
 
   const clientRuntimeConfig = () => {
@@ -2070,6 +2172,7 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    app.use(precompressedStatic(distPath));
     app.use(express.static(distPath, {
       index: false,
       setHeaders(response, assetPath) {
@@ -2094,15 +2197,34 @@ async function startServer() {
         && req.path.split('/').filter(Boolean).length > 1) {
         return res.status(404).type('text/plain').send('Nicht gefunden');
       }
+      const parsedUiPrefs = readUiPreferencesFromCookieHeader(req.headers.cookie);
+      const uiPrefs = parsedUiPrefs && uiPreferencesAllowedForPath(parsedUiPrefs, req.path) ? parsedUiPrefs : null;
+      const uiAttributes = buildHtmlUiAttributes(uiPrefs);
+      const themedHtmlTemplate = uiAttributes
+        ? indexHtmlTemplate.replace(/<html([^>]*)>/i, `<html$1${uiAttributes}>`)
+        : indexHtmlTemplate;
       const runtimeConfigScript = `<script nonce="${res.locals.scriptNonce}">window.__CALLE_RUNTIME_CONFIG__=${clientRuntimeConfigJson()};</script>`;
-      const html = indexHtmlTemplate.includes('</head>')
-        ? indexHtmlTemplate.replace('</head>', `${runtimeConfigScript}</head>`)
-        : `${runtimeConfigScript}${indexHtmlTemplate}`;
+      const html = themedHtmlTemplate.includes('</head>')
+        ? themedHtmlTemplate.replace('</head>', `${runtimeConfigScript}</head>`)
+        : `${runtimeConfigScript}${themedHtmlTemplate}`;
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(html);
     });
   }
+
+  app.use((error: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(error);
+    const typed = error as { status?: unknown };
+    const status = typeof typed?.status === 'number' && typed.status >= 400 && typed.status < 500 ? typed.status : 500;
+    if (status >= 500) console.error('[Server] Anfrage fehlgeschlagen:', error);
+    if (req.path === '/api' || req.path.startsWith('/api/')) {
+      const message = status === 413 ? 'Anfrage ist zu groß.' : status === 400 ? 'Ungültige Anfrage.' : status === 404 ? 'Not Found' : 'Interner Serverfehler.';
+      res.status(status).json({ error: message });
+      return;
+    }
+    res.status(status).type('text/plain').send(status === 500 ? 'Interner Serverfehler.' : 'Ungültige Anfrage.');
+  });
 
   const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on ${HOST}:${PORT}`);

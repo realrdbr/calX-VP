@@ -3,8 +3,8 @@ import { addDays, format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { fetchCategories, fetchEvents, getApiUrl, invalidateCalendarEventsCache } from '../lib/api';
-import { courseColorInk, findCourseColor } from '../lib/courseColor';
-import { OVERVIEW_REFRESH_EVENT } from '../lib/overviewRefresh';
+import { courseColorInk } from '../lib/courseColor';
+import { OVERVIEW_REFRESH_EVENT, VP_SUBJECT_COLORS_EVENT } from '../lib/overviewRefresh';
 import { AppEvent, COURSES, EventCategory } from '../types';
 import FreeRoomsPicker from './FreeRoomsPicker';
 
@@ -68,6 +68,31 @@ function meaningfulValue(value: unknown): string {
   return text && !['-', '--', '---', '–', '—'].includes(text) ? text : '';
 }
 
+function normalizeSubjectColors(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result: Record<string, string> = {};
+  for (const [key, color] of Object.entries(value as Record<string, unknown>)) {
+    if (key.startsWith('subject:') && typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) {
+      result[key] = color.toLowerCase();
+    }
+  }
+  return result;
+}
+
+function findSubjectColor(
+  subjectColors: Record<string, string> | undefined,
+  candidates: readonly (string | null | undefined)[],
+): string | undefined {
+  if (!subjectColors) return undefined;
+  for (const raw of candidates) {
+    const candidate = String(raw ?? '').trim().replace(/\s+/g, ' ');
+    if (!candidate) continue;
+    const color = subjectColors[`subject:${candidate}`];
+    if (color) return color;
+  }
+  return undefined;
+}
+
 export default function DailyOverview({ vpOnly, vpEnabled = true, calendarEnabled = true, blockMode = true, courseColors = {} }: { vpOnly: boolean; vpEnabled?: boolean; calendarEnabled?: boolean; blockMode?: boolean; courseColors?: Record<string, string> }) {
   const showCalendar = !vpOnly && calendarEnabled;
   const showVp = vpEnabled;
@@ -88,6 +113,7 @@ export default function DailyOverview({ vpOnly, vpEnabled = true, calendarEnable
     lessons: [],
   });
   const [refreshTick, setRefreshTick] = useState(0);
+  const [vpSubjectColors, setVpSubjectColors] = useState<Record<string, string>>({});
   const eventsLoadedRef = useRef(false);
   const vpDayLoadedKeyRef = useRef<string | null>(null);
 
@@ -119,6 +145,15 @@ export default function DailyOverview({ vpOnly, vpEnabled = true, calendarEnable
     };
     window.addEventListener(OVERVIEW_REFRESH_EVENT, refreshNow);
     return () => window.removeEventListener(OVERVIEW_REFRESH_EVENT, refreshNow);
+  }, []);
+
+  useEffect(() => {
+    const onSubjectColors = (event: Event) => {
+      const detail = (event as CustomEvent<{ subjectColors?: unknown }>).detail;
+      setVpSubjectColors(normalizeSubjectColors(detail?.subjectColors));
+    };
+    window.addEventListener(VP_SUBJECT_COLORS_EVENT, onSubjectColors);
+    return () => window.removeEventListener(VP_SUBJECT_COLORS_EVENT, onSubjectColors);
   }, []);
 
   useEffect(() => {
@@ -172,6 +207,7 @@ export default function DailyOverview({ vpOnly, vpEnabled = true, calendarEnable
         });
         if (!res.ok) throw new Error('Stundenplan konnte nicht geladen werden.');
         const data = await res.json() as {
+          subjectColors?: unknown;
           plan?: {
             zeitplan?: Record<string, [string | null, string | null] | null> | null;
             unterrichtsfrei?: boolean;
@@ -180,6 +216,7 @@ export default function DailyOverview({ vpOnly, vpEnabled = true, calendarEnable
           } | null;
         };
         if (!active) return;
+        setVpSubjectColors(normalizeSubjectColors(data.subjectColors));
         const plan = data.plan ?? null;
         if (!plan) {
           setVpDay({ loading: false, error: null, unterrichtsfrei: false, planAvailable: false, lessons: [] });
@@ -374,7 +411,7 @@ export default function DailyOverview({ vpOnly, vpEnabled = true, calendarEnable
                       const subjectChanged = !lesson.cancelled && (lesson.fachänderung || fallbackChange);
                       const teacherChanged = !lesson.cancelled && lesson.lehreränderung;
                       const roomChanged = !lesson.cancelled && lesson.raumänderung;
-                      const courseColor = findCourseColor(courseColors, lesson.colorCandidates);
+                      const courseColor = findSubjectColor(vpSubjectColors, lesson.colorCandidates);
                       const subjectClass = [lesson.cancelled ? 'is-cancelled' : subjectChanged ? 'is-changed' : '', courseColor ? 'course-color-mark' : ''].filter(Boolean).join(' ') || undefined;
                       return (
                         <div

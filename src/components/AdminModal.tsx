@@ -212,14 +212,16 @@ export default function AdminModal({
 
   const loadData = async (token = adminToken) => {
     try {
-      const fetchedUsers = await adminFetchUsers(token);
+      const [fetchedUsers, fetchedCats, fetchedCourses] = await Promise.all([
+        adminFetchUsers(token),
+        fetchCategories(),
+        fetchCourses(),
+      ]);
       setUsers(fetchedUsers);
-      const fetchedCats = await fetchCategories();
       setCategories(fetchedCats.filter((category: EventCategory) => !category.isPrivate));
       setDeletedCategoryIds([]);
       setNewCategoryIds([]);
       setCategoryDirty(false);
-      const fetchedCourses = await fetchCourses();
       setCourses(fetchedCourses);
     } catch (err) {
       if (!handleAdminRequestError(err)) {
@@ -925,7 +927,7 @@ export default function AdminModal({
                       onClick={() => setNewFeaturesOpen(value => !value)}
                     >
                       <span>Features</span>
-                      <small>{countEnabledFeatures(newUserFeatures)}/5 aktiv</small>
+                      <small>{countEnabledFeatures(newUserFeatures)}/{USER_FEATURE_KEYS.length} aktiv</small>
                       <ChevronDown aria-hidden="true" />
                     </button>
                     {newFeaturesOpen && (
@@ -1090,7 +1092,7 @@ export default function AdminModal({
                                 onClick={() => setExpandedFeatures(prev => ({ ...prev, [u.username]: !prev[u.username] }))}
                               >
                                 <span>Features</span>
-                                <small>{featureBusy ? 'Speichert …' : `${countEnabledFeatures(userFeatures)}/5 aktiv`}</small>
+                                <small>{featureBusy ? 'Speichert …' : `${countEnabledFeatures(userFeatures)}/${USER_FEATURE_KEYS.length} aktiv`}</small>
                                 <ChevronDown aria-hidden="true" />
                               </button>
                               {featuresOpen && (

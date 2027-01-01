@@ -3,8 +3,10 @@ import type { UserFeatureKey, UserFeatures } from '../types';
 
 const calendarEventsCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
 const calendarCategoriesCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
+const coursesCache = new Map<string, { value?: unknown; savedAt: number; pending?: Promise<unknown> }>();
 const CALENDAR_EVENTS_CACHE_MS = 20_000;
 const CALENDAR_CATEGORIES_CACHE_MS = 60_000;
+const COURSES_CACHE_MS = 60_000;
 const CALENDAR_EVENTS_STORAGE_PREFIX = 'calle.calendar.events.v1:';
 const CALENDAR_EVENTS_STORED_DISPLAY_MS = 30 * 60 * 1000;
 const CURRENT_SESSION_CACHE_MS = 5000;
@@ -133,6 +135,7 @@ export async function hasActiveSession(): Promise<boolean> {
 
 export async function logoutSession() {
   invalidateCurrentSessionCache();
+  clearCalendarDataCaches();
   await fetch(`${getApiUrl()}/api/logout`, { method: 'POST', headers: getHeaders(), credentials: 'same-origin' });
 }
 
@@ -175,6 +178,7 @@ export async function loginUser(username: string, pin?: string) {
   }
   const data = await res.json();
   invalidateCurrentSessionCache();
+  clearCalendarDataCaches();
   return data;
 }
 
@@ -192,6 +196,7 @@ export async function loginVpUser(username: string, pin?: string) {
     throw new ApiError(error.error || 'Anmeldung am Vertretungsplan fehlgeschlagen', retryAfter);
   }
   invalidateCurrentSessionCache();
+  clearCalendarDataCaches();
   return res.json() as Promise<{ user: { username: string; features?: UserFeatures }; sessionToken?: string }>;
 }
 
@@ -207,6 +212,7 @@ export async function loginWithSessionToken(username: string, sessionToken: stri
   }
   const data = await res.json();
   invalidateCurrentSessionCache();
+  clearCalendarDataCaches();
   return data;
 }
 
@@ -348,8 +354,35 @@ export async function deleteEvent(id: string) {
 }
 
 export async function fetchCourses() {
-  const res = await fetch(`${getApiUrl()}/api/courses`, { headers: getHeaders() });
-  return res.json();
+  const url = `${getApiUrl()}/api/courses`;
+  const cached = coursesCache.get(url);
+  if (cached?.value !== undefined && Date.now() - cached.savedAt < COURSES_CACHE_MS) return cached.value;
+  if (cached?.pending) return cached.pending;
+  const entry = cached ?? { savedAt: 0 };
+  const pending = (async () => {
+    const res = await fetch(url, { headers: getHeaders(), credentials: 'same-origin', cache: 'no-store' });
+    if (!res.ok) throw new Error(await readError(res, 'Kurse konnten nicht geladen werden.'));
+    return res.json();
+  })();
+  entry.pending = pending;
+  coursesCache.set(url, entry);
+  try {
+    const value = await pending;
+    if (entry.pending === pending) {
+      entry.value = value;
+      entry.savedAt = Date.now();
+      delete entry.pending;
+    }
+    while (coursesCache.size > 8) coursesCache.delete(coursesCache.keys().next().value!);
+    return value;
+  } catch (error) {
+    if (entry.pending === pending) coursesCache.delete(url);
+    throw error;
+  }
+}
+
+function invalidateCoursesCache(): void {
+  coursesCache.delete(`${getApiUrl()}/api/courses`);
 }
 
 export async function saveCourse(courseData: { id?: string; name: string; teacher: string; type: 'LK' | 'GK' | 'AG' }, adminToken?: string) {
@@ -361,6 +394,7 @@ export async function saveCourse(courseData: { id?: string; name: string; teache
       body: JSON.stringify(courseData),
     });
     if (!res.ok) throw new Error(await readError(res, 'Kurs konnte nicht gespeichert werden.'));
+    invalidateCoursesCache();
     return res.json();
   }
   const res = await fetch(`${getApiUrl()}/api/courses`, {
@@ -370,6 +404,7 @@ export async function saveCourse(courseData: { id?: string; name: string; teache
     body: JSON.stringify(courseData),
   });
   if (!res.ok) throw new Error(await readError(res, 'Kurs konnte nicht gespeichert werden.'));
+  invalidateCoursesCache();
   return res.json();
 }
 
@@ -381,6 +416,7 @@ export async function reorderCourses(courseIds: string[], adminToken?: string) {
     body: JSON.stringify({ courseIds }),
   });
   if (!res.ok) throw new Error(await readError(res, 'Kurs-Reihenfolge konnte nicht gespeichert werden.'));
+  invalidateCoursesCache();
   return res.json();
 }
 
@@ -391,6 +427,7 @@ export async function deleteCourse(id: string, adminToken?: string) {
     credentials: adminToken ? 'same-origin' : undefined,
   });
   if (!res.ok) throw new Error(await readError(res, 'Kurs konnte nicht gelöscht werden.'));
+  invalidateCoursesCache();
   return res.json();
 }
 
@@ -403,6 +440,7 @@ export async function resetCoursesToDefaults() {
     const err = await res.json();
     throw new Error(err.error || 'Fehler beim Zurücksetzen der Kurse');
   }
+  invalidateCoursesCache();
   return res.json();
 }
 
@@ -411,10 +449,11 @@ export async function fetchAdmins() {
   return res.json();
 }
 
-export async function addAdmin(username: string) {
+export async function addAdmin(username: string, adminToken?: string) {
   const res = await fetch(`${getApiUrl()}/api/admins`, {
     method: 'POST',
-    headers: getHeaders(),
+    headers: getHeaders(adminToken),
+    credentials: adminToken ? 'same-origin' : undefined,
     body: JSON.stringify({ username }),
   });
   if (!res.ok) {
@@ -424,10 +463,11 @@ export async function addAdmin(username: string) {
   return res.json();
 }
 
-export async function removeAdmin(username: string) {
-  const res = await fetch(`${getApiUrl()}/api/admins/${username}`, {
+export async function removeAdmin(username: string, adminToken?: string) {
+  const res = await fetch(`${getApiUrl()}/api/admins/${encodeURIComponent(username)}`, {
     method: 'DELETE',
-    headers: getHeaders(),
+    headers: getHeaders(adminToken),
+    credentials: adminToken ? 'same-origin' : undefined,
   });
   if (!res.ok) {
     const err = await res.json();
@@ -563,7 +603,7 @@ export async function fetchCategories() {
   if (cached?.pending) return cached.pending;
   const entry = cached ?? { savedAt: 0 };
   const pending = (async () => {
-    const res = await fetch(url, { headers: getHeaders() });
+    const res = await fetch(url, { headers: getHeaders(), credentials: 'same-origin', cache: 'no-store' });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
       throw new Error(error.error || 'Kategorien konnten nicht geladen werden.');
@@ -587,8 +627,24 @@ export async function fetchCategories() {
   }
 }
 
-function invalidateCalendarCategoriesCache(): void {
+export function invalidateCalendarCategoriesCache(): void {
   calendarCategoriesCache.delete(`${getApiUrl()}/api/categories`);
+}
+
+export function clearCalendarDataCaches(): void {
+  calendarCategoriesCache.clear();
+  calendarEventsCache.clear();
+  coursesCache.clear();
+  if (typeof window === 'undefined') return;
+  try {
+    const prefix = CALENDAR_EVENTS_STORAGE_PREFIX;
+    for (let index = window.sessionStorage.length - 1; index >= 0; index -= 1) {
+      const key = window.sessionStorage.key(index);
+      if (key?.startsWith(prefix)) window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Storage unavailable.
+  }
 }
 
 export async function createPrivateCategory(name: string, color: string) {
